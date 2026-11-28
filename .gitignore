@@ -1,5 +1,5 @@
 /target/
-
+/fuzz
 /dist/
 
 # Local security scan reports and optional scanner downloads.
