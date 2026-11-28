@@ -34,7 +34,7 @@ impl Runtime {
         let key = match &ungroup(index).kind {
             ExprKind::Literal(Literal::Int(value)) => ops::IndexKey::Int(*value),
             ExprKind::Literal(Literal::String(text)) => ops::IndexKey::String(text),
-            _ => return None,
+            _ => return self.variable_index_assignment(target, op, rhs, retain, output),
         };
         #[cfg(test)]
         {
@@ -77,6 +77,94 @@ impl Runtime {
                 };
                 value = self.operation(ops::binary(binary, old, value), target.span)?;
             }
+            if retain {
+                self.write_literal_index(scope, name, slot, key, value.clone(), target.span)?;
+                Ok(value)
+            } else {
+                self.write_literal_index(scope, name, slot, key, value, target.span)?;
+                Ok(Value::Null)
+            }
+        })())
+    }
+
+    // Keep an owned key across the RHS: both its binding and the target root
+    // may be rebound. Only the one-element path allocation is avoided.
+    #[inline(never)]
+    fn variable_index_assignment(
+        &mut self,
+        target: &Expr,
+        op: AssignmentOp,
+        rhs: &Expr,
+        retain: bool,
+        output: &mut dyn ScriptOutput,
+    ) -> Option<Result<Value>> {
+        #[cfg(test)]
+        if self.disable_variable_key_writes {
+            return None;
+        }
+        let ExprKind::IndexAccess(base, index) = &ungroup(target).kind else {
+            return None;
+        };
+        let ExprKind::Variable(name) = &ungroup(base).kind else {
+            return None;
+        };
+        let index = ungroup(index);
+        let ExprKind::Variable(key_name) = &index.kind else {
+            return None;
+        };
+        // The caller excludes $this and initial byte quotas. General place
+        // construction checks the root before evaluating the key.
+        let Some((scope, slot, root)) = self.environments.resolve_variable(name) else {
+            return Some(self.fail(format!("undefined variable ${name}"), base.span));
+        };
+        let Some((_, key_value)) = self.environments.lookup(key_name, false) else {
+            return Some(self.fail(format!("undefined variable ${key_name}"), index.span));
+        };
+        // Unsupported keys must not fail early: plain assignment evaluates its
+        // RHS before rejecting a bad key. Return to ordinary evaluation instead.
+        ops::IndexKey::from_value(key_value)?;
+        let snapshot = key_value.clone();
+        let key = ops::IndexKey::from_value(&snapshot).expect("typed key snapshot");
+        #[cfg(test)]
+        {
+            self.variable_key_writes_executed += 1;
+        }
+        let old = if op == AssignmentOp::Assign {
+            None
+        } else {
+            let hint = match root {
+                Value::Map(entries) if map_index::eligible_size(entries.len()) => self
+                    .map_indexes
+                    .borrow_mut()
+                    .position_key(scope, name, entries, key, true),
+                _ => None,
+            };
+            let selected = if let (Some(position), Value::Map(entries)) = (hint, root) {
+                Ok(entries[position].1.clone())
+            } else {
+                self.operation(ops::index_ref_key(root, key), target.span)
+                    .cloned()
+            };
+            match selected {
+                Ok(value) => Some(value),
+                Err(error) => return Some(Err(error)),
+            }
+        };
+        Some((|| {
+            let mut value = self.evaluate(rhs, output)?;
+            if let Some(old) = old {
+                let binary = match op {
+                    AssignmentOp::Add => BinaryOp::Add,
+                    AssignmentOp::Subtract => BinaryOp::Subtract,
+                    AssignmentOp::Multiply => BinaryOp::Multiply,
+                    AssignmentOp::Divide => BinaryOp::Divide,
+                    AssignmentOp::Concat => BinaryOp::Concat,
+                    AssignmentOp::Assign => unreachable!(),
+                };
+                value = self.operation(ops::binary(binary, old, value), target.span)?;
+            }
+            // Reuse the existing commit path, including a newly activated
+            // transactional byte quota, fresh hints and native payload checks.
             if retain {
                 self.write_literal_index(scope, name, slot, key, value.clone(), target.span)?;
                 Ok(value)
@@ -141,3 +229,6 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod variable_tests;

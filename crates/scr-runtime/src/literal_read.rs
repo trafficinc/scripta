@@ -39,7 +39,9 @@ impl Runtime {
         if name == "this" {
             return None;
         }
-        let key = literal_key(index)?;
+        let Some(key) = literal_key(index) else {
+            return self.variable_index_read(name, base, index, span);
+        };
         #[cfg(test)]
         {
             self.literal_reads_executed += 1;
@@ -48,6 +50,54 @@ impl Runtime {
             let (scope, _, value) = self.environments.resolve_variable(name).ok_or_else(|| {
                 Signal::Error(self.error(format!("undefined variable ${name}"), base.span))
             })?;
+            if let Value::Map(entries) = value {
+                if crate::map_index::eligible_size(entries.len()) {
+                    if let Some(position) = self
+                        .map_indexes
+                        .borrow_mut()
+                        .position_key(scope, name, entries, key, true)
+                    {
+                        return Ok(entries[position].1.clone());
+                    }
+                }
+            }
+            self.operation(ops::index_ref_key(value, key), span)
+                .cloned()
+        })())
+    }
+
+    // A variable key lookup cannot run script or host code. Borrow only typed
+    // scalar keys; all effectful expressions and unsupported keys keep place
+    // construction. The caller has excluded receivers and byte quotas.
+    #[inline(never)]
+    fn variable_index_read(
+        &mut self,
+        name: &str,
+        base: &Expr,
+        index: &Expr,
+        span: Span,
+    ) -> Option<Result<Value>> {
+        #[cfg(test)]
+        if self.disable_variable_key_reads {
+            return None;
+        }
+        let index = ungroup(index);
+        let ExprKind::Variable(key_name) = &index.kind else {
+            return None;
+        };
+        // General place construction checks the root before evaluating its key.
+        let Some((scope, _, value)) = self.environments.resolve_variable(name) else {
+            return Some(self.fail(format!("undefined variable ${name}"), base.span));
+        };
+        let Some((_, key_value)) = self.environments.lookup(key_name, false) else {
+            return Some(self.fail(format!("undefined variable ${key_name}"), index.span));
+        };
+        let key = ops::IndexKey::from_value(key_value)?;
+        #[cfg(test)]
+        {
+            self.variable_key_reads_executed += 1;
+        }
+        Some((|| {
             if let Value::Map(entries) = value {
                 if crate::map_index::eligible_size(entries.len()) {
                     if let Some(position) = self
@@ -122,3 +172,6 @@ impl Runtime {
 mod nested_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod variable_tests;

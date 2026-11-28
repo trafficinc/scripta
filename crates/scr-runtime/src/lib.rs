@@ -191,6 +191,10 @@ pub struct Runtime {
     #[cfg(test)]
     literal_reads_executed: usize,
     #[cfg(test)]
+    disable_variable_key_reads: bool,
+    #[cfg(test)]
+    variable_key_reads_executed: usize,
+    #[cfg(test)]
     disable_nested_literal_reads: bool,
     #[cfg(test)]
     nested_literal_reads_executed: usize,
@@ -198,6 +202,10 @@ pub struct Runtime {
     disable_literal_writes: bool,
     #[cfg(test)]
     literal_writes_executed: usize,
+    #[cfg(test)]
+    disable_variable_key_writes: bool,
+    #[cfg(test)]
+    variable_key_writes_executed: usize,
     exception_classes:
         std::cell::RefCell<std::collections::HashMap<String, Rc<objects::ScriptClass>>>,
     stack: Vec<error::ActiveFrame>,
