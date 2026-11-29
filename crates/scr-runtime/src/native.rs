@@ -159,6 +159,33 @@ pub(crate) fn format_integer(value: i64, cancellation: Option<&AtomicBool>) -> N
     Ok(value)
 }
 
+/// Stack storage is sufficient for every signed 64-bit decimal representation.
+pub(crate) struct IntegerText {
+    bytes: [u8; 20],
+    len: usize,
+}
+impl IntegerText {
+    pub(crate) fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("integer formatting produces ASCII")
+    }
+}
+
+pub(crate) fn format_integer_text(
+    value: i64,
+    cancellation: Option<&AtomicBool>,
+) -> NativeResult<IntegerText> {
+    check_cancelled(cancellation)?;
+    let mut text = IntegerText {
+        bytes: [0; 20],
+        len: 0,
+    };
+    let mut cursor = std::io::Cursor::new(text.bytes.as_mut_slice());
+    write!(&mut cursor, "{value}").expect("a decimal i64 fits in 20 bytes");
+    text.len = cursor.position() as usize;
+    check_cancelled(cancellation)?;
+    Ok(text)
+}
+
 impl RuntimeContext<'_> {
     pub fn check_cancelled(&self) -> NativeResult<()> {
         check_cancelled(self.cancellation.as_deref())

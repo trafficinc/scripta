@@ -187,6 +187,10 @@ pub struct Runtime {
     #[cfg(test)]
     disable_integer_string_calls: bool,
     #[cfg(test)]
+    disable_prefixed_integer_strings: bool,
+    #[cfg(test)]
+    prefixed_integer_strings_executed: usize,
+    #[cfg(test)]
     integer_string_calls_executed: usize,
     environments: Environments,
     map_indexes: std::cell::RefCell<map_index::MapIndexes>,
@@ -1075,6 +1079,13 @@ impl Runtime {
                 self.operation(ops::unary(*op, value), expr.span)
             }
             ExprKind::Binary(left, op, right) => {
+                if *op == BinaryOp::Concat {
+                    if let Some(result) =
+                        self.prefixed_integer_string(left, right, expr.span, output)
+                    {
+                        return result;
+                    }
+                }
                 let left = self.evaluate(left, output)?;
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     let left = self.operation(ops::boolean(left), expr.span)?;
@@ -1091,17 +1102,7 @@ impl Runtime {
                     return self.membership(&left, &right, expr.span);
                 }
                 if *op == BinaryOp::Concat {
-                    if let (Value::String(a), Value::String(b), Some(limit)) =
-                        (&left, &right, self.options.max_value_bytes)
-                    {
-                        let bytes = a
-                            .len()
-                            .checked_add(b.len())
-                            .and_then(|n| n.checked_add(std::mem::size_of::<Value>()));
-                        if bytes.is_none_or(|bytes| bytes > limit) {
-                            return self.fail("execution value byte limit exceeded", expr.span);
-                        }
-                    }
+                    return self.concatenate_values(left, right, expr.span);
                 }
                 self.operation(ops::binary(*op, left, right), expr.span)
             }
@@ -1335,6 +1336,11 @@ impl Runtime {
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
         let result = self.call_function_inner(function, &mut values, span, output);
+        self.recycle_arguments(values);
+        result
+    }
+
+    fn recycle_arguments(&mut self, mut values: Vec<Value>) {
         // Never retain argument values/roots. Suspended callers keep ownership
         // of their own buffers through recursive or reentrant calls.
         values.clear();
@@ -1348,16 +1354,9 @@ impl Runtime {
         {
             self.argument_buffers.push(values);
         }
-        result
     }
 
-    fn call_function_inner(
-        &mut self,
-        function: &Function,
-        values: &mut Vec<Value>,
-        span: Span,
-        output: &mut dyn ScriptOutput,
-    ) -> Result<Value> {
+    fn enter_call_frame(&mut self, function: &Function, span: Span) -> Result<()> {
         if self.stack.len().saturating_sub(1)
             >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
         {
@@ -1371,6 +1370,17 @@ impl Runtime {
             frame
         };
         self.stack.push(frame);
+        Ok(())
+    }
+
+    fn call_function_inner(
+        &mut self,
+        function: &Function,
+        values: &mut Vec<Value>,
+        span: Span,
+        output: &mut dyn ScriptOutput,
+    ) -> Result<Value> {
+        self.enter_call_frame(function, span)?;
         let result = match function {
             Function::Native { name, function } if function.is_reentrant() => {
                 let mut context = InvocationContext {
@@ -2187,3 +2197,5 @@ fn self_concat_suffix<'a>(rhs: &'a Expr, name: &str) -> Option<(&'a Expr, Span)>
 
 #[cfg(test)]
 mod integer_string_tests;
+
+mod prefixed_integer;
