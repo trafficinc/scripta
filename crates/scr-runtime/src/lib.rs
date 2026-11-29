@@ -213,6 +213,10 @@ pub struct Runtime {
     #[cfg(test)]
     disable_variable_key_writes: bool,
     #[cfg(test)]
+    disable_scalar_map_updates: bool,
+    #[cfg(test)]
+    scalar_map_updates_executed: usize,
+    #[cfg(test)]
     variable_key_writes_executed: usize,
     exception_classes:
         std::cell::RefCell<std::collections::HashMap<String, Rc<objects::ScriptClass>>>,

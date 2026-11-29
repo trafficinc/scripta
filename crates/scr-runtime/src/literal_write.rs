@@ -122,7 +122,20 @@ impl Runtime {
         };
         // Unsupported keys must not fail early: plain assignment evaluates its
         // RHS before rejecting a bad key. Return to ordinary evaluation instead.
-        ops::IndexKey::from_value(key_value)?;
+        let borrowed_key = ops::IndexKey::from_value(key_value)?;
+        if op == AssignmentOp::Add {
+            if let Some(update) =
+                self.select_scalar_map_addition((scope, slot, name), root, borrowed_key, rhs)
+            {
+                return Some(self.apply_scalar_map_addition(
+                    update,
+                    rhs,
+                    target.span,
+                    retain,
+                    output,
+                ));
+            }
+        }
         let snapshot = key_value.clone();
         let key = ops::IndexKey::from_value(&snapshot).expect("typed key snapshot");
         #[cfg(test)]
@@ -232,3 +245,8 @@ mod tests;
 
 #[cfg(test)]
 mod variable_tests;
+
+#[cfg(test)]
+mod scalar_tests;
+
+mod scalar_map;
