@@ -26,17 +26,6 @@ in ignored benchmark JSON files.
 These are workload/API comparisons, not an overall language ranking or native
 validation of other platforms.
 
-A subsequent scalar-comprehension optimization uses an eight-slot operand stack
-for expressions of at most eight instructions. A separate four-round comparison
-reduces the large many-pass pipeline from 485.2 to 448.3 ms (7.6%) and the wide
-pipeline from 486.6 to 445.7 ms (8.4%), leaving gaps of 1.73× and 1.70× against
-PHP. Update-heavy and wide dictionaries change +1.5% and +1.0%; their roughly
-3.9× PHP gaps remain open. These targeted measurements use immutable executable
-aliases of equal length, crossed variant assignments, three warmups and seven
-samples per round. They are separate from the baseline table above. All 75 CLI
-workloads verify outputs; two initially noisy method controls show no slowdown
-in independent four-round confirmations with 31 samples per round. Two campaigns
-cover 33 callback shapes. Evidence is local to macOS ARM64; no other-platform
-performance claim is made. Further slice-specific work remains deferred.
+
 
 

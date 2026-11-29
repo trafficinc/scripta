@@ -427,6 +427,10 @@ impl NativeFunction {
         function
     }
 
+    pub(crate) fn is_string_conversion(&self) -> bool {
+        self.int_to_string
+    }
+
     pub(crate) fn integer_string_input(&self, values: &[Value]) -> Option<i64> {
         if !self.int_to_string {
             return None;

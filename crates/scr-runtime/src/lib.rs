@@ -256,6 +256,10 @@ pub struct Runtime {
     #[cfg(test)]
     integer_loops_executed: usize,
     #[cfg(test)]
+    disable_dictionary_loops: bool,
+    #[cfg(test)]
+    dictionary_loops_executed: usize,
+    #[cfg(test)]
     float_loops_executed: usize,
     #[cfg(test)]
     disable_numeric_calls: bool,
@@ -844,6 +848,11 @@ impl Runtime {
                     }
                     if let Some(result) =
                         self.numeric_call_loop(condition, increment, body, statement.span, output)
+                    {
+                        return result;
+                    }
+                    if let Some(result) =
+                        self.dictionary_loop(condition, increment, body, statement.span)
                     {
                         return result;
                     }
@@ -2203,3 +2212,5 @@ fn self_concat_suffix<'a>(rhs: &'a Expr, name: &str) -> Option<(&'a Expr, Span)>
 mod integer_string_tests;
 
 mod prefixed_integer;
+
+mod dictionary_loop;
