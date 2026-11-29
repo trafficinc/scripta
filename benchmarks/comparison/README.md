@@ -1,6 +1,6 @@
 # PHP, Python, and Scripta CLI comparison
 
-This suite compares ten fixed workloads, not an overall language ranking. Each
+This suite compares thirteen fixed workloads, not an overall language ranking. Each
 fixture prints a deterministic result checked on every invocation, including
 warmups. Child output accepts LF or CRLF line endings. There are no extra Python
 packages or public network dependencies.
@@ -85,6 +85,9 @@ release support or validate other operating systems.
 | Regex match | 20,000 calls with a fixed anchored ASCII pattern and four fixed inputs (half match). Use the public matching API each time; includes each runtime's native compilation/caching behavior, not precompiled engine-only throughput. PHP PCRE JIT is explicitly disabled. |
 | JSON roundtrip | 20,000 compact encodes and decodes of the same nested object with a list, strings, integers, and a boolean. Check full decoded equality each iteration and accumulate decoded fields. JSON text/key order need not match across runtimes. |
 | Function calls | 200,000 calls to an increment function and accumulation of returned integers. |
+| File processing | Read 20,000 lines (260,000 bytes), uppercase their contents, write a fresh destination and verify the complete output. |
+| CSV → JSON | Transform 10,000 quoted UTF-8 records containing commas, quotes and embedded newlines; verify the checksum and complete decoded JSON destination. |
+| SQLite transaction | Insert 10,000 rows in one transaction in an in-memory database; verify the row count and aggregate sums. |
 | Startup | Empty source; PHP requires its opening tag. |
 
 Algorithms and work sizes are shared; native APIs and language semantics still
