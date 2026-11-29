@@ -1,10 +1,12 @@
 use super::*;
 
-fn registered_float(args: &[Value]) -> Result<Value, String> {
+fn registered_conversion(
+    name: &str,
+    function: NativeFunction,
+    args: &[Value],
+) -> Result<Value, String> {
     let mut runtime = Runtime::new();
-    runtime
-        .register("float", NativeFunction::float_conversion())
-        .unwrap();
+    runtime.register(name, function).unwrap();
     let mut arguments = Vec::new();
     for (index, value) in args.iter().enumerate() {
         let name = format!("arg{index}");
@@ -15,11 +17,19 @@ fn registered_float(args: &[Value]) -> Result<Value, String> {
     }
     runtime
         .execute_source(
-            &format!("$result=float({});", arguments.join(",")),
+            &format!("$result={name}({});", arguments.join(",")),
             &mut Vec::new(),
         )
         .map_err(|error| error.message)?;
     Ok(runtime.get_global("result").unwrap().clone())
+}
+
+fn registered_float(args: &[Value]) -> Result<Value, String> {
+    registered_conversion("float", NativeFunction::float_conversion(), args)
+}
+
+fn registered_string(args: &[Value]) -> Result<Value, String> {
+    registered_conversion("str", NativeFunction::string_conversion(), args)
 }
 
 #[test]
@@ -32,7 +42,10 @@ fn explicit_scalar_conversions() {
         (Value::Float(1.0), "1"),
         (Value::String("é".into()), "é"),
     ] {
-        assert_eq!(str_value(&[input]).unwrap(), Value::String(expected.into()));
+        assert_eq!(
+            registered_string(&[input]).unwrap(),
+            Value::String(expected.into())
+        );
     }
     for (input, expected) in [
         (Value::Int(12), 12),
@@ -100,13 +113,13 @@ fn invalid_conversions_do_not_coerce_or_truncate() {
     ] {
         assert!(bool_value(&[input]).is_err());
     }
-    assert!(str_value(&[Value::list(vec![])]).is_err());
-    assert!(str_value(&[Value::map(vec![])]).is_err());
+    assert!(registered_string(&[Value::list(vec![])]).is_err());
+    assert!(registered_string(&[Value::map(vec![])]).is_err());
 }
 
 #[test]
 fn conversion_arity_is_exactly_one() {
-    for convert in [str_value, int_value, registered_float, bool_value] {
+    for convert in [registered_string, int_value, registered_float, bool_value] {
         assert!(convert(&[]).unwrap_err().contains("exactly one argument"));
         assert!(
             convert(&[Value::Null, Value::Null])

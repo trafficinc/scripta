@@ -184,6 +184,10 @@ pub struct Runtime {
     compact_frame_calls_executed: usize,
     #[cfg(test)]
     force_compact_frames: bool,
+    #[cfg(test)]
+    disable_integer_string_calls: bool,
+    #[cfg(test)]
+    integer_string_calls_executed: usize,
     environments: Environments,
     map_indexes: std::cell::RefCell<map_index::MapIndexes>,
     #[cfg(test)]
@@ -1379,30 +1383,52 @@ impl Runtime {
                     .map_err(|error| error.signal)
             }
             Function::Native { name, function } => {
-                let settings = &mut self.options.context;
-                let mut context = RuntimeContext {
-                    working_directory: &mut settings.working_directory,
-                    script_path: settings.script_path.as_deref(),
-                    cli_arguments: &settings.cli_arguments,
-                    environment: &mut settings.environment,
-                    permissions: &settings.permissions,
-                    cancellation: self.options.interrupt_flag.clone(),
-                    runtime_identity: Some(self.identity.clone()),
-                    call_span: span,
-                    max_value_bytes: self.options.max_value_bytes,
-                    output,
-                    input: self
-                        .input_stream
-                        .get_or_insert_with(|| Box::new(std::io::BufReader::new(std::io::stdin())))
-                        .as_mut(),
-                    error: self
-                        .error_stream
-                        .get_or_insert_with(|| Box::new(std::io::stderr()))
-                        .as_mut(),
+                let integer = if self.options.max_value_bytes.is_none() {
+                    function.integer_string_input(values)
+                } else {
+                    None
                 };
-                function
-                    .invoke(name, &mut context, values)
-                    .map_err(|error| self.native_error(error, span))
+                #[cfg(test)]
+                let integer = if self.disable_integer_string_calls {
+                    None
+                } else {
+                    integer
+                };
+                if let Some(integer) = integer {
+                    #[cfg(test)]
+                    {
+                        self.integer_string_calls_executed += 1;
+                    }
+                    native::format_integer(integer, self.options.interrupt_flag.as_deref())
+                        .map_err(|error| self.native_error(error, span))
+                } else {
+                    let settings = &mut self.options.context;
+                    let mut context = RuntimeContext {
+                        working_directory: &mut settings.working_directory,
+                        script_path: settings.script_path.as_deref(),
+                        cli_arguments: &settings.cli_arguments,
+                        environment: &mut settings.environment,
+                        permissions: &settings.permissions,
+                        cancellation: self.options.interrupt_flag.clone(),
+                        runtime_identity: Some(self.identity.clone()),
+                        call_span: span,
+                        max_value_bytes: self.options.max_value_bytes,
+                        output,
+                        input: self
+                            .input_stream
+                            .get_or_insert_with(|| {
+                                Box::new(std::io::BufReader::new(std::io::stdin()))
+                            })
+                            .as_mut(),
+                        error: self
+                            .error_stream
+                            .get_or_insert_with(|| Box::new(std::io::stderr()))
+                            .as_mut(),
+                    };
+                    function
+                        .invoke(name, &mut context, values)
+                        .map_err(|error| self.native_error(error, span))
+                }
             }
             Function::User {
                 declaration,
@@ -2158,3 +2184,6 @@ fn self_concat_suffix<'a>(rhs: &'a Expr, name: &str) -> Option<(&'a Expr, Span)>
         None
     }
 }
+
+#[cfg(test)]
+mod integer_string_tests;

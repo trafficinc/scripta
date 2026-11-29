@@ -143,17 +143,25 @@ pub struct RuntimeContext<'a> {
     pub call_span: Span,
     pub max_value_bytes: Option<usize>,
 }
+#[inline]
+fn check_cancelled(cancellation: Option<&AtomicBool>) -> NativeResult<()> {
+    if cancellation.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err(NativeError::new("Interrupted", "execution interrupted"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn format_integer(value: i64, cancellation: Option<&AtomicBool>) -> NativeResult {
+    check_cancelled(cancellation)?;
+    let value = Value::String(value.to_string());
+    check_cancelled(cancellation)?;
+    Ok(value)
+}
+
 impl RuntimeContext<'_> {
     pub fn check_cancelled(&self) -> NativeResult<()> {
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
-            Err(NativeError::new("Interrupted", "execution interrupted"))
-        } else {
-            Ok(())
-        }
+        check_cancelled(self.cancellation.as_deref())
     }
     pub fn env(&self, name: impl AsRef<OsStr>) -> NativeResult<Option<&OsStr>> {
         self.permissions.require("environment.read")?;
@@ -315,6 +323,7 @@ pub struct NativeFunction {
     callback: Rc<Callback>,
     reentrant: Option<Rc<ReentrantCallback>>,
     int_to_float: bool,
+    int_to_string: bool,
 }
 impl NativeFunction {
     pub fn new(
@@ -326,6 +335,7 @@ impl NativeFunction {
             callback: Rc::new(callback),
             reentrant: None,
             int_to_float: false,
+            int_to_string: false,
         }
     }
     /// The strict language float converter, including finite-value validation.
@@ -366,6 +376,40 @@ impl NativeFunction {
         self.int_to_float
     }
 
+    /// The strict scalar string converter used by the language standard library.
+    /// Its private identity permits integer calls without constructing host services.
+    pub fn string_conversion() -> Self {
+        let mut function = Self::new(
+            NativeSignature::new(vec![NativeType::Any], NativeType::String),
+            |_, args| {
+                Ok(Value::String(match &args[0] {
+                    Value::Null => "null".into(),
+                    Value::Bool(value) => value.to_string(),
+                    Value::Int(value) => value.to_string(),
+                    Value::Float(value) if value.is_finite() => value.to_string(),
+                    Value::String(value) => value.clone(),
+                    _ => {
+                        return Err(NativeError::type_error(
+                            "str() requires a scalar value with a finite numeric value",
+                        ));
+                    }
+                }))
+            },
+        );
+        function.int_to_string = true;
+        function
+    }
+
+    pub(crate) fn integer_string_input(&self, values: &[Value]) -> Option<i64> {
+        if !self.int_to_string {
+            return None;
+        }
+        match values {
+            [Value::Int(value)] => Some(*value),
+            _ => None,
+        }
+    }
+
     /// A host callable that may invoke script callbacks without losing their
     /// exception identity, control flow, source, or shared execution budget.
     pub fn reentrant(
@@ -382,6 +426,7 @@ impl NativeFunction {
             }),
             reentrant: Some(Rc::new(callback)),
             int_to_float: false,
+            int_to_string: false,
         }
     }
     pub(crate) fn is_reentrant(&self) -> bool {

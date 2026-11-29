@@ -87,6 +87,13 @@ echo Greeting::hello("Scripta") . "\n";
 Embedding hosts can call `scr_ext_greeting::register(&mut runtime)?` before
 executing source. CLI users need the following wiring.
 
+`NativeFunction::string_conversion()` registers the strict scalar converter used
+by `str`: null, bool, int, finite float and string inputs produce strings; other
+inputs are rejected. Its private identity permits an integer call optimization
+without changing native call frames or checks. Register it under a namespace or
+alias through the normal registration API. Arbitrary `NativeFunction::new`
+callbacks do not acquire this identity from their name or signature.
+
 ## Enable the CLI feature
 
 Add to the existing sections in `crates/scr-cli/Cargo.toml`, preserving other

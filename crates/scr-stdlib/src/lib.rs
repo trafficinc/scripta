@@ -65,13 +65,13 @@ pub fn register_with_filesystem_policy(
 
 pub fn register_with_options(runtime: &mut Runtime, options: StdlibOptions) -> NativeResult<()> {
     runtime.register_native("float", NativeFunction::float_conversion())?;
+    runtime.register_native("str", NativeFunction::string_conversion())?;
     for (name, convert, returns) in [
         (
-            "str",
-            str_value as fn(&[Value]) -> Result<Value, String>,
-            NativeType::String,
+            "int",
+            int_value as fn(&[Value]) -> Result<Value, String>,
+            NativeType::Int,
         ),
-        ("int", int_value, NativeType::Int),
         ("bool", bool_value, NativeType::Bool),
     ] {
         runtime.register_native(
@@ -196,17 +196,6 @@ fn argument<'a>(name: &str, args: &'a [Value]) -> Result<&'a Value, String> {
         return Err(format!("{name}() expects exactly one argument"));
     };
     Ok(value)
-}
-
-fn str_value(args: &[Value]) -> Result<Value, String> {
-    Ok(Value::String(match argument("str", args)? {
-        Value::Null => "null".into(),
-        Value::Bool(value) => value.to_string(),
-        Value::Int(value) => value.to_string(),
-        Value::Float(value) if value.is_finite() => value.to_string(),
-        Value::String(value) => value.clone(),
-        _ => return Err("str() requires a scalar value with a finite numeric value".into()),
-    }))
 }
 
 fn int_value(args: &[Value]) -> Result<Value, String> {
