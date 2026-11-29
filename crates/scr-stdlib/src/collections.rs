@@ -101,6 +101,40 @@ fn list_result<'a>(
     Ok(Value::list(result))
 }
 
+// Keep logical accounting and copy-phase polls even when the existing List
+// ownership rules allow the whole result to reuse plain-data storage.
+#[inline(never)]
+fn full_slice_result(context: &RuntimeContext<'_>, input: &scr_runtime::List) -> NativeResult {
+    let mut bytes = budget(context, size_of::<Value>())?;
+    let mut count = 0;
+    let mut share = true;
+    for value in input.iter() {
+        bytes = budget(context, add(bytes, measure(context, value, 1)?)?)?;
+        count = add(count, 1)?;
+        share = share
+            && matches!(
+                value,
+                Value::Null | Value::Bool(_) | Value::Int(_) | Value::String(_)
+            );
+    }
+    if share {
+        for _ in input.iter() {
+            context.check_cancelled()?;
+        }
+        return Ok(Value::List(input.clone()));
+    }
+    // Preflight already ran once; do not repeat payload hooks or budget polls.
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(count)
+        .map_err(|_| resource("list result allocation failed"))?;
+    for value in input.iter() {
+        context.check_cancelled()?;
+        result.push(value.clone());
+    }
+    Ok(Value::list(result))
+}
+
 fn map_result<'a>(
     context: &RuntimeContext<'_>,
     source: &scr_runtime::Map,
@@ -240,6 +274,12 @@ fn list_call(name: &str, context: &RuntimeContext<'_>, args: &[Value]) -> Native
                     "RangeError",
                     "list slice length is out of bounds",
                 ));
+            }
+            if start == 0 && length == items.len() {
+                let Value::List(input) = &args[0] else {
+                    unreachable!()
+                };
+                return full_slice_result(context, input);
             }
             list_result(context, items[start..start + length].iter())
         }
@@ -1442,3 +1482,6 @@ mod tests {
 
 #[cfg(test)]
 mod primitive_measure_tests;
+
+#[cfg(test)]
+mod full_slice_tests;
