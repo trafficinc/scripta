@@ -260,7 +260,7 @@ impl Value {
             Self::Float(value) if !value.is_finite() => {
                 Err("floating-point value must be finite".into())
             }
-            Self::List(_) | Self::Map(_) => self.measure(0, None).map(|_| ()),
+            Self::List(_) | Self::Map(_) => primitive_map_validation::validate_collection(self),
             _ => Ok(()),
         }
     }
@@ -365,3 +365,5 @@ fn measure_small_map(entries: &[(MapKey, Value)]) -> Result<usize, String> {
 #[cfg(test)]
 #[path = "map_validation_tests.rs"]
 mod map_validation_tests;
+
+mod primitive_map_validation;
