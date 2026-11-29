@@ -3,6 +3,7 @@ use crate::{Map, MapKey, Value};
 #[cfg(test)]
 thread_local! {
     static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIST_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -23,6 +24,19 @@ pub(super) fn validate_collection(value: &Value) -> Result<(), String> {
                 })
             {
                 if let Some(result) = scan(entries) {
+                    return result;
+                }
+            }
+        } else if let Value::List(values) = value {
+            if values.len() >= 32
+                && values.first().is_some_and(|value| {
+                    matches!(value, Value::Null | Value::Bool(_) | Value::Int(_))
+                })
+                && values.last().is_some_and(|value| {
+                    matches!(value, Value::Null | Value::Bool(_) | Value::Int(_))
+                })
+            {
+                if let Some(result) = scan_list(values) {
                     return result;
                 }
             }
@@ -81,3 +95,30 @@ fn without<T>(f: impl FnOnce() -> T) -> T {
 
 #[cfg(test)]
 mod tests;
+
+// Reject unsupported tails early, matching the ordinary visitor direction.
+// A complete flat shape has no payload hooks or deeper nodes to visit. Keep
+// budget- and depth-sensitive measurement on the ordinary visitor.
+#[inline(never)]
+fn scan_list(values: &[Value]) -> Option<Result<(), String>> {
+    if !values
+        .iter()
+        .rev()
+        .all(|value| matches!(value, Value::Null | Value::Bool(_) | Value::Int(_)))
+    {
+        return None;
+    }
+    #[cfg(test)]
+    LIST_HITS.set(LIST_HITS.get() + 1);
+    Some(
+        values
+            .len()
+            .checked_add(1)
+            .and_then(|slots| slots.checked_mul(size_of::<Value>()))
+            .map(|_| ())
+            .ok_or_else(|| "value size overflow".into()),
+    )
+}
+
+#[cfg(test)]
+mod primitive_list_tests;
