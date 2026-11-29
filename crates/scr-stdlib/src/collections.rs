@@ -36,11 +36,24 @@ fn key_bytes(key: &MapKey) -> NativeResult<usize> {
 
 // Match the runtime's logical Value accounting at each output position. Inputs
 // have already been validated by the runtime; no duplicate-key table is needed.
+#[inline]
 fn measure(context: &RuntimeContext<'_>, value: &Value, depth: usize) -> NativeResult<usize> {
     context.check_cancelled()?;
     if depth > 128 {
         return Err(resource("collection result nesting exceeds 128 levels"));
     }
+    if matches!(value, Value::Null | Value::Bool(_) | Value::Int(_)) {
+        return budget(context, size_of::<Value>());
+    }
+    measure_payload(context, value, depth)
+}
+
+// Keep recursive/payload working state out of scalar accounting call sites.
+fn measure_payload(
+    context: &RuntimeContext<'_>,
+    value: &Value,
+    depth: usize,
+) -> NativeResult<usize> {
     let mut bytes = size_of::<Value>();
     match value {
         Value::String(s) => bytes = add(bytes, s.len())?,
@@ -929,7 +942,10 @@ mod tests {
     use super::*;
     use scr_runtime::ContextOptions;
 
-    fn with_context<T>(limit: Option<usize>, test: impl FnOnce(&mut RuntimeContext<'_>) -> T) -> T {
+    pub(super) fn with_context<T>(
+        limit: Option<usize>,
+        test: impl FnOnce(&mut RuntimeContext<'_>) -> T,
+    ) -> T {
         let mut settings = ContextOptions::default();
         let mut input = std::io::Cursor::new(Vec::<u8>::new());
         let mut output = Vec::new();
@@ -1423,3 +1439,6 @@ mod tests {
         assert_eq!(Rc::strong_count(&object), 2);
     }
 }
+
+#[cfg(test)]
+mod primitive_measure_tests;
