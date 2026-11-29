@@ -305,12 +305,12 @@ impl Runtime {
                             .expect("guarded scalar comprehension input");
                         let inputs = std::slice::from_ref(&item);
                         if let Some(plan) = &condition_plan {
-                            let allowed = plan.evaluate_scalars(self, inputs)?;
+                            let allowed = plan.evaluate_comprehension_scalars(self, inputs)?;
                             if !self.operation(allowed.boolean(), condition.unwrap().span)? {
                                 return Ok(());
                             }
                         }
-                        let value = value.evaluate_scalars(self, inputs)?.value();
+                        let value = value.evaluate_comprehension_scalars(self, inputs)?.value();
                         self.push_array_value(&mut values, value, &mut bytes, span)
                     })();
                     self.environments.leave_empty(previous);

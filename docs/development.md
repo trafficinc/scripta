@@ -345,6 +345,7 @@ workloads, output checks, measurement, and regeneration of both published tables
 Run regression tests before timing, avoid concurrent builds/tests, and save a
 new evidence file for each run.
 
+
 The [benchmark guide](../benchmarks/README.md) also covers the Bash comparison,
 interpreter stages, collection helpers, memory lifecycle, tracing collector, and
 HTTP workloads. Benchmark timings are observations, not CI performance thresholds.
