@@ -34,7 +34,7 @@ class declarations and functions; required files retain declaration-order
 execution. Fields and methods are public by default, with no export declaration.
 Member names must be distinct, including between fields and methods. Built-in
 type names and built-in exception names cannot be class names. General class
-inheritance, visibility modifiers, static
+inheritance, private methods, protected/explicit public modifiers, readonly fields, static
 members, traits, magic hooks, and operator overloading are not included.
 
 Declare fields explicitly with optional type annotations and default expressions.
@@ -60,6 +60,46 @@ objects inside copies remain shared. Native object behavior is unchanged. JSON
 does not automatically serialize instances: explicitly project fields into maps
 or lists. No built-in list methods are added; existing helpers and `$items[]`
 remain available.
+
+## Private fields
+
+Prefix a field declaration with `private` to restrict reads and writes to methods
+of its declaring class and functions created lexically within those methods:
+
+```scripta
+class Account {
+    private $balance: int = 0;
+    function deposit($amount: int): int {
+        $this->balance += $amount;
+        return $this->balance;
+    }
+}
+```
+
+The restriction applies to literal and dynamic member access, compound assignment,
+list/map updates, and callable-valued fields. It is checked before returning a
+field value or committing a write; denied access raises `PropertyError`. A plain
+assignment retains ordinary RHS evaluation order and does not roll back RHS side
+effects. Unauthorized reads report private access even for uninitialized fields.
+
+Methods can access private fields on other instances of the same declaring class.
+Escaping closures and nested functions created inside methods retain that lexical
+access, including through host callback invocation and garbage collection. Outside
+functions and callbacks acquire no access merely because a method invokes them.
+Field default expressions do not inherit the constructing caller's access.
+Required files and functions they declare also receive no caller access, even
+when an unaliased include shares the caller's variable bindings.
+Classes with identical names in different modules have different access identities.
+Exception subclasses cannot access a base class's private fields directly, while
+inherited methods keep their declaring class's access.
+
+Fields without a modifier and all methods remain public. `private` currently
+applies only to fields. Interfaces still declare public method contracts. Private
+methods, protected fields, explicit `public` modifiers and readonly fields are
+unsupported. Type checks, logical byte limits, initialization and failed-assignment
+rules are unchanged. Access decisions are runtime checks; passing `check` does not
+certify field access. See [private-fields.scripta](../examples/private-fields.scripta)
+for a runnable account example with an escaping reader and a rejected external write.
 
 ## Dynamic member access
 
@@ -95,8 +135,8 @@ selected member value.
 Argument, return, field-type, native-object ownership/closed-state, read-only
 property and resource checks follow ordinary member access. Failed type or budget
 checks preserve the assignment destination; prior external side effects are not
-rolled back. Script members remain public; this syntax adds no visibility
-modifiers. Names that do not occur in a script declaration follow the existing
+rolled back. Dynamic access enforces the same private-field restrictions as literal
+access. Names that do not occur in a script declaration follow the existing
 unknown-member behavior; native objects retain their own property policies.
 
 `check` diagnoses known non-string names and can use a braced string literal's

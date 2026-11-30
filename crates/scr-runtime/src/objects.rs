@@ -12,6 +12,7 @@ pub(crate) struct ClassDefinition {
     pub parent: Option<TypeAnnotation>,
     pub interfaces: Vec<TypeAnnotation>,
     pub fields: Vec<scr_ast::FieldDeclaration>,
+    pub has_private_fields: bool,
     pub methods: Vec<Rc<value::UserDeclaration>>,
 }
 impl From<&ClassDeclaration> for ClassDefinition {
@@ -21,6 +22,7 @@ impl From<&ClassDeclaration> for ClassDefinition {
             parent: declaration.parent.clone(),
             interfaces: declaration.interfaces.clone(),
             fields: declaration.fields.clone(),
+            has_private_fields: declaration.fields.iter().any(|field| field.private),
             methods: declaration
                 .methods
                 .iter()
@@ -45,6 +47,14 @@ pub(crate) struct ScriptClass {
     pub source: Option<Arc<SourceFile>>,
 }
 impl ScriptClass {
+    fn has_private_fields(&self) -> bool {
+        self.declaration.has_private_fields
+            || self
+                .parent
+                .get()
+                .and_then(Option::as_deref)
+                .is_some_and(Self::has_private_fields)
+    }
     #[inline(never)]
     fn cached_field_read(&self, name: &str) -> Option<usize> {
         if !self.parent.get().is_some_and(Option::is_none) {
@@ -296,6 +306,12 @@ impl Runtime {
             owner: self.identity.clone(),
             source: self.source.clone(),
         });
+        if class.declaration.has_private_fields {
+            for method in &class.declaration.methods {
+                self.checkpoint(method.name_span)?;
+                let _ = method.access_class.set(Some(Rc::downgrade(&class)));
+            }
+        }
         self.environments
             .scope_mut(self.environments.current)
             .classes
@@ -877,6 +893,15 @@ impl Runtime {
         span: Span,
     ) -> Result<Value> {
         if let Some(instance) = self.checked_object(object, span)? {
+            if instance.class.has_private_fields() {
+                if let Some((owner, field)) = instance
+                    .class
+                    .fields()
+                    .find(|(_, field)| field.binding.name == name)
+                {
+                    self.check_field_access(owner, field, span)?;
+                }
+            }
             if name == "trace" {
                 self.check_exception_trace(instance, span)?;
             }
@@ -919,6 +944,33 @@ impl Runtime {
                 });
         }
         self.property_result(object.get_property(name), span)
+    }
+
+    fn check_field_access(
+        &self,
+        owner: &ScriptClass,
+        field: &scr_ast::FieldDeclaration,
+        span: Span,
+    ) -> Result<()> {
+        if field.private
+            && !self
+                .member_access
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .is_some_and(|class| std::ptr::eq(class.as_ref(), owner))
+        {
+            return Err(self.native_error(
+                NativeError::new(
+                    "PropertyError",
+                    format!(
+                        "field {} is private to {}",
+                        field.binding.name, owner.declaration.name.name
+                    ),
+                ),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     // Object references occupy handles, rather than recursively expanding cycles.
@@ -1084,6 +1136,7 @@ impl Runtime {
                         span,
                     )
                 })?;
+            self.check_field_access(owner, field, span)?;
             let previous = self.environments.current;
             self.environments.current = owner.environment;
             let annotation = self.annotation(&field.annotation, &value, span, false);
@@ -1215,6 +1268,7 @@ impl Runtime {
             let previous_source = self.source.clone();
             self.environments.current = class.environment;
             self.source = class.source.clone();
+            let previous_access = self.member_access.take();
             let defaults = (|| {
                 let mut values = Vec::new();
                 let mut measured = self
@@ -1257,6 +1311,7 @@ impl Runtime {
             })();
             self.environments.current = previous;
             self.source = previous_source;
+            self.member_access = previous_access;
             let values = defaults?;
             let measured =
                 self.object_size::<true>(&class, FieldValues::PendingSlots(&values), None, span)?;

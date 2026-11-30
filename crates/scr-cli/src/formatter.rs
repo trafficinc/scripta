@@ -47,7 +47,7 @@ impl Layout {
             }
             StatementKind::Class(class) => {
                 for field in &class.fields {
-                    self.starts.insert(field.binding.span.start);
+                    self.starts.insert(field.span.start);
                     if let Some(default) = &field.default {
                         self.expression(default);
                     }

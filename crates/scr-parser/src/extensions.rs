@@ -20,6 +20,7 @@ impl Parser<'_> {
             TokenKind::As => "as",
             TokenKind::Function => "function",
             TokenKind::Class => "class",
+            TokenKind::Private => "private",
             TokenKind::Interface => "interface",
             TokenKind::Implements => "implements",
             TokenKind::Extends => "extends",
@@ -81,6 +82,14 @@ impl Parser<'_> {
         let mut methods = Vec::new();
         let mut names = std::collections::HashSet::new();
         while self.current().kind != TokenKind::RightBrace {
+            let start = self.current().span.start;
+            let private = self.take(TokenKind::Private);
+            if private && !matches!(self.current().kind, TokenKind::Variable(_)) {
+                return Err(Diagnostic::new(
+                    "private is only supported on fields",
+                    self.current().span,
+                ));
+            }
             if self.take(TokenKind::Function) {
                 let method = self.function(true)?;
                 if !names.insert(method.name.clone()) {
@@ -104,6 +113,8 @@ impl Parser<'_> {
                 };
                 self.expect(TokenKind::Semicolon)?;
                 fields.push(FieldDeclaration {
+                    private,
+                    span: Span::new(start, self.tokens[self.pos - 1].span.end),
                     binding,
                     annotation,
                     default,

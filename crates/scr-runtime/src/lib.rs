@@ -251,6 +251,7 @@ pub struct Runtime {
     #[cfg(test)]
     fail_map_literal_index_after: Option<usize>,
     identity: Rc<()>,
+    member_access: Option<std::rc::Weak<objects::ScriptClass>>,
     options: RuntimeOptions,
     steps: u64,
     #[cfg(test)]
@@ -1324,8 +1325,10 @@ impl Runtime {
     fn user_function(&mut self, declaration: &scr_ast::FunctionDeclaration) -> Result<Value> {
         self.validate_function(declaration)?;
         self.environments.capture();
+        let declaration = Rc::new(value::UserDeclaration::new(declaration.clone()));
+        let _ = declaration.access_class.set(self.member_access.clone());
         let function = Rc::new(Function::User {
-            declaration: Rc::new(value::UserDeclaration::new(declaration.clone())),
+            declaration,
             receiver: None,
             environment: self.environments.current,
             owner: self.identity.clone(),
@@ -1402,7 +1405,13 @@ impl Runtime {
         span: Span,
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
+        let access = match function {
+            Function::User { declaration, .. } => declaration.access_class.get().cloned().flatten(),
+            Function::Native { .. } => None,
+        };
+        let previous_access = std::mem::replace(&mut self.member_access, access);
         let result = self.call_function_inner(function, &mut values, span, output);
+        self.member_access = previous_access;
         self.recycle_arguments(values);
         result
     }

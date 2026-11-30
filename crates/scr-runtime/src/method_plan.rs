@@ -173,6 +173,7 @@ impl Runtime {
         let instance = object.as_any()?.downcast_ref::<ScriptObject>()?;
         let class = &instance.class;
         if !Rc::ptr_eq(&class.owner, &self.identity)
+            || class.declaration.has_private_fields
             || !class.parent.get().is_some_and(Option::is_none)
             || instance.exception.borrow().is_some()
             || instance.requires_snapshot.get()
@@ -277,6 +278,7 @@ impl Runtime {
         }
         let instance = object.as_any()?.downcast_ref::<ScriptObject>()?;
         if !instance.class.parent.get().is_some_and(Option::is_none)
+            || instance.class.declaration.has_private_fields
             || instance.exception.borrow().is_some()
             || instance.requires_snapshot.get()
             || !Rc::ptr_eq(&instance.class.owner, &self.identity)

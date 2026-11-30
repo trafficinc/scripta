@@ -39,6 +39,7 @@ fn every_keyword_and_keyword_boundaries() {
         ("as", TokenKind::As),
         ("function", TokenKind::Function),
         ("class", TokenKind::Class),
+        ("private", TokenKind::Private),
         ("interface", TokenKind::Interface),
         ("implements", TokenKind::Implements),
         ("extends", TokenKind::Extends),

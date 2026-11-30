@@ -90,6 +90,7 @@ pub(crate) enum SpecialCall {
 // Runtime-owned immutable declaration metadata; public ASTs remain unchanged.
 pub(crate) struct UserDeclaration {
     ast: FunctionDeclaration,
+    pub access_class: std::cell::OnceCell<Option<std::rc::Weak<crate::objects::ScriptClass>>>,
     pub required: usize,
     pub variadic: bool,
     pub numeric_call: std::cell::OnceCell<Option<Box<crate::numeric_call::Plan>>>,
@@ -103,6 +104,7 @@ pub(crate) struct UserDeclaration {
 impl UserDeclaration {
     pub fn new(ast: FunctionDeclaration) -> Self {
         Self {
+            access_class: std::cell::OnceCell::new(),
             required: ast
                 .parameters
                 .iter()

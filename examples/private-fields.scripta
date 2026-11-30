@@ -1,0 +1,26 @@
+class Account {
+    private $balance: int = 0;
+    function deposit($amount: int): int {
+        if ($amount < 0) {
+            throw "Deposit must be nonnegative";
+        }
+        $this->balance += $amount;
+        return $this->balance;
+    }
+    function reader(): callable {
+        return function (): int {
+            $field = "balance";
+            return $this->$field;
+        };
+    }
+}
+$account = new Account();
+echo str($account->deposit(25)) . "\n";
+$read = $account->reader();
+echo str($read()) . "\n";
+try {
+    $account->{"balance"} = 1000;
+} catch (PropertyError $error) {
+    echo "Private field access rejected\n";
+}
+echo str($read()) . "\n";

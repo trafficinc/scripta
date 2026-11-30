@@ -16,6 +16,14 @@ object resolution, bound call dispatch and field validation. Assignment places
 borrow literal names or own computed names so RHS callbacks cannot redirect a
 pending write. The formatter distinguishes expression member braces from blocks.
 
+Private-field access carries a weak nominal class identity on method declarations
+and lexically created functions. Calls switch and restore this access context;
+native calls, required files and field defaults do not inherit caller privileges. Field reads and
+writes check the field's declaring owner before exposing or replacing values.
+Classes with private fields initially use ordinary method evaluation rather than
+scalar method plans; public-only classes retain those plans. Weak access metadata
+creates no declaration/class ownership cycles or new collector roots.
+
 Switch statements retain one evaluated subject, compare labels with ordinary
 strict value equality, and run only the first selected arm in an implicit block
 scope. They consume break signals and propagate continue to enclosing loops.

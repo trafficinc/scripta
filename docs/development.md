@@ -41,6 +41,14 @@ demonstrates an allowlisted operation. The separate `benchmarks/dynamic_members`
 suite compares direct, fixed-name and alternating-name dispatch without updating
 the standard PHP/Python comparison tables.
 
+The `private_fields` integration targets in `scr-runtime` and `scr-cli` exercise
+literal/dynamic reads and writes, lexical closure access, module identity,
+exception ancestry, callback isolation, collection, denied writes and LF/CRLF
+diagnostics. `examples/private-fields.scripta` demonstrates encapsulated state.
+Private-field classes use ordinary method evaluation so scalar plans cannot bypass
+access checks. Validate locally; running the repository's CI pipeline is a separate
+maintainer action.
+
 `crates/scr-cli/tests/exceptions.rs` also checks classes, interpolation, and
 structured errors together: method throws, ancestor catches, explicit causes,
 rethrow identity and traces, failed assignments, and module source locations after

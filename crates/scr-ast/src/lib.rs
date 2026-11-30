@@ -200,6 +200,8 @@ pub struct FunctionDeclaration {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDeclaration {
+    pub private: bool,
+    pub span: Span,
     pub binding: Binding,
     pub annotation: Option<TypeAnnotation>,
     pub default: Option<Expr>,

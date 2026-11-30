@@ -142,7 +142,7 @@ above corrects the implicit conversion in the original design sketch.
 ## Lexer coverage and equality policy
 
 The lexer recognizes these keywords: `true false null echo if elseif else switch case default while
-for foreach as function class interface implements extends new in return break continue try catch finally throw exit`. Keywords
+for foreach as function class private interface implements extends new in return break continue try catch finally throw exit`. Keywords
 are case-sensitive; `$if` is a variable, and `if_name` is an identifier.
 
 Operators and punctuation: `+ - * / % . = += -= *= /= .= == != === !== < <= > >=
@@ -280,7 +280,7 @@ statement = expression ";"
 class_declaration = "class" identifier [ "extends" type ] [ "implements" type { "," type } ] "{" { field | method } "}"
 interface_declaration = "interface" identifier "{" { method_signature } "}"
 method_signature = "function" identifier "(" parameters ")" [ ":" type ] ";"
-field = variable [ ":" type ] [ "=" expression ] ";"
+field = [ "private" ] variable [ ":" type ] [ "=" expression ] ";"
 method = "function" identifier "(" parameters ")" [ ":" type ] block
 block = "{" { statement } "}"
 switch_case = "case" expression { "," expression } ":" { statement }
@@ -951,7 +951,18 @@ interfaces use lexical identity, like classes.
 The non-executing checker additionally diagnoses definite entry-file contract
 mismatches; imported or otherwise unresolved contracts still require runtime checks.
 `new Name(...)` or `new Alias::Name(...)` creates an instance and invokes
-`__construct`. Fields/methods are public; `$this` is a reserved receiver binding.
+`__construct`. Fields are public unless declared `private`; methods remain public.
+Private fields permit reads and writes only from their declaring class's methods
+and functions lexically created within them. Access uses nominal class identity,
+not the caller or receiver's spelling; same-class peer instances are accessible.
+Escaping closures keep that access, while outside functions do not acquire it
+when called by a method. Literal and dynamic access, compound and indexed writes,
+and callable-valued fields enforce the same runtime `PropertyError` checks.
+Exception subclasses do not gain direct access to ancestor private fields, and
+inherited methods retain their original class access. Field defaults and required
+files do not inherit caller privileges; unaliased includes still share variable
+bindings. `check` does not certify private-field access.
+`private` is supported only for fields. `$this` is a reserved receiver binding.
 Instances compare by identity, use strict lexical class annotations, and are
 traced with their fields and captured method scopes. See
 [the object and class guide](objects.md) for grammar forms,
