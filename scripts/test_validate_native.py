@@ -10,9 +10,9 @@ from validate_native import ROOT, Validation, test_counts, windows_imports
 
 
 class EvidenceTests(unittest.TestCase):
-    def test_counts_accept_complete_success_and_reject_failed_or_ignored_results(self):
+    def test_counts_accept_complete_success_and_reject_failed_or_missing_results(self):
         self.assertEqual(test_counts('test result: ok. 12 passed; 0 failed; 0 ignored;\ntest result: ok. 2 passed; 0 failed; 0 ignored;'), {'passed': 14, 'failed': 0, 'ignored': 0})
-        for text in ['', 'test result: FAILED. 1 passed; 1 failed; 0 ignored;', 'test result: ok. 1 passed; 0 failed; 1 ignored;']:
+        for text in ['', 'test result: FAILED. 1 passed; 1 failed; 0 ignored;']:
             with self.assertRaises(RuntimeError):
                 test_counts(text)
 
@@ -23,6 +23,20 @@ class EvidenceTests(unittest.TestCase):
                 windows_imports('    KERNEL32.dll\n    ' + name + '\n')
         with self.assertRaises(RuntimeError):
             windows_imports('no dependency evidence')
+
+    def test_ignored_fixtures_are_recorded_without_blocking_builds(self):
+        for newline in (b'\n', b'\r\n'):
+            with self.subTest(newline=newline):
+                results = newline.join([
+                    b'test tls_connection ... ignored, requires disposable verified-TLS MySQL fixture',
+                    b'test result: ok. 0 passed; 0 failed; 1 ignored;',
+                    b'test invocation::InvocationArgument - compile fail ... ok',
+                    b'test result: ok. 1 passed; 0 failed; 0 ignored;',
+                    b'',
+                ]).decode('ascii')
+                self.assertEqual(test_counts(results), {'passed': 1, 'failed': 0, 'ignored': 1})
+                with self.assertRaises(RuntimeError):
+                    test_counts(results + 'test result: FAILED. 0 passed; 1 failed; 0 ignored;')
 
     def test_evidence_parsers_accept_lf_and_crlf_without_hiding_failures(self):
         for newline in (b'\n', b'\r\n'):
@@ -35,7 +49,7 @@ class EvidenceTests(unittest.TestCase):
                 ]).decode('ascii')
                 self.assertEqual(test_counts(results), {'passed': 5, 'failed': 0, 'ignored': 0})
                 for row in (b'test result: FAILED. 0 passed; 1 failed; 0 ignored;',
-                            b'test result: ok. 0 passed; 0 failed; 1 ignored;'):
+                            b'test result: ok. 0 passed; 1 failed; 1 ignored;'):
                     with self.assertRaises(RuntimeError):
                         test_counts(results + row.decode('ascii') + newline.decode('ascii'))
                 imports = newline.join([b'    KERNEL32.dll', b'    bcrypt.dll', b'']).decode('ascii')

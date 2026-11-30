@@ -24,9 +24,13 @@ def digest(path):
 
 def test_counts(text):
     rows = re.findall(r'test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;', text)
-    if not rows or any(row[0] != 'ok' or row[2:] != ('0', '0') for row in rows):
-        raise RuntimeError('Test suite is missing results, failed, or ignored tests')
-    return {'passed': sum(int(row[1]) for row in rows), 'failed': 0, 'ignored': 0}
+    if not rows:
+        raise RuntimeError('Test suite is missing results')
+    if any(row[0] != 'ok' or row[2] != '0' for row in rows):
+        raise RuntimeError('Test suite has failed tests')
+    # GitHub builds run ordinary Cargo tests; external fixtures are separate.
+    return {'passed': sum(int(row[1]) for row in rows), 'failed': 0,
+            'ignored': sum(int(row[3]) for row in rows)}
 
 
 def windows_imports(text):

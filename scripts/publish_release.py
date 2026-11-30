@@ -39,8 +39,10 @@ def prepare(inputs, output, revision, tag, version, promoted_from=None, built_fr
         if record.get('version') != version or set(record.get('tests', {})) != SUITES:
             raise ValueError('Native version or suite coverage differs')
         for suite in record['tests'].values():
-            if suite.get('passed', 0) <= 0 or suite.get('failed') != 0 or suite.get('ignored') != 0:
-                raise ValueError('Native tests failed, were ignored, or are missing')
+            ignored = suite.get('ignored')
+            if (suite.get('passed', 0) <= 0 or suite.get('failed') != 0
+                    or type(ignored) is not int or ignored < 0):
+                raise ValueError('Native tests failed or results are missing or invalid')
         if not record.get('steps') or any(s.get('exit_code') != 0 for s in record['steps']):
             raise ValueError('Native validation contains unsuccessful steps')
         if set(record.get('packages', {})) != {'standard'}:

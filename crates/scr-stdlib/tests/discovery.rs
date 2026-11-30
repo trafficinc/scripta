@@ -105,7 +105,7 @@ fn nested_hidden_unicode_ordering_depth_and_relative_roots() {
     assert_eq!(
         rt.get_global("path"),
         Some(&Value::String(
-            dir.path().join("z/a.txt").to_str().unwrap().into()
+            dir.path().join("z").join("a.txt").to_str().unwrap().into()
         ))
     );
 }

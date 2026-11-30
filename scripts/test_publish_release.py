@@ -88,6 +88,20 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('no Rust installation', notes.read_text())
             self.assertTrue((output / 'scripta-0.1.0-x86_64-pc-windows-msvc.zip').is_file())
 
+    def test_ignored_fixture_tests_allow_staging_and_keep_their_actual_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self.fixture(root / 'inputs')
+            path = target / 'validation.json'
+            record = json.loads(path.read_bytes())
+            for suite in record['tests'].values():
+                suite['ignored'] = 3
+            path.write_bytes(json.dumps(record).encode('utf-8'))
+            output = root / 'assets'
+            prepare(root / 'inputs', output, REVISION, 'v0.1.0', '0.1.0')
+            retained = validation_directory(output) / ('validation-' + record['target'] + '.json')
+            self.assertEqual(json.loads(retained.read_bytes())['tests'], record['tests'])
+
     def test_generated_text_uses_lf_under_windows_newline_translation(self):
         def windows_write_text(path, data, encoding=None, errors=None):
             with path.open('w', encoding=encoding, errors=errors, newline='\r\n') as stream:
@@ -115,7 +129,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(notes.read_bytes().endswith(b'\n'))
 
     def test_failed_missing_mismatched_or_tampered_inputs_stop_before_staging(self):
-        for failure in ['target', 'revision', 'version', 'failed', 'ignored', 'steps', 'variant', 'checksum', 'smoke', 'sqlite', 'smoke-sqlite']:
+        for failure in ['target', 'revision', 'version', 'failed', 'passed', 'missing-ignored', 'invalid-ignored', 'steps', 'variant', 'checksum', 'smoke', 'sqlite', 'smoke-sqlite']:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 target = self.fixture(root / 'inputs')
@@ -124,7 +138,10 @@ class ReleaseTests(unittest.TestCase):
                 if failure == 'target': path.unlink()
                 elif failure == 'revision': record['source_revision'] = 'c' * 40
                 elif failure == 'version': record['version'] = '0.2.0'
-                elif failure in ['failed', 'ignored']: record['tests'][next(iter(SUITES))][failure] = 1
+                elif failure == 'failed': record['tests'][next(iter(SUITES))]['failed'] = 1
+                elif failure == 'passed': record['tests'][next(iter(SUITES))]['passed'] = 0
+                elif failure == 'missing-ignored': del record['tests'][next(iter(SUITES))]['ignored']
+                elif failure == 'invalid-ignored': record['tests'][next(iter(SUITES))]['ignored'] = -1
                 elif failure == 'steps': record['steps'][0]['exit_code'] = 1
                 elif failure == 'variant': del record['packages']['standard']
                 elif failure == 'checksum': record['packages']['standard']['archive_sha256'] = '0' * 64
