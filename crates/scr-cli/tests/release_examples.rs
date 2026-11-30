@@ -66,6 +66,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         "variables.scripta",
         "string-interpolation.scripta",
         "loops.scripta",
+        "switch.scripta",
         "functions.scripta",
         "interfaces.scripta",
         "exceptions.scripta",
@@ -104,6 +105,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
     for (name, expected) in [
         ("hello.scripta", "Hello, Scripta!\n"),
         ("loops.scripta", "1\n2\n3\n"),
+        ("switch.scripta", "Starting\nStopping\nUnknown command\n"),
         (
             "regex-captures.scripta",
             "ada: 2..16 id=42\nbob: 17..25 id=none\nEmpty capture: 0..0\nNo match: true\n",

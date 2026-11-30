@@ -62,6 +62,11 @@ fn nested(statement: &Statement, errors: &mut Vec<Diagnostic>) {
             }
         }
         StatementKind::Block(body) => block(body, errors),
+        StatementKind::Switch { cases, .. } => {
+            for case in cases {
+                block(&case.body, errors);
+            }
+        }
         StatementKind::If {
             branches,
             else_branch,

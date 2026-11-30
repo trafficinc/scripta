@@ -9,6 +9,82 @@ fn errors(source: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
+fn switch_groups_labels_and_preserves_empty_arms() {
+    let parsed = program("switch ($x) { case 1, 2: echo 'two'; case 3: default: break; }");
+    let StatementKind::Switch { value, cases } = &parsed.statements[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&value.kind, ExprKind::Variable(name) if name == "x"));
+    assert_eq!(cases.len(), 3);
+    assert_eq!(cases[0].values.len(), 2);
+    assert_eq!(cases[0].body.statements.len(), 1);
+    assert!(cases[1].body.statements.is_empty());
+    assert!(cases[2].values.is_empty());
+    assert!(matches!(
+        cases[2].body.statements[0].kind,
+        StatementKind::Break
+    ));
+    program("switch (1) {}");
+}
+
+#[test]
+fn switch_control_contexts_reset_at_function_boundaries() {
+    for source in [
+        "switch (1) { case 1: break; }",
+        "while (true) { switch (1) { default: continue; } }",
+        "switch (1) { default: while (true) { continue; break; } }",
+        "switch (1) { default: $f = function () { switch (1) { default: break; } }; }",
+    ] {
+        program(source);
+    }
+    for source in [
+        "switch (1) { default: continue; }",
+        "switch (1) { default: function f() { break; } }",
+        "while (true) { switch (1) { default: $f = function () { continue; }; } }",
+        "switch (1) { default: $f = function () { break; }; }",
+        "switch (1) {} break;",
+    ] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn switch_rejects_malformed_headers_labels_and_default_order() {
+    for source in [
+        "switch 1 {}",
+        "switch () {}",
+        "switch (1) echo 'x';",
+        "switch (1) { echo 'x'; }",
+        "switch (1) { case: }",
+        "switch (1) { case 1, : }",
+        "switch (1) { case 1 echo 'x'; }",
+        "switch (1) { default: default: }",
+        "switch (1) { default: case 1: }",
+        "switch (1) { default 1: }",
+        "switch (1) { case 1:",
+        "case 1: echo 'x';",
+        "default: echo 'x';",
+        "switch (1) { default: class Hidden {} }",
+    ] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn switch_recovers_at_case_labels_without_losing_control_context() {
+    let diagnostics = errors(
+        "while (true) { switch (1) { case 1: echo case 2: continue; echo ; default: break; } break; } echo ;",
+    );
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    assert!(
+        !diagnostics.iter().any(|e| e.message.contains("only valid")),
+        "{diagnostics:?}"
+    );
+    let nested = format!("{}{}", "switch (1) { default: ".repeat(70), "}".repeat(70));
+    assert!(errors(&nested).iter().any(|e| e.code == "E0204"));
+}
+
+#[test]
 fn complete_example_and_optional_closing_tag() {
     let source = include_str!("../../../tests/fixtures/statements.scripta");
     let parsed = parse_with_diagnostics(&scr_lexer::lex(source).unwrap()).unwrap();

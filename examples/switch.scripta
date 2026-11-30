@@ -1,0 +1,13 @@
+function describe($command: string): string {
+    switch ($command) {
+        case "start", "restart":
+            return "Starting";
+        case "stop":
+            return "Stopping";
+        default:
+            return "Unknown command";
+    }
+}
+echo describe("restart") . "\n";
+echo describe("stop") . "\n";
+echo describe("help") . "\n";

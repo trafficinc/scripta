@@ -1,7 +1,7 @@
 //! Recursive descent for statements and delimiters, with Pratt expression parsing.
 use scr_ast::{
     AssignmentOp, BinaryOp, Binding, Block, CatchClause, Expr, ExprKind, FunctionDeclaration,
-    Literal, Parameter, Program, Statement, StatementKind, TypeAnnotation, UnaryOp,
+    Literal, Parameter, Program, Statement, StatementKind, SwitchCase, TypeAnnotation, UnaryOp,
 };
 use scr_diagnostics::{Diagnostic, Span};
 use scr_lexer::{Token, TokenKind};
@@ -54,6 +54,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     loop_depth: usize,
+    switch_depth: usize,
     function_depth: usize,
     errors: Vec<Diagnostic>,
     depth: usize,
@@ -68,6 +69,7 @@ impl Parser<'_> {
             tokens,
             pos: 0,
             loop_depth: 0,
+            switch_depth: 0,
             function_depth: 0,
             errors: Vec::new(),
             depth: 0,
@@ -181,6 +183,7 @@ impl Parser<'_> {
             TokenKind::Class => StatementKind::Class(self.class_declaration()?),
             TokenKind::Interface => StatementKind::Interface(self.interface_declaration()?),
             TokenKind::LeftBrace => StatementKind::Block(self.block()?),
+            TokenKind::Switch => self.switch_statement()?,
             TokenKind::If => {
                 self.pos += 1;
                 let mut branches = vec![(self.condition()?, Box::new(self.statement()?))];
@@ -245,10 +248,10 @@ impl Parser<'_> {
                     self.pos += 1;
                 }
                 self.expect(TokenKind::Semicolon)?;
-                if self.loop_depth == 0 {
+                if self.loop_depth == 0 && (!is_break || self.switch_depth == 0) {
                     return Err(Diagnostic::new(
                         if is_break {
-                            "break is only valid inside a loop"
+                            "break is only valid inside a loop or switch"
                         } else {
                             "continue is only valid inside a loop"
                         },
@@ -413,6 +416,92 @@ impl Parser<'_> {
         body
     }
 
+    fn switch_statement(&mut self) -> Result<StatementKind, Diagnostic> {
+        self.pos += 1;
+        let value = self.condition()?;
+        let opening = self.current().span;
+        self.expect(TokenKind::LeftBrace)?;
+        // Arm bodies are implicit blocks and consume a nesting level just as
+        // an explicit block used as another control-flow body does.
+        self.enter_depth()?;
+        self.switch_depth += 1;
+        let cases = self.switch_cases(opening);
+        self.switch_depth -= 1;
+        self.depth -= 1;
+        Ok(StatementKind::Switch {
+            value,
+            cases: cases?,
+        })
+    }
+
+    fn switch_cases(&mut self, opening: Span) -> Result<Vec<SwitchCase>, Diagnostic> {
+        let mut cases = Vec::new();
+        let mut default_seen = false;
+        while !matches!(self.current().kind, TokenKind::RightBrace | TokenKind::Eof) {
+            let start = self.current().span.start;
+            let values = if self.take(TokenKind::Case) {
+                if default_seen {
+                    return Err(Diagnostic::new(
+                        "default must be the last switch arm",
+                        self.tokens[self.pos - 1].span,
+                    ));
+                }
+                let mut values = vec![self.expression(0)?];
+                while self.take(TokenKind::Comma) {
+                    values.push(self.expression(0)?);
+                }
+                values
+            } else if self.take(TokenKind::Default) {
+                if default_seen {
+                    return Err(Diagnostic::new(
+                        "duplicate default arm",
+                        self.tokens[self.pos - 1].span,
+                    ));
+                }
+                default_seen = true;
+                Vec::new()
+            } else {
+                return Err(Diagnostic::new(
+                    "expected case or default in switch",
+                    self.current().span,
+                ));
+            };
+            self.expect(TokenKind::Colon)?;
+            let body_start = self.tokens[self.pos - 1].span.end;
+            let mut statements = Vec::new();
+            while !matches!(
+                self.current().kind,
+                TokenKind::Case | TokenKind::Default | TokenKind::RightBrace | TokenKind::Eof
+            ) {
+                let start = self.pos;
+                match self.statement() {
+                    Ok(statement) => statements.push(statement),
+                    Err(error) => {
+                        self.errors.push(error);
+                        self.synchronize(start);
+                    }
+                }
+            }
+            let end = self.current().span.start;
+            cases.push(SwitchCase {
+                values,
+                body: Block {
+                    statements,
+                    span: Span::new(body_start, end),
+                },
+                span: Span::new(start, end),
+            });
+        }
+        if self.current().kind == TokenKind::Eof {
+            return Err(Diagnostic::new(
+                "unclosed switch; expected '}' to match this '{'",
+                opening,
+            ));
+        }
+        self.expect(TokenKind::RightBrace)?;
+        Ok(cases)
+    }
+
     fn condition(&mut self) -> Result<Expr, Diagnostic> {
         self.expect(TokenKind::LeftParen)?;
         let expression = self.expression(0)?;
@@ -575,11 +664,14 @@ impl Parser<'_> {
             });
         }
         let saved_loops = self.loop_depth;
+        let saved_switches = self.switch_depth;
         self.loop_depth = 0;
+        self.switch_depth = 0;
         self.function_depth += 1;
         let body = self.block();
         self.function_depth -= 1;
         self.loop_depth = saved_loops;
+        self.switch_depth = saved_switches;
         Ok(FunctionDeclaration {
             name,
             name_span,
@@ -723,6 +815,7 @@ impl Parser<'_> {
                     parser.expression_depth = self.expression_depth;
                     parser.expression_nodes = self.expression_nodes;
                     parser.loop_depth = self.loop_depth;
+                    parser.switch_depth = self.switch_depth;
                     parser.function_depth = self.function_depth;
                     let expression = parser.expression(0)?;
                     parser.expect(TokenKind::Eof)?;
@@ -957,6 +1050,9 @@ fn statement_start(token: &TokenKind) -> bool {
         token,
         TokenKind::Echo
             | TokenKind::If
+            | TokenKind::Switch
+            | TokenKind::Case
+            | TokenKind::Default
             | TokenKind::While
             | TokenKind::For
             | TokenKind::Foreach

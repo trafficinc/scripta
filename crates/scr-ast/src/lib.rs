@@ -112,6 +112,10 @@ pub enum StatementKind {
         branches: Vec<(Expr, Box<Statement>)>,
         else_branch: Option<Box<Statement>>,
     },
+    Switch {
+        value: Expr,
+        cases: Vec<SwitchCase>,
+    },
     While {
         condition: Expr,
         body: Box<Statement>,
@@ -146,6 +150,14 @@ pub enum StatementKind {
         once: bool,
         alias: Option<Binding>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchCase {
+    /// An empty list denotes the optional final default arm.
+    pub values: Vec<Expr>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,6 +326,14 @@ impl Statement {
                 }
             }
             StatementKind::While { condition, .. } => visit(condition),
+            StatementKind::Switch { value, cases } => {
+                visit(value);
+                for case in cases {
+                    for value in &case.values {
+                        visit(value);
+                    }
+                }
+            }
             StatementKind::For {
                 initializer,
                 condition,

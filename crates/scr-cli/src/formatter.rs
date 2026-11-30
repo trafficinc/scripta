@@ -30,6 +30,13 @@ impl Layout {
         statement.visit_expressions(|e| self.expression(e));
         match &statement.kind {
             StatementKind::Block(block) => self.block(block),
+            StatementKind::Switch { cases, .. } => {
+                for case in cases {
+                    self.starts.insert(case.span.start);
+                    self.bodies.push(case.body.span);
+                    self.block(&case.body);
+                }
+            }
             StatementKind::Function(function) => self.function(function, false),
             StatementKind::Interface(interface) => {
                 for method in &interface.methods {
@@ -260,7 +267,7 @@ fn needs_space(previous: Option<&K>, current: &K, previous_unary: bool, unary: b
     if matches!(current, K::LeftParen) {
         return matches!(
             previous,
-            K::If | K::Elseif | K::While | K::For | K::Foreach | K::Catch | K::Function
+            K::If | K::Elseif | K::While | K::For | K::Foreach | K::Catch | K::Function | K::Switch
         );
     }
     if matches!(current, K::LeftBracket) && ends_expression(previous) {

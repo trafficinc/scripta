@@ -226,6 +226,7 @@ struct Checker {
     // those closures may change, including through native callbacks.
     captured_writes: HashSet<String>,
     function_depth: usize,
+    break_exits: Vec<bool>,
 }
 
 impl Runtime {
@@ -248,6 +249,7 @@ impl Runtime {
             returns: Vec::new(),
             captured_writes: HashSet::new(),
             function_depth: 0,
+            break_exits: Vec::new(),
         };
         for statement in &program.statements {
             checker.collect_captures(statement);
@@ -479,6 +481,41 @@ impl Checker {
                 }
             }
             StatementKind::Interface(_) => {}
+            StatementKind::Switch { value, cases } => {
+                self.expression(value);
+                // Breaks and label side effects may bypass later writes. Widen
+                // those bindings before merging the possible continuing paths.
+                self.forget_writes(statement);
+                let baseline = self.scopes.clone();
+                let mut paths = Vec::new();
+                self.break_exits.push(false);
+                for case in cases {
+                    let mut selected = Vec::new();
+                    for label in &case.values {
+                        self.expression(label);
+                        selected.push(self.scopes.clone());
+                    }
+                    let remaining = self.scopes.clone();
+                    if case.values.is_empty() {
+                        selected.push(remaining.clone());
+                    }
+                    self.merge(&selected, &remaining);
+                    *self.break_exits.last_mut().unwrap() = false;
+                    if self.block(&case.body) {
+                        paths.push(self.scopes.clone());
+                    }
+                    if *self.break_exits.last().unwrap() {
+                        paths.push(baseline.clone());
+                    }
+                    self.scopes = remaining;
+                }
+                self.break_exits.pop();
+                if cases.last().is_none_or(|case| !case.values.is_empty()) {
+                    paths.push(self.scopes.clone());
+                }
+                self.merge(&paths, &baseline);
+                return !paths.is_empty();
+            }
             StatementKind::If {
                 branches,
                 else_branch,
@@ -520,7 +557,9 @@ impl Checker {
                 }
                 self.forget_writes(statement);
                 self.condition(condition);
+                self.break_exits.push(false);
                 self.statement(body);
+                self.break_exits.pop();
                 self.forget_writes(statement);
                 if literal_bool(condition) == Some(true) && !has_break(body) {
                     return false;
@@ -551,7 +590,9 @@ impl Checker {
                         self.expression(expr);
                     }
                 }
+                self.break_exits.push(false);
                 self.statement(body);
+                self.break_exits.pop();
                 for expr in increment {
                     self.expression(expr);
                 }
@@ -589,7 +630,9 @@ impl Checker {
                     .unwrap()
                     .variables
                     .insert(value.name.clone(), Type::unknown());
+                self.break_exits.push(false);
                 self.statement(body);
+                self.break_exits.pop();
                 self.scopes.pop();
                 self.forget_writes(statement);
             }
@@ -612,13 +655,20 @@ impl Checker {
                 }
                 return false;
             }
-            StatementKind::Break | StatementKind::Continue => return false,
+            StatementKind::Break => {
+                if let Some(exits) = self.break_exits.last_mut() {
+                    *exits = true;
+                }
+                return false;
+            }
+            StatementKind::Continue => return false,
             StatementKind::Try {
                 body,
                 catches,
                 finally,
             } => {
                 let baseline = self.scopes.clone();
+                let incoming_breaks = self.break_exits.clone();
                 let return_start = self.returns.len();
                 // A throw may occur after any completed write. Widen writes before
                 // catch/finally analysis rather than pretending try is atomic.
@@ -653,8 +703,12 @@ impl Checker {
                     // Finally also runs on return/throw/break/continue paths.
                     self.forget_writes(statement);
                     let pending = self.returns.split_off(return_start);
+                    let pending_breaks = std::mem::replace(&mut self.break_exits, incoming_breaks);
                     if !self.block(finally) {
                         return false;
+                    }
+                    for (exits, pending) in self.break_exits.iter_mut().zip(pending_breaks) {
+                        *exits |= pending;
                     }
                     self.returns.extend(pending);
                 }
@@ -683,6 +737,7 @@ impl Checker {
 
     fn function(&mut self, function: &FunctionDeclaration, receiver: Option<&str>) -> Type {
         let saved = self.scopes.clone();
+        let saved_breaks = std::mem::take(&mut self.break_exits);
         let saved_returns = std::mem::take(&mut self.returns);
         self.function_depth += 1;
         // Captures are live references, not snapshots at declaration time.
@@ -747,6 +802,7 @@ impl Checker {
         }
         self.function_depth -= 1;
         self.scopes = saved;
+        self.break_exits = saved_breaks;
         self.returns = saved_returns;
         Type::callable(signature)
     }
@@ -1248,6 +1304,13 @@ impl Checker {
                     self.collect_captures(s);
                 }
             }
+            StatementKind::Switch { cases, .. } => {
+                for case in cases {
+                    for statement in &case.body.statements {
+                        self.collect_captures(statement);
+                    }
+                }
+            }
             StatementKind::If {
                 branches,
                 else_branch,
@@ -1320,6 +1383,13 @@ fn visit_statement(statement: &Statement, visit: &mut impl FnMut(&Expr), functio
         StatementKind::Block(block) => {
             for s in &block.statements {
                 visit_statement(s, visit, functions);
+            }
+        }
+        StatementKind::Switch { cases, .. } => {
+            for case in cases {
+                for statement in &case.body.statements {
+                    visit_statement(statement, visit, functions);
+                }
             }
         }
         StatementKind::If {

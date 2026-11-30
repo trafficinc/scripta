@@ -10,6 +10,12 @@ ancestry remain runtime decisions. Checking does not load or execute modules.
 Local interface method signatures also inform call arguments, bound method
 references and annotated return types without selecting a concrete implementation.
 
+Switch statements retain one evaluated subject, compare labels with ordinary
+strict value equality, and run only the first selected arm in an implicit block
+scope. They consume break signals and propagate continue to enclosing loops.
+Existing execution plans fall back to AST interpretation for unsupported switch
+statements; syntax checking, validation and formatting traverse every arm.
+
 ## Crate boundaries
 
 | Crate | Responsibility |

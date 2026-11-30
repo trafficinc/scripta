@@ -9,6 +9,7 @@ package or source checkout; sample input directories must already exist.
 | interfaces.scripta | `scripta examples/interfaces.scripta` | Constructor injection, interchangeable notifiers, a decorator, and a recording test double with a checked result. |
 | objects-arrays.scripta | `scripta examples/objects-arrays.scripta` | Classes, instance methods, comprehensions, slicing, spread, destructuring, and strict membership. |
 | hello.scripta | `scripta examples/hello.scripta` | Prints Hello, Scripta! |
+| switch.scripta | `scripta examples/switch.scripta` | Strict switch matching, grouped case values, automatic exit after a case, and a default. |
 | socket-echo.scripta | `scripta examples/socket-echo.scripta 9000` | One-connection TCP binary echo server using readiness polling; port 0 selects an ephemeral loopback port. |
 | binary-streams.scripta | `scripta examples/binary-streams.scripta INPUT OUTPUT` | Copies binary data in bounded chunks to an exclusively created file. |
 | http-stream-upload.scripta | `scripta examples/http-stream-upload.scripta URL INPUT` | Streams a file into an HTTP POST and counts response bytes without buffering the body. |

@@ -27,6 +27,12 @@ Interface contracts and composition are covered in
 field assignment, and tracing of interface-typed object cycles. Run the
 self-contained `examples/interfaces.scripta` to exercise interchangeable notifiers.
 
+Switch parsing and recovery are covered in `scr-parser` statement tests. The
+`switch` integration targets in `scr-runtime` and `scr-cli` cover strict equality,
+single subject evaluation, label side effects, block scopes, nested control flow,
+finally cleanup, budgets, cancellation, checking and LF/CRLF formatting. Run
+`examples/switch.scripta` for grouped command values and a default arm.
+
 `crates/scr-cli/tests/exceptions.rs` also checks classes, interpolation, and
 structured errors together: method throws, ancestor catches, explicit causes,
 rethrow identity and traces, failed assignments, and module source locations after

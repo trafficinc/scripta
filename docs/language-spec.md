@@ -141,7 +141,7 @@ above corrects the implicit conversion in the original design sketch.
 
 ## Lexer coverage and equality policy
 
-The lexer recognizes these keywords: `true false null echo if elseif else while
+The lexer recognizes these keywords: `true false null echo if elseif else switch case default while
 for foreach as function class interface implements extends new in return break continue try catch finally throw exit`. Keywords
 are case-sensitive; `$if` is a variable, and `if_name` is an identifier.
 
@@ -255,6 +255,7 @@ statement = expression ";"
               { "elseif" "(" expression ")" statement }
               [ "else" statement ]
           | "while" "(" expression ")" statement
+          | "switch" "(" expression ")" "{" { switch_case } [ switch_default ] "}"
           | "for" "(" expressions ";" expressions ";" expressions ")" statement
           | "foreach" "(" expression "as" variable [ "=>" variable ] ")" statement
           | "break" ";" | "continue" ";"
@@ -272,6 +273,8 @@ method_signature = "function" identifier "(" parameters ")" [ ":" type ] ";"
 field = variable [ ":" type ] [ "=" expression ] ";"
 method = "function" identifier "(" parameters ")" [ ":" type ] block
 block = "{" { statement } "}"
+switch_case = "case" expression { "," expression } ":" { statement }
+switch_default = "default" ":" { statement }
 expressions = [ expression { "," expression } ]
 parameters = [ parameter { "," parameter } ]
 parameter = variable [ ":" type ] [ "=" expression ]
@@ -302,10 +305,47 @@ last condition expression must be bool, and an empty condition means true.
 supports value bindings (`as $value`) and key/value bindings
 (`as $key => $value`); bindings must be variables, not arbitrary expressions.
 
-`break;` and `continue;` are only valid inside loops. Numeric loop levels and
-labels are unsupported. `return;` and `return expression;` are only valid inside
-functions. A function boundary resets the loop context, even when the function
-is declared in a loop. Nested functions are parsed with their own context.
+`break;` exits the nearest enclosing loop or switch. `continue;` is only valid
+inside a loop and targets the nearest loop, including through a nested switch.
+For-loop continue still executes the increment section. Numeric levels and labels
+are unsupported. `return;` and `return expression;` are only valid inside
+functions. A function boundary resets both loop and switch contexts, even when
+the function is declared in a loop or switch.
+
+### Switch statements
+
+```scripta
+switch ($command) {
+    case "start", "restart":
+        start();
+    case "stop":
+        stop();
+    default:
+        echo "Unknown command";
+}
+```
+
+Switch evaluates its subject exactly once. Case expressions are evaluated in
+source order, left to right within a comma-separated group, using the same strict
+equality as `===`: `1`, `"1"`, `true`, and `1.0` are distinct. All value types use
+their existing equality rules. The first match executes its arm; remaining labels
+and bodies are not evaluated. Repeated matching values select the first arm.
+Label expressions may have side effects or throw. A matching subject value is
+retained for the duration of selection, following ordinary value semantics.
+
+There is no fallthrough and no required `break`. An empty arm does nothing and
+exits the switch; consecutive case labels do not group values. Use commas to group
+them. One optional `default` is allowed and must be last. Without a match or
+default, execution continues after the switch. Empty switches are valid; switch
+is a statement, not a value-producing expression.
+
+Each arm has an implicit block scope with ordinary parent-binding assignment and
+cleanup rules. These implicit blocks count toward the syntax nesting limit.
+Return, throw, exit, break, and continue preserve normal `finally` behavior.
+Checking inspects case expressions and bodies without executing them and merges
+possible outcomes conservatively, including the unmatched path without a default.
+
+### Function bodies
 
 Functions other than interface method signatures have mandatory braced bodies and can be named declarations or
 anonymous expression literals, `function (...) { ... }`. A literal registers no

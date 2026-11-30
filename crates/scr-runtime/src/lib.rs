@@ -809,6 +809,26 @@ impl Runtime {
                 )?;
             }
             StatementKind::Block(block) => self.block(block, output)?,
+            StatementKind::Switch { value, cases } => {
+                let subject = self.evaluate(value, output)?;
+                for case in cases {
+                    let mut selected = case.values.is_empty();
+                    for label in &case.values {
+                        self.checkpoint(label.span)?;
+                        if subject == self.evaluate(label, output)? {
+                            selected = true;
+                            break;
+                        }
+                    }
+                    if selected {
+                        match self.block(&case.body, output) {
+                            Ok(()) | Err(Signal::Break) => {}
+                            Err(signal) => return Err(signal),
+                        }
+                        break;
+                    }
+                }
+            }
             StatementKind::If {
                 branches,
                 else_branch,
