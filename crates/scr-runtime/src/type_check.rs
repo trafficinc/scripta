@@ -863,6 +863,12 @@ impl Checker {
                 };
                 let field_contract = if let ExprKind::PropertyAccess(base, name) = &target.kind {
                     self.field_type(&self.receiver_type(base), name)
+                } else if let ExprKind::DynamicPropertyAccess(base, name) = &target.kind {
+                    if let ExprKind::Literal(Literal::String(name)) = &ungroup(name).kind {
+                        self.field_type(&self.receiver_type(base), name)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -949,16 +955,28 @@ impl Checker {
                 let ty = self.expression(base);
                 let objects = Type::of(Kind::Object("object".into()));
                 self.expect(&ty, &objects, base.span, "property access");
-                if let Some(class) = self.type_class(&ty) {
-                    if let Some(method) = class.methods.iter().find(|m| m.name == *name) {
-                        return Type::callable(Signature::script(method));
-                    }
+                self.member_type(&ty, name)
+            }
+            ExprKind::DynamicPropertyAccess(base, name) => {
+                let receiver = self.expression(base);
+                self.expect(
+                    &receiver,
+                    &Type::of(Kind::Object("object".into())),
+                    base.span,
+                    "property access",
+                );
+                let ty = self.expression(name);
+                self.expect(
+                    &ty,
+                    &Type::of(Kind::String),
+                    name.span,
+                    "dynamic member name",
+                );
+                if let ExprKind::Literal(Literal::String(name)) = &ungroup(name).kind {
+                    self.member_type(&receiver, name)
+                } else {
+                    Type::unknown()
                 }
-                if let Some(signature) = self.interface_method(&ty, name) {
-                    return Type::callable(signature);
-                }
-                // A successful read of an annotated field always satisfies its contract.
-                self.field_type(&ty, name).unwrap_or_else(Type::unknown)
             }
             ExprKind::IndexAccess(base, index) => {
                 let base_ty = self.expression(base);
@@ -1233,6 +1251,19 @@ impl Checker {
             .iter()
             .find(|declaration| declaration.name == method)
             .map(Signature::script)
+    }
+
+    fn member_type(&self, ty: &Type, name: &str) -> Type {
+        if let Some(class) = self.type_class(ty) {
+            if let Some(method) = class.methods.iter().find(|method| method.name == name) {
+                return Type::callable(Signature::script(method));
+            }
+        }
+        if let Some(signature) = self.interface_method(ty, name) {
+            return Type::callable(signature);
+        }
+        // A successful read of an annotated field satisfies its contract.
+        self.field_type(ty, name).unwrap_or_else(Type::unknown)
     }
 
     fn field_type(&self, ty: &Type, name: &str) -> Option<Type> {

@@ -81,6 +81,7 @@ use scr_ast::{
 };
 use scr_diagnostics::Span;
 use std::{
+    borrow::Cow,
     io::Write,
     rc::Rc,
     sync::{
@@ -345,7 +346,7 @@ enum Root<'a> {
     },
     Property {
         object: Rc<dyn NativeObject>,
-        name: &'a str,
+        name: Cow<'a, str>,
     },
 }
 struct Place<'a> {
@@ -1191,6 +1192,20 @@ impl Runtime {
                 if let ExprKind::PropertyAccess(base, name) = &callee.kind {
                     return self.call_property(base, name, args, callee.span, expr.span, output);
                 }
+                if let ExprKind::DynamicPropertyAccess(base, name) = &callee.kind {
+                    let Value::NativeObject(object) = self.evaluate(base, output)? else {
+                        return self.fail("property access requires a native object", callee.span);
+                    };
+                    let name = self.dynamic_member_name(name, output)?;
+                    return self.call_object_property(
+                        &object,
+                        &name,
+                        args,
+                        callee.span,
+                        expr.span,
+                        output,
+                    );
+                }
                 let callee = self.evaluate(callee, output)?;
                 self.call(callee, args, expr.span, output)
             }
@@ -1227,6 +1242,15 @@ impl Runtime {
                     return self.fail("property access requires a native object", expr.span);
                 };
                 let value = self.object_property(&object, name, expr.span)?;
+                self.validate_value(&value, 0, expr.span)?;
+                Ok(value)
+            }
+            ExprKind::DynamicPropertyAccess(base, name) => {
+                let Value::NativeObject(object) = self.evaluate(base, output)? else {
+                    return self.fail("property access requires a native object", expr.span);
+                };
+                let name = self.dynamic_member_name(name, output)?;
+                let value = self.object_property(&object, &name, expr.span)?;
                 self.validate_value(&value, 0, expr.span)?;
                 Ok(value)
             }
@@ -1825,7 +1849,24 @@ impl Runtime {
                     return self.fail("property assignment requires a native object", target.span);
                 };
                 Ok(Place {
-                    root: Root::Property { object, name },
+                    root: Root::Property {
+                        object,
+                        name: Cow::Borrowed(name),
+                    },
+                    path: Vec::new(),
+                    append: false,
+                })
+            }
+            ExprKind::DynamicPropertyAccess(base, name) => {
+                let Value::NativeObject(object) = self.evaluate(base, output)? else {
+                    return self.fail("property assignment requires a native object", target.span);
+                };
+                let name = self.dynamic_member_name(name, output)?;
+                Ok(Place {
+                    root: Root::Property {
+                        object,
+                        name: Cow::Owned(name),
+                    },
                     path: Vec::new(),
                     append: false,
                 })

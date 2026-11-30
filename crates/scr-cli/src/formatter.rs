@@ -10,6 +10,7 @@ struct Layout {
     method_names: HashSet<usize>,
     bodies: Vec<Span>,
     expression_ends: HashSet<usize>,
+    member_braces: HashSet<usize>,
 }
 impl Layout {
     fn block(&mut self, block: &Block) {
@@ -292,6 +293,18 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
     let tokens = scr_lexer::lex(source).map_err(|error| vec![error.into()])?;
     let program = scr_parser::parse_with_diagnostics(&tokens)?;
     let mut layout = Layout::new(&program);
+    let mut brace_stack = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind == K::LeftBrace {
+            let member = index > 0 && tokens[index - 1].kind == K::Arrow;
+            brace_stack.push(member);
+            if member {
+                layout.member_braces.insert(token.span.start);
+            }
+        } else if token.kind == K::RightBrace && brace_stack.pop() == Some(true) {
+            layout.member_braces.insert(token.span.start);
+        }
+    }
     for pair in tokens.windows(2) {
         if pair[0].kind == K::Function && layout.method_names.contains(&pair[1].span.start) {
             layout.starts.insert(pair[0].span.start);
@@ -302,6 +315,8 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
     let mut braces = 0usize;
     let mut previous: Option<&K> = None;
     let mut previous_unary = false;
+    let mut previous_member_open = false;
+    let mut previous_member_close = false;
     for token in &tokens {
         writer.gap(
             source,
@@ -313,7 +328,8 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
         if token.kind == K::Eof {
             break;
         }
-        if token.kind == K::RightBrace {
+        let member_brace = layout.member_braces.contains(&token.span.start);
+        if token.kind == K::RightBrace && !member_brace {
             braces = braces.saturating_sub(1);
             writer.newline();
         }
@@ -329,8 +345,13 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
             writer.newline();
         }
         let unary = matches!(token.kind, K::Not)
-            || matches!(token.kind, K::Plus | K::Minus) && !previous.is_some_and(ends_expression);
-        if needs_space(previous, &token.kind, previous_unary, unary) {
+            || matches!(token.kind, K::Plus | K::Minus)
+                && !previous.is_some_and(ends_expression)
+                && !previous_member_close;
+        let compact_member = previous_member_open
+            || member_brace && token.kind == K::RightBrace
+            || previous_member_close && token.kind == K::LeftBracket;
+        if !compact_member && needs_space(previous, &token.kind, previous_unary, unary) {
             writer.space();
         }
         writer.raw(
@@ -338,16 +359,20 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
             braces + layout.extra(token.span.start),
         );
         match token.kind {
-            K::LeftBrace => {
+            K::LeftBrace if !member_brace => {
                 braces += 1;
                 writer.pending = true;
             }
-            K::RightBrace => writer.pending = !layout.expression_ends.contains(&token.span.end),
+            K::RightBrace => {
+                writer.pending = !member_brace && !layout.expression_ends.contains(&token.span.end)
+            }
             // Statement start hints handle semicolons without splitting for clauses.
             _ => {}
         }
         previous = Some(&token.kind);
         previous_unary = unary;
+        previous_member_open = member_brace && token.kind == K::LeftBrace;
+        previous_member_close = member_brace && token.kind == K::RightBrace;
     }
     writer.newline();
     // Identical kinds prove whitespace did not merge operators or change literals.

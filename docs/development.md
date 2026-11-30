@@ -33,6 +33,14 @@ single subject evaluation, label side effects, block scopes, nested control flow
 finally cleanup, budgets, cancellation, checking and LF/CRLF formatting. Run
 `examples/switch.scripta` for grouped command values and a default arm.
 
+Dynamic members are covered by parser tests and the `dynamic_members` integration
+targets in `scr-runtime` and `scr-cli`. They check evaluation order, changing names
+at one call site, bound receivers, native policies, failed writes, byte limits,
+static diagnostics and LF/CRLF formatting. `examples/dynamic-members.scripta`
+demonstrates an allowlisted operation. The separate `benchmarks/dynamic_members`
+suite compares direct, fixed-name and alternating-name dispatch without updating
+the standard PHP/Python comparison tables.
+
 `crates/scr-cli/tests/exceptions.rs` also checks classes, interpolation, and
 structured errors together: method throws, ancestor catches, explicit causes,
 rethrow identity and traces, failed assignments, and module source locations after

@@ -69,6 +69,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         "switch.scripta",
         "functions.scripta",
         "interfaces.scripta",
+        "dynamic-members.scripta",
         "exceptions.scripta",
         "file-organizer.scripta",
         "log-cleaner.scripta",
@@ -123,6 +124,10 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
             "Hello, Ada!\nFirst item: apple\nTotal: 100; available: true\nLiteral: {$user->name}\n{$user->name}\n",
         ),
         ("functions.scripta", "Hello, Scripta!\n6\n"),
+        (
+            "dynamic-members.scripta",
+            "Saved Report\nReport\nSaved Final report\n",
+        ),
         (
             "exceptions.scripta",
             "MissingEmail: Email is required\nCannot create account\nCause: MissingEmail: Email is required\nValidation complete\n",

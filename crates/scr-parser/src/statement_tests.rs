@@ -9,6 +9,53 @@ fn errors(source: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
+fn dynamic_members_preserve_call_index_and_assignment_precedence() {
+    let parsed = program(
+        "$o->$method(1); $o->{$prefix . 'name'}; $o->$field[0] = 1; $o->{$names[0]}[] = 2;",
+    );
+    let StatementKind::Expression(call) = &parsed.statements[0].kind else {
+        panic!()
+    };
+    let ExprKind::Call(callee, arguments) = &call.kind else {
+        panic!()
+    };
+    assert_eq!(arguments.len(), 1);
+    let ExprKind::DynamicPropertyAccess(base, name) = &callee.kind else {
+        panic!()
+    };
+    assert!(matches!(&base.kind, ExprKind::Variable(n) if n == "o"));
+    assert!(matches!(&name.kind, ExprKind::Variable(n) if n == "method"));
+    let StatementKind::Expression(read) = &parsed.statements[1].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&read.kind, ExprKind::DynamicPropertyAccess(_, name) if matches!(name.kind, ExprKind::Binary(..)))
+    );
+    let StatementKind::Expression(write) = &parsed.statements[2].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&write.kind, ExprKind::Assignment(target, _, _) if matches!(&target.kind, ExprKind::IndexAccess(base, _) if matches!(base.kind, ExprKind::DynamicPropertyAccess(..))))
+    );
+    let StatementKind::Expression(write) = &parsed.statements[3].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&write.kind, ExprKind::Assignment(target, _, _) if matches!(target.kind, ExprKind::AppendAccess(_)))
+    );
+}
+
+#[test]
+fn dynamic_member_errors_and_nesting_are_bounded() {
+    for source in ["$o->{};", "$o->{1;", "$o->(name);", "$o->{1, 2};"] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+    assert!(scr_lexer::lex("$o->$$name;").is_err());
+    let nested = format!("{}'name'{};", "$o->{".repeat(70), "}".repeat(70));
+    assert!(errors(&nested).iter().any(|error| error.code == "E0204"));
+}
+
+#[test]
 fn switch_groups_labels_and_preserves_empty_arms() {
     let parsed = program("switch ($x) { case 1, 2: echo 'two'; case 3: default: break; }");
     let StatementKind::Switch { value, cases } = &parsed.statements[0].kind else {

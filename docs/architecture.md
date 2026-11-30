@@ -10,6 +10,12 @@ ancestry remain runtime decisions. Checking does not load or execute modules.
 Local interface method signatures also inform call arguments, bound method
 references and annotated return types without selecting a concrete implementation.
 
+Dynamic member expressions have a separate AST variant, leaving literal member
+plans intact. They evaluate their receiver and string name once and share normal
+object resolution, bound call dispatch and field validation. Assignment places
+borrow literal names or own computed names so RHS callbacks cannot redirect a
+pending write. The formatter distinguishes expression member braces from blocks.
+
 Switch statements retain one evaluated subject, compare labels with ordinary
 strict value equality, and run only the first selected arm in an implicit block
 scope. They consume break signals and propagate continue to enclosing loops.

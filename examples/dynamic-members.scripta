@@ -1,0 +1,21 @@
+class Document {
+    $name: string = "Untitled";
+    $tags: list = [];
+    function save(): string {
+        return "Saved " . $this->name;
+    }
+}
+$document = new Document();
+$field = "name";
+$document->$field = "Report";
+$document->{"tags"}[] = "draft";
+// Validate a configured operation before dispatching it.
+$operation = "save";
+if (!($operation in ["save"])) {
+    throw "Unsupported operation";
+}
+echo $document->$operation() . "\n";
+echo $document->$field . "\n";
+$save = $document->$operation;
+$document->$field = "Final report";
+echo $save() . "\n";

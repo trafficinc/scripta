@@ -1,0 +1,29 @@
+class Counter {
+    $value: int = 0;
+    function one($n: int): int {
+        $this->value += $n;
+        return $this->value;
+    }
+    function two($n: int): int {
+        $this->value += $n * 2;
+        return $this->value;
+    }
+}
+function work($n: int): list {
+    $counter = new Counter();
+    $total = 0;
+    for ($i = 0; $i < $n; $i += 1) {
+        $total += $counter->one(1);
+    }
+    return [$counter->value, $total];
+}
+$n = int(Cli::arg(0));
+$batches = int(Cli::arg(1));
+$times = [];
+$checksums = [];
+for ($batch = 0; $batch < $batches; $batch += 1) {
+    $started = Clock::monotonicMs();
+    $checksums[] = work($n);
+    $times[] = Clock::monotonicMs() - $started;
+}
+echo Json::encode(["elapsed_ms" => $times, "checksums" => $checksums]) . "\n";

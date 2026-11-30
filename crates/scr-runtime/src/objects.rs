@@ -785,7 +785,38 @@ impl Runtime {
         let Value::NativeObject(object) = self.evaluate(base, output)? else {
             return self.fail("property access requires a native object", property_span);
         };
-        let function = match self.resolve_property(&object, name, property_span, true)? {
+        self.call_object_property(&object, name, arguments, property_span, call_span, output)
+    }
+
+    pub(super) fn dynamic_member_name(
+        &mut self,
+        name: &Expr,
+        output: &mut dyn ScriptOutput,
+    ) -> Result<String> {
+        self.checkpoint(name.span)?;
+        let value = self.evaluate(name, output)?;
+        match value {
+            Value::String(name) => Ok(name),
+            value => Err(self.native_error(
+                NativeError::type_error(format!(
+                    "dynamic member name requires string, got {}",
+                    value.type_name()
+                )),
+                name.span,
+            )),
+        }
+    }
+
+    pub(super) fn call_object_property(
+        &mut self,
+        object: &Rc<dyn NativeObject>,
+        name: &str,
+        arguments: &[Expr],
+        property_span: Span,
+        call_span: Span,
+        output: &mut dyn ScriptOutput,
+    ) -> Result<Value> {
+        let function = match self.resolve_property(object, name, property_span, true)? {
             ResolvedProperty::Method(function) => function,
             ResolvedProperty::Value(callee) => {
                 self.validate_value(&callee, 0, property_span)?;

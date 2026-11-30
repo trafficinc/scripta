@@ -149,6 +149,8 @@ Discovery metadata must describe the API actually registered.
   (`Runtime::native_identity()` / `context.runtime_identity`) and closed state.
   Expose operations as `Module::operation(handle, ...)`; native properties are
   supported, but native handles do not have a general instance-method API.
+  Dynamic `->$name` and `->{expression}` access passes the evaluated string through
+  the same property hooks and policies; it grants no additional resource access.
 - **Cleanup:** use RAII/Drop and idempotent close operations. Script finally may be
   bypassed by cancellation or fatal limits. Avoid ownership cycles and report
   retained logical data through `NativeObject::payload_bytes`. For resources that

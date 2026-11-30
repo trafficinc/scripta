@@ -7,6 +7,7 @@ package or source checkout; sample input directories must already exist.
 | Script | Example command | Behavior |
 | --- | --- | --- |
 | interfaces.scripta | `scripta examples/interfaces.scripta` | Constructor injection, interchangeable notifiers, a decorator, and a recording test double with a checked result. |
+| dynamic-members.scripta | `scripta examples/dynamic-members.scripta` | Variable field names, an allowlisted operation, computed names, and a bound method reference. |
 | objects-arrays.scripta | `scripta examples/objects-arrays.scripta` | Classes, instance methods, comprehensions, slicing, spread, destructuring, and strict membership. |
 | hello.scripta | `scripta examples/hello.scripta` | Prints Hello, Scripta! |
 | switch.scripta | `scripta examples/switch.scripta` | Strict switch matching, grouped case values, automatic exit after a case, and a default. |

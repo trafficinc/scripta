@@ -183,7 +183,7 @@ operations chain from left to right.
 | 7 | `+ -` | Addition / subtraction, left |
 | 8 | `* / %` | Multiplication / division / remainder, left |
 | 9 | `+ - !` (prefix) | Unary positive / negative / logical NOT, right |
-| 10 | `(...) [...] ->name ::name(...)` (postfix) | Call / index / property / qualified call, left |
+| 10 | `(...) [...] ->name ->$name ->{expression} ::name(...)` (postfix) | Call / index / property / qualified call, left |
 
 Arithmetic and concatenation are separate operators: `"Count: " . 1 + 2`
 parses as `"Count: " . (1 + 2)` without inserting a conversion. Any operand type
@@ -204,7 +204,17 @@ Qualified calls use `Identifier::name(arguments)`, for example
 a bare identifier naming a registered native module or a require alias, and the
 member must be followed by an argument list. Class construction uses
 `new Class(...)` or `new Alias::Class(...)`; instance members use `->`. Property members use identifier spelling, including keyword spellings after
-`->`; dynamic member syntax is not supported. Index reads require one expression inside brackets; list slices use
+`->`. Dynamic members use a variable's string value (`$object->$name`) or a braced
+expression (`$object->{expression}`). Names are strict strings with exact lookup;
+they are not converted or parsed as source. The receiver is evaluated and checked
+once before the name; calls resolve the member before arguments, and assignments
+retain the selected receiver/name before the RHS. Reads, writes, callable fields,
+bound methods, compound assignments and nested updates use existing member checks
+and failed-assignment behavior. Postfix forms associate left to right:
+`$object->$field[0]` indexes the selected field; use `$object->{$names[0]}` to
+compute the member name from a list. Known non-string names are diagnosed by
+`check`; unresolved names and signatures remain runtime checks. See
+[dynamic member access](objects.md#dynamic-member-access). Index reads require one expression inside brackets; list slices use
 `[start:stop:step]` with optional bounds. Empty brackets are a write-only list append
 target and must be followed immediately by plain `=` assignment.
 

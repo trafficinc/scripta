@@ -924,7 +924,17 @@ impl Parser<'_> {
             }
             TokenKind::Arrow => {
                 self.pos += 1;
-                ExprKind::PropertyAccess(Box::new(left), self.member_name()?)
+                if matches!(self.current().kind, TokenKind::Variable(_)) {
+                    self.count_expression()?;
+                    let name = self.primary()?;
+                    ExprKind::DynamicPropertyAccess(Box::new(left), Box::new(name))
+                } else if self.take(TokenKind::LeftBrace) {
+                    let name = self.expression(0)?;
+                    self.expect(TokenKind::RightBrace)?;
+                    ExprKind::DynamicPropertyAccess(Box::new(left), Box::new(name))
+                } else {
+                    ExprKind::PropertyAccess(Box::new(left), self.member_name()?)
+                }
             }
             TokenKind::StaticAccess => {
                 if !matches!(left.kind, ExprKind::Identifier(_)) {
@@ -1073,7 +1083,9 @@ fn statement_start(token: &TokenKind) -> bool {
 
 fn assignable(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Variable(_) | ExprKind::PropertyAccess(..) => true,
+        ExprKind::Variable(_)
+        | ExprKind::PropertyAccess(..)
+        | ExprKind::DynamicPropertyAccess(..) => true,
         ExprKind::IndexAccess(base, _) | ExprKind::AppendAccess(base) => assignable(base),
         ExprKind::List(items) => items.iter().enumerate().all(|(i, item)| match &item.kind {
             ExprKind::Variable(name) => name != "this",

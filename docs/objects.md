@@ -61,6 +61,52 @@ does not automatically serialize instances: explicitly project fields into maps
 or lists. No built-in list methods are added; existing helpers and `$items[]`
 remain available.
 
+## Dynamic member access
+
+Use a variable's string value as the field or method name, or braces for a
+computed expression:
+
+```scripta
+$method = "save";
+$object->$method();
+$field = "name";
+echo $object->$field;
+$object->$field = "Ada";
+$object->{$prefix . "Name"}();
+$save = $object->$method;
+$save();
+```
+
+Names must be strings; other types raise `TypeError` without conversion. Lookup
+uses the exact case-sensitive string with the existing member resolver; names
+are never parsed as source. Unknown or uninitialized members retain their ordinary
+errors. Assignments cannot create undeclared fields. Reading a method returns a
+callable bound to the resolved instance, including if the original receiver or
+name variable subsequently changes. Callable-valued fields can also be invoked.
+
+The receiver is evaluated and checked once, then the name is evaluated once.
+Calls resolve the selected member before evaluating arguments. Assignments retain
+the selected receiver and name before evaluating their right-hand side, including
+compound assignment and nested list/map updates. For example,
+`$object->$field[] = "tag"` appends to the selected list field. To compute a name
+from a list, use `$object->{$names[0]}`; `$object->$names[0]` instead indexes the
+selected member value.
+
+Argument, return, field-type, native-object ownership/closed-state, read-only
+property and resource checks follow ordinary member access. Failed type or budget
+checks preserve the assignment destination; prior external side effects are not
+rolled back. Script members remain public; this syntax adds no visibility
+modifiers. Names that do not occur in a script declaration follow the existing
+unknown-member behavior; native objects retain their own property policies.
+
+`check` diagnoses known non-string names and can use a braced string literal's
+known class/interface signature. It does not infer the contents of a string
+variable; other dynamic member signatures remain runtime checks. No module is
+loaded or expression executed by checking. Use an explicit allowlist before
+dispatching names supplied by configuration or commands, as demonstrated in
+[dynamic-members.scripta](../examples/dynamic-members.scripta). Dynamic `::` calls,
+variable class names and reflection are separate, unsupported syntax.
+
 ## Interfaces and composition
 
 An interface declares public method signatures, ending in semicolons instead of

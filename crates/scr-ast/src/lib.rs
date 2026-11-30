@@ -69,6 +69,7 @@ pub enum ExprKind {
         arguments: Vec<Expr>,
     },
     PropertyAccess(Box<Expr>, String),
+    DynamicPropertyAccess(Box<Expr>, Box<Expr>),
     IndexAccess(Box<Expr>, Box<Expr>),
     Slice {
         base: Box<Expr>,
@@ -244,6 +245,10 @@ impl Expr {
             | ExprKind::AppendAccess(e)
             | ExprKind::PropertyAccess(e, _) => visit(e),
             ExprKind::Spread(e) => visit(e),
+            ExprKind::DynamicPropertyAccess(base, name) => {
+                visit(base);
+                visit(name);
+            }
             ExprKind::New { arguments, .. } => {
                 for arg in arguments {
                     visit(arg);
