@@ -251,6 +251,47 @@ Run the scanner regression tests with the executable installed:
 python3 -m unittest discover -s scripts -p 'test_scan_sensitive.py'
 ```
 
+## Native candidate builds
+
+The manually dispatched **Build release candidate** workflow keeps Linux x86-64
+and macOS ARM64 native validation independent. Windows Server 2022 runs three
+parallel test jobs: debug (default, all features, minimal SQLite registration,
+formatting, Python tooling tests and Clippy), dist-default (default features and
+minimal SQLite registration), and dist-all-features. Windows test and packaging
+jobs have 120-minute timeouts; Linux/macOS retain 60-minute timeouts. Cold optimized
+test linking can still take considerable time on Windows. Parallel jobs reduce
+elapsed build time but can increase total runner minutes.
+
+Windows packaging starts only after all three test jobs pass. It checks phase
+identity, revision, compiler, native target, epoch, required commands and test
+results against their logs. It copies the reports and logs into the native
+package evidence, then performs the usual standard SQLite-enabled build,
+dependency inspection, archive verification, extracted-package smoke, checksums
+and identical-input repack checks. Assembly still requires all three platforms;
+publication accepts both the complete parallel job set and successful historical
+build layouts. No test suite or production optimization setting is omitted.
+
+Cargo registry downloads, Git dependencies and compiled `target/` outputs are
+cached separately by OS, architecture, target, phase, lockfile, manifests, pinned
+toolchain and Cargo configuration, with a source-revision suffix. Compatible
+earlier revisions can seed a build; Cargo still checks freshness and all tests
+run again. Packaging can restore the default dist job's cache. Cache saves are
+attempted after failed checks too; cancellation or timeout may interrupt saving.
+Cache eviction or misses cause compilation, never a validation bypass. Native
+evidence and packages are artifacts, not cache entries. Step durations are recorded
+in `validation.json` and printed in the job log.
+
+Local validation remains a complete sequential run by default:
+
+```sh
+python3 scripts/validate_native.py --target TARGET --output dist/native-validation/local
+```
+
+The workflow uses `--phase debug`, `--phase dist-default` and
+`--phase dist-all-features` to produce separate reports. `--phase package --inputs
+DIRECTORY` requires a directory containing those three artifact directories. Use
+a fresh output directory for each invocation to preserve earlier evidence.
+
 ## Python tooling tests
 
 Run the Python tooling's regression tests without building Rust or accessing

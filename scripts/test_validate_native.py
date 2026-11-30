@@ -1,15 +1,198 @@
 """Check evidence parsing and static-CRT rejection without native toolchains."""
 import os
+import contextlib
+import io
+import json
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from validate_native import ROOT, Validation, test_counts, windows_imports
+from validate_native import ROOT, TEST_PHASES, Validation, digest, test_counts, windows_imports
 
 
 class EvidenceTests(unittest.TestCase):
+    def phase(self, root, name):
+        validation = Validation('x86_64-pc-windows-msvc', root / name, name)
+        validation.record.update(compiler='rustc fixture\nhost: x86_64-pc-windows-msvc\n',
+                                 source_revision='a' * 40, source_date_epoch='1234567890')
+        def completed(command, **options):
+            if command[:2] == ['cargo', 'test']:
+                options['stdout'].write('test result: ok. 12 passed; 0 failed; 1 ignored;\n')
+            return subprocess.CompletedProcess(command, 0)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(validation, 'setup'), \
+                patch.object(validation, 'package') as package, \
+                patch('validate_native.subprocess.run', side_effect=completed):
+            validation.execute()
+            self.assertEqual(package.call_count, int(name == 'full'))
+        validation.save()
+        return validation
+
+    def reports(self, root):
+        for phase in TEST_PHASES:
+            validation = self.phase(root, phase)
+            # Setup is separate from phase orchestration in this fixture.
+            for name, command, text in [
+                ('toolchain', ['rustup', 'toolchain', 'install', 'fixture'], ''),
+                ('compiler', ['rustc', '--version', '--verbose'], validation.record['compiler']),
+                ('revision', ['git', 'rev-parse', 'HEAD'], validation.record['source_revision']),
+                ('epoch', ['git', 'show', '-s', '--format=%ct', 'HEAD'], validation.record['source_date_epoch']),
+            ]:
+                log = validation.logs / (name + '.log')
+                log.write_text(json.dumps(command) + '\n' + text + '\n', encoding='utf-8')
+                validation.record['steps'].append({'name': name, 'command': command, 'exit_code': 0,
+                                                    'log': 'logs/' + name + '.log'})
+            validation.save()
+
+    def packager(self, root):
+        validation = Validation('x86_64-pc-windows-msvc', root, 'package')
+        validation.record.update(compiler='rustc fixture\nhost: x86_64-pc-windows-msvc\n',
+                                 source_revision='a' * 40, source_date_epoch='1234567890')
+        return validation
+
+    def test_parallel_phases_partition_all_existing_checks_and_never_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            full = self.phase(root, 'full')
+            phases = [self.phase(root, name) for name in TEST_PHASES]
+            tests = [test for phase in phases for test in phase.record['tests']]
+            self.assertEqual(len(tests), 6)
+            self.assertEqual(set(tests), set(full.record['tests']))
+            self.assertEqual(set(tests), {
+                'tests-debug-default', 'tests-debug-all-features', 'tests-debug-minimal',
+                'tests-dist-default', 'tests-dist-all-features', 'tests-dist-minimal'})
+            steps = [step['name'] for phase in phases for step in phase.record['steps']]
+            for required in ('format', 'validation-script-tests', 'clippy', *tests):
+                self.assertEqual(steps.count(required), 1)
+            self.assertEqual(set(steps), {step['name'] for step in full.record['steps']})
+            for phase in phases:
+                self.assertEqual(phase.record['status'], 'passed')
+                self.assertFalse(phase.record['packages'])
+                for step in phase.record['steps']:
+                    if step['name'].startswith('tests-'):
+                        self.assertEqual(step['command'][-3:], ['--locked', '--target', phase.target])
+                        self.assertEqual('--profile' in step['command'], phase.phase != 'debug')
+                    self.assertGreaterEqual(step['elapsed_seconds'], 0)
+
+    def test_package_requires_all_matching_reports_and_keeps_exact_logs(self):
+        for newline in (b'\n', b'\r\n'):
+            with self.subTest(newline=newline), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.reports(root / 'inputs')
+                for path in (root / 'inputs').glob('*/validation.json'):
+                    record = json.loads(path.read_bytes())
+                    if newline == b'\r\n':
+                        for step in record['steps']:
+                            step['log'] = step['log'].replace('/', '\\')
+                    path.write_bytes((json.dumps(record, indent=2) + '\n').encode().replace(b'\n', newline))
+                    for log in (path.parent / 'logs').glob('*.log'):
+                        log.write_bytes(log.read_text(encoding='utf-8').encode('utf-8').replace(b'\n', newline))
+                validation = self.packager(root / 'output')
+                with patch.object(validation, 'setup'), patch.object(validation, 'package') as package:
+                    validation.execute(root / 'inputs')
+                package.assert_called_once_with()
+                self.assertEqual(validation.record['status'], 'passed')
+                self.assertEqual(len(validation.record['tests']), 6)
+                for phase in TEST_PHASES:
+                    copied = root / 'output/test-phases' / phase
+                    original = root / 'inputs' / phase
+                    self.assertEqual((copied / 'validation.json').read_bytes(), (original / 'validation.json').read_bytes())
+                    self.assertEqual(validation.record['test_phases'][phase]['sha256'], digest(copied / 'validation.json'))
+                    for log in (original / 'logs').glob('*.log'):
+                        self.assertEqual(log.read_bytes(), (copied / 'logs' / log.name).read_bytes())
+
+    def test_incomplete_failed_mismatched_or_tampered_reports_block_packaging(self):
+        reasons = ('missing', 'duplicate', 'failed', 'target', 'compiler', 'source_revision',
+                   'source_date_epoch', 'tests', 'counts', 'invalid-count', 'step', 'command',
+                   'log', 'path', 'failed-log', 'clippy', 'format', 'script-tests', 'identity-log')
+        for reason in reasons:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                inputs = root / 'inputs'
+                self.reports(inputs)
+                phase = 'debug' if reason in ('clippy', 'format', 'script-tests') else 'dist-default'
+                path = inputs / phase / 'validation.json'
+                record = json.loads(path.read_bytes())
+                step_name = {'clippy': 'clippy', 'format': 'format', 'script-tests': 'validation-script-tests',
+                             'identity-log': 'compiler'}.get(reason, 'tests-' + ('debug' if phase == 'debug' else 'dist') + '-default')
+                step = next(s for s in record['steps'] if s['name'] == step_name)
+                log = path.parent / step['log']
+                if reason == 'missing':
+                    shutil.rmtree(inputs / 'dist-all-features')
+                elif reason == 'duplicate':
+                    shutil.copytree(inputs / 'debug', inputs / 'duplicate')
+                elif reason == 'failed':
+                    record['status'] = 'failed'
+                elif reason in ('target', 'compiler', 'source_revision', 'source_date_epoch'):
+                    record[reason] = 'different'
+                elif reason == 'tests':
+                    record['tests'].pop('tests-dist-minimal')
+                elif reason == 'counts':
+                    record['tests']['tests-dist-default']['passed'] += 1
+                elif reason == 'invalid-count':
+                    record['tests']['tests-dist-default']['ignored'] = True
+                elif reason == 'step':
+                    step['exit_code'] = 1
+                elif reason == 'command':
+                    step['command'].remove('--locked')
+                    text = log.read_text()
+                    log.write_text(json.dumps(step['command']) + '\n' + text.partition('\n')[2])
+                elif reason == 'log':
+                    log.unlink()
+                elif reason == 'path':
+                    step['log'] = '../outside.log'
+                elif reason == 'failed-log':
+                    log.write_text(log.read_text().replace('ok. 12 passed; 0 failed', 'FAILED. 11 passed; 1 failed'))
+                elif reason in ('clippy', 'format', 'script-tests'):
+                    step['command'].pop()
+                    text = log.read_text()
+                    log.write_text(json.dumps(step['command']) + '\n' + text.partition('\n')[2])
+                elif reason == 'identity-log':
+                    log.write_text(json.dumps(step['command']) + '\nwrong compiler\n')
+                path.write_text(json.dumps(record), encoding='utf-8')
+                validation = self.packager(root / 'output')
+                with patch.object(validation, 'setup'), patch.object(validation, 'package') as package:
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        validation.execute(inputs)
+                    package.assert_not_called()
+
+    def test_separate_package_keeps_dependency_archive_smoke_and_repack_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            validation = self.packager(root / 'evidence')
+            binary = root / 'target' / validation.target / 'dist/scripta.exe'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture binary')
+            commands = []
+            def completed(label, command):
+                commands.append((label, command))
+                if label == 'workspace-version':
+                    return '0.2.2'
+                if label == 'version-standard':
+                    return 'extensions: sqlite\ncommit: ' + 'a' * 40 + '\n'
+                if label in ('package-standard', 'repack-standard'):
+                    destination = Path(command[command.index('--out-dir') + 1])
+                    destination.mkdir(exist_ok=True)
+                    (destination / ('scripta-0.2.2-' + validation.target + '.zip')).write_bytes(b'fixture archive')
+                return ''
+            with patch('validate_native.ROOT', root), patch.object(validation, 'cargo') as cargo, \
+                    patch.object(validation, 'run', side_effect=completed), \
+                    patch.object(validation, 'dependencies', return_value=['KERNEL32.dll']) as dependencies:
+                validation.package()
+            dependencies.assert_called_once_with('standard', binary)
+            self.assertEqual(cargo.call_args_list[-1].args,
+                             ('build-standard', ['build', '-p', 'scr-cli', '--profile', 'dist']))
+            self.assertEqual([name for name, _ in commands], [
+                'workspace-version', 'version-standard', 'package-standard', 'verify-standard',
+                'smoke-standard', 'checksums-standard', 'verify-checksums-standard', 'repack-standard'])
+            package = validation.record['packages']['standard']
+            self.assertEqual(package['binary_sha256'], digest(binary))
+            self.assertEqual(package['extensions'], ['sqlite'])
+            self.assertEqual(package['identical_input_repack'], 'passed')
+            self.assertEqual(package['offline_package_smoke'], 'passed')
+
     def test_counts_accept_complete_success_and_reject_failed_or_missing_results(self):
         self.assertEqual(test_counts('test result: ok. 12 passed; 0 failed; 0 ignored;\ntest result: ok. 2 passed; 0 failed; 0 ignored;'), {'passed': 14, 'failed': 0, 'ignored': 0})
         for text in ['', 'test result: FAILED. 1 passed; 1 failed; 0 ignored;']:

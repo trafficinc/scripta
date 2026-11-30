@@ -133,6 +133,27 @@ class PublishBuildTests(unittest.TestCase):
         selection = saved.select_build(self.api, REPOSITORY, 123)
         self.assertEqual(selection['release_tag'], 'v0.1.0')
 
+    def test_parallel_windows_build_requires_every_phase_and_native_package_job(self):
+        self.api.jobs.pop()  # Historical publication job is absent from new builds.
+        self.api.jobs.extend({'name': 'Windows checks / ' + phase, 'status': 'completed', 'conclusion': 'success'}
+                             for phase in ('debug', 'dist-default', 'dist-all-features'))
+        self.assertEqual(saved.select_build(self.api, REPOSITORY, 123)['release_tag'], 'v0.1.0')
+        complete = copy.deepcopy(self.api.jobs)
+        for name in [job['name'] for job in complete]:
+            for reason in ('missing', 'failed', 'skipped', 'duplicate'):
+                with self.subTest(name=name, reason=reason):
+                    self.api.jobs = copy.deepcopy(complete)
+                    index = next(i for i, job in enumerate(self.api.jobs) if job['name'] == name)
+                    if reason == 'missing':
+                        self.api.jobs.pop(index)
+                    elif reason == 'duplicate':
+                        self.api.jobs.append(copy.deepcopy(self.api.jobs[index]))
+                    else:
+                        self.api.jobs[index]['conclusion'] = 'failure' if reason == 'failed' else 'skipped'
+                    with self.assertRaises(ValueError):
+                        saved.select_build(self.api, REPOSITORY, 123)
+        self.assertFalse(self.api.posts)
+
     def test_wrong_version_or_unsuccessful_foreign_or_wrong_workflow_runs_are_rejected(self):
         for key, value in [('conclusion', 'failure'), ('path', 'other.yml'),
                            ('event', 'pull_request'), ('status', 'in_progress'),

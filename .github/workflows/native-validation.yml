@@ -26,9 +26,6 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
             python: python3
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            python: python
     steps:
       - name: Check out selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,12 +38,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ${{ matrix.python }} scripts/workflow_build.py inspect
 
+      - name: Restore Cargo build cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-full-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-full-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
       - name: Validate native tests and packages
+        id: validation
         shell: bash
         run: >-
           ${{ matrix.python }} scripts/validate_native.py
           --target "${{ matrix.target }}"
           --output "dist/native-validation/${{ matrix.target }}"
+
+      - name: Save Cargo build cache
+        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Save test logs, packages, and native evidence
         if: always()
@@ -59,9 +81,126 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  windows-checks:
+    name: Windows checks / ${{ matrix.phase }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: x86_64-pc-windows-msvc
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [debug, dist-default, dist-all-features]
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check candidate version is available
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/workflow_build.py inspect
+
+      - name: Restore Cargo build cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-${{ matrix.phase }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-${{ matrix.phase }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Validate native test phase
+        shell: bash
+        run: >-
+          python scripts/validate_native.py
+          --target "${{ env.NATIVE_TARGET }}"
+          --phase "${{ matrix.phase }}"
+          --output "dist/native-checks/${{ matrix.phase }}"
+
+      - name: Save Cargo build cache
+        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Save native test phase evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-checks-windows-${{ matrix.phase }}
+          overwrite: true
+          path: dist/native-checks/${{ matrix.phase }}/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
+  windows-package:
+    name: x86_64-pc-windows-msvc
+    needs: windows-checks
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download successful Windows test phases
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-checks-windows-*
+          path: dist/windows-test-inputs
+          merge-multiple: false
+
+      - name: Restore tested default dist build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-dist-default-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-dist-default-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Verify native test reports and validate package
+        shell: bash
+        run: >-
+          python scripts/validate_native.py
+          --target "${{ env.NATIVE_TARGET }}"
+          --phase package
+          --inputs dist/windows-test-inputs
+          --output "dist/native-validation/${{ env.NATIVE_TARGET }}"
+
+      - name: Save test logs, packages, and native evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-validation-${{ env.NATIVE_TARGET }}
+          overwrite: true
+          path: dist/native-validation/${{ env.NATIVE_TARGET }}/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
   assemble:
     name: Assemble validated downloads
-    needs: validate
+    needs: [validate, windows-package]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:

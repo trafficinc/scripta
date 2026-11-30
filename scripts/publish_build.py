@@ -29,11 +29,16 @@ def successful_run(api, repository, run_id):
                    for key in ('repository', 'head_repository'))):
         raise ValueError('Select a successful native build from this repository')
     jobs = api.get(f'/actions/runs/{run_id}/jobs?per_page=100')
-    expected = set(TARGETS) | {'Assemble validated downloads'}
+    original = set(TARGETS) | {'Assemble validated downloads'}
+    parallel = original | {'Windows checks / ' + phase
+                           for phase in ('debug', 'dist-default', 'dist-all-features')}
     # Successful build-only runs from the previous workflow remain usable.
-    if any(job.get('name') == 'Publish release downloads' for job in jobs.get('jobs', [])):
-        expected.add('Publish release downloads')
     items = jobs.get('jobs', [])
+    names = {job.get('name') for job in items}
+    allowed = (original, original | {'Publish release downloads'}, parallel)
+    if names not in allowed:
+        raise ValueError('All native jobs, Windows test phases and artifact assembly must have passed')
+    expected = names
     if (jobs.get('total_count') != len(expected) or len(items) != len(expected)
             or {job.get('name') for job in items} != expected
             or any(job.get('status') != 'completed'

@@ -78,11 +78,30 @@ class WorkflowBuildTests(unittest.TestCase):
     def test_native_matrix_and_release_targets_match_the_three_prebuilt_platforms(self):
         expected = {'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc'}
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/native-validation.yml').read_text()
-        targets = re.findall(r'^            target: (\S+)$', workflow, re.M)
+        targets = re.findall(r'^\s+(?:target|NATIVE_TARGET): (\S+)$', workflow, re.M)
         self.assertEqual(set(TARGETS), expected)
         self.assertEqual(len(TARGETS), 3)
         self.assertEqual(set(targets), expected)
-        self.assertEqual(len(targets), 3)
+        self.assertEqual(targets.count('x86_64-pc-windows-msvc'), 2)
+        self.assertEqual(targets.count('x86_64-unknown-linux-gnu'), 1)
+        self.assertEqual(targets.count('aarch64-apple-darwin'), 1)
+
+    def test_windows_phases_gate_packaging_and_assembly_without_changing_dispatch(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/native-validation.yml').read_text()
+        sections = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
+        checks = sections['windows-checks']
+        package = sections['windows-package']
+        self.assertIn('phase: [debug, dist-default, dist-all-features]', checks)
+        self.assertNotIn('needs:', checks)
+        self.assertNotIn('needs:', sections['validate'])
+        self.assertIn('needs: windows-checks', package)
+        self.assertIn('--phase package', package)
+        self.assertIn('needs: [validate, windows-package]', sections['assemble'])
+        for job in (checks, package):
+            self.assertIn('runs-on: windows-2022', job)
+            self.assertIn('timeout-minutes: 120', job)
+        self.assertNotIn('continue-on-error', workflow)
+        self.assertEqual(re.findall(r'^on:\n(.*?)(?=^\S)', workflow, re.M | re.S), ['  workflow_dispatch:\n\n'])
 
     def test_modified_download_or_extra_file_is_rejected_before_any_api_access(self):
         options = self.options
