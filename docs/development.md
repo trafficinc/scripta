@@ -25,7 +25,12 @@ and [platform compatibility](compatibility.md) for supported targets.
 Interface contracts and composition are covered in
 `crates/scr-cli/tests/interfaces.rs`, including module identity, signature failures,
 field assignment, and tracing of interface-typed object cycles. Run the
-self-contained `examples/interfaces.scripta` to exercise interchangeable notifiers.
+self-contained `examples/interfaces.scripta` to exercise interchangeable notifiers
+with private readonly dependencies, stacked decorators and a recording test double.
+Its assertions cover rejected input before delivery, collection snapshot isolation,
+typed dependency failures and failed external replacement. The `release_examples`
+test `every_example_parses_and_simple_examples_run_without_external_runtimes`
+executes it and checks its output without external services.
 
 Switch parsing and recovery are covered in `scr-parser` statement tests. The
 `switch` integration targets in `scr-runtime` and `scr-cli` cover strict equality,

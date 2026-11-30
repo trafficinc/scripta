@@ -1,6 +1,11 @@
 interface Notifier {
     function send($message: string): string;
 }
+class RegistrationError extends Error {
+}
+class DeliveryError extends Error {
+}
+// These two implementations format deliveries without performing external I/O.
 class EmailNotifier implements Notifier {
     function send($message: string): string {
         return "Email: " . $message;
@@ -13,8 +18,8 @@ class SmsNotifier implements Notifier {
 }
 // A decorator adds behavior while keeping the same interface.
 class PrefixNotifier implements Notifier {
-    $inner: Notifier;
-    $prefix: string;
+    private readonly $inner: Notifier;
+    private readonly $prefix: string;
     function __construct($inner: Notifier, $prefix: string) {
         $this->inner = $inner;
         $this->prefix = $prefix;
@@ -25,28 +30,92 @@ class PrefixNotifier implements Notifier {
 }
 // A test double records calls without sending email or making network requests.
 class RecordingNotifier implements Notifier {
-    $messages: list = [];
+    private $recorded: list = [];
+    private readonly $fail: bool;
+    function __construct($fail: bool = false) {
+        $this->fail = $fail;
+    }
     function send($message: string): string {
-        $this->messages[] = $message;
+        if ($this->fail) {
+            throw new DeliveryError("Delivery unavailable");
+        }
+        $this->recorded[] = $message;
         return "Recorded: " . $message;
+    }
+    function messages(): list {
+        return $this->recorded;
     }
 }
 class UserService {
-    $notifier: Notifier;
+    private readonly $notifier: Notifier;
     function __construct($notifier: Notifier) {
         $this->notifier = $notifier;
     }
     function register($name: string): string {
+        if ($name == "") {
+            throw new RegistrationError("Name is required");
+        }
         return $this->notifier->send("Welcome, " . $name);
     }
 }
 $users = new UserService(new EmailNotifier());
 echo $users->register("Ada") . "\n";
-$users->notifier = new SmsNotifier();
+// Select another implementation when wiring a new service.
+$users = new UserService(new SmsNotifier());
 echo $users->register("Grace") . "\n";
 $recording = new RecordingNotifier();
 $users = new UserService(new PrefixNotifier($recording, "[audit] "));
 echo $users->register("Lin") . "\n";
-if ($recording->messages !== ["[audit] Welcome, Lin"]) {
+if ($recording->messages() !== ["[audit] Welcome, Lin"]) {
     throw "The service must send exactly one decorated message";
 }
+// Returning a collection copy keeps the recorder's state encapsulated.
+$copy = $recording->messages();
+$copy[] = "Outside change";
+if ($recording->messages() !== ["[audit] Welcome, Lin"]) {
+    throw "Changing a snapshot must not change recorded messages";
+}
+// Validate before calling the dependency: rejected input must not deliver.
+$rejected = false;
+try {
+    $users->register("");
+} catch (RegistrationError $error) {
+    $rejected = $error->message == "Name is required";
+}
+if (!$rejected || $recording->messages() !== ["[audit] Welcome, Lin"]) {
+    throw "Invalid registration must not call the notifier";
+}
+// Decorators can wrap other decorators without changing the service.
+$nested = new UserService(new PrefixNotifier(new PrefixNotifier($recording, "[inner] "), "[outer] "));
+if ($nested->register("Katherine") !== "Recorded: [inner] [outer] Welcome, Katherine") {
+    throw "Decorators must preserve delegation order";
+}
+if ($recording->messages() !== ["[audit] Welcome, Lin", "[inner] [outer] Welcome, Katherine"]) {
+    throw "Stacked decorators must deliver exactly once";
+}
+// A dependency failure retains its error type and message through the decorator.
+$failed = new RecordingNotifier(true);
+$failingUsers = new UserService(new PrefixNotifier($failed, "[audit] "));
+$rejected = false;
+try {
+    $failingUsers->register("Robin");
+} catch (DeliveryError $error) {
+    $rejected = $error->message == "Delivery unavailable";
+}
+if (!$rejected || $failed->messages() !== []) {
+    throw "Delivery failures must propagate without recording success";
+}
+// External dynamic access cannot replace the private readonly dependency.
+$rejected = false;
+try {
+    $users->{"notifier"} = new SmsNotifier();
+} catch (PropertyError $error) {
+    $rejected = true;
+}
+if (!$rejected || $users->register("Nia") !== "Recorded: [audit] Welcome, Nia") {
+    throw "Rejected replacement must preserve the original dependency";
+}
+if ($recording->messages() !== ["[audit] Welcome, Lin", "[inner] [outer] Welcome, Katherine", "[audit] Welcome, Nia"]) {
+    throw "The original recorder must retain its complete delivery history";
+}
+echo "Composition checks passed\n";

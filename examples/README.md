@@ -6,7 +6,7 @@ package or source checkout; sample input directories must already exist.
 
 | Script | Example command | Behavior |
 | --- | --- | --- |
-| interfaces.scripta | `scripta examples/interfaces.scripta` | Constructor injection, interchangeable notifiers, a decorator, and a recording test double with a checked result. |
+| interfaces.scripta | `scripta examples/interfaces.scripta` | Private readonly injection, interchangeable notifiers, stacked decorators, and a recording test double; verifies validation, delivery failures and encapsulation without external I/O. |
 | dynamic-members.scripta | `scripta examples/dynamic-members.scripta` | Variable field names, an allowlisted operation, computed names, and a bound method reference. |
 | private-fields.scripta | `scripta examples/private-fields.scripta` | Encapsulated account state, an escaping reader closure, and rejection of external dynamic writes. |
 | readonly-fields.scripta | `scripta examples/readonly-fields.scripta` | Interface-based constructor injection with a fixed dependency and mutable object state. |

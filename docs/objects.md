@@ -210,7 +210,7 @@ class EmailNotifier implements Notifier {
 }
 
 class UserService {
-    $notifier: Notifier;
+    private readonly $notifier: Notifier;
 
     function __construct($notifier: Notifier) {
         $this->notifier = $notifier;
@@ -272,12 +272,19 @@ outside the declared interface and imported or unknown receiver types remain
 runtime checks; an interface does not restrict an object's additional methods.
 
 See the [runnable composition example](../examples/interfaces.scripta) for
-interchangeable notifiers, constructor injection, a prefix decorator and a
-recording test double. The decorator implements `Notifier` and delegates to
-another `Notifier`, so the service needs no knowledge of either concrete class.
-The recording implementation lets the example verify the exact messages without
-I/O. Small interfaces, typed constructor dependencies, and such test doubles are
-supported composition patterns; no dependency-injection framework is required.
+interchangeable notifiers, private readonly constructor dependencies, stackable
+prefix decorators and a recording test double. The decorator implements
+`Notifier` and delegates to another `Notifier`, so the service needs no knowledge
+of either concrete class.
+The service rejects empty names before delivery. The recording implementation
+returns collection snapshots and can simulate a typed delivery failure. The
+example asserts exact messages, decorator order, rejected external dependency
+replacement, unchanged snapshots and error propagation. Email/SMS implementations
+format results without sending anything; the example performs no external I/O.
+Select a different implementation by constructing another service rather than
+reassigning its dependency. Small interfaces, typed constructor dependencies,
+and such test doubles are supported composition patterns; no dependency-injection
+framework is required.
 
 ## Modules, types, and lifetime
 
