@@ -60,23 +60,22 @@ Median whole-process wall time in milliseconds; **lower is better**.
 
 | Benchmark | Work size | PHP (ms) | Python (ms) | Scripta (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Numeric loop | 1,000,000 iterations | 49.441 | 114.002 | 34.376 |
-| Recursive Fibonacci | fib(28), no memoization | 63.059 | 98.249 | 59.182 |
-| List pipeline | 2,000 items × 200 passes | 54.385 | 62.543 | 32.828 |
-| String concatenation | 100,000 × 8-byte appends | 872.165 | 42.493 | 25.309 |
-| Dictionary operations | 256 keys; 40,960 updates; 128 copy-removals | 35.575 | 43.594 | 15.078 |
-| Class dispatch | 200,000 method calls | 40.801 | 76.519 | 42.597 |
-| Regex match | 20,000 matches attempted | 36.207 | 69.866 | 17.396 |
-| JSON roundtrip | 20,000 encode/decode pairs | 49.066 | 147.573 | 49.946 |
-| Function calls | 200,000 calls | 40.230 | 53.957 | 18.904 |
-| File processing | 20,000 lines; 260,000 bytes | 37.654 | 78.755 | 24.355 |
-| CSV → JSON | 10,000 quoted UTF-8 records | 46.404 | 95.436 | 38.384 |
-| SQLite transaction | 10,000 inserts + aggregate query (in-memory) | 44.656 | 61.208 | 21.377 |
-| Startup | Empty script | 32.544 | 29.820 | 6.332 |
+| Numeric loop | 1,000,000 iterations | 47.936 | 105.257 | 33.076 |
+| Recursive Fibonacci | fib(28), no memoization | 61.803 | 95.589 | 58.386 |
+| List pipeline | 2,000 items × 200 passes | 57.141 | 65.533 | 34.240 |
+| String concatenation | 100,000 × 8-byte appends | 837.835 | 39.305 | 24.381 |
+| Dictionary operations | 256 keys; 40,960 updates; 128 copy-removals | 36.124 | 43.311 | 14.867 |
+| Class dispatch | 200,000 method calls | 40.679 | 74.780 | 30.303 |
+| Regex match | 20,000 matches attempted | 35.071 | 62.721 | 16.343 |
+| JSON roundtrip | 20,000 encode/decode pairs | 49.512 | 148.029 | 49.632 |
+| Function calls | 200,000 calls | 39.104 | 50.391 | 18.027 |
+| File processing | 20,000 lines; 260,000 bytes | 36.396 | 71.637 | 23.013 |
+| CSV → JSON | 10,000 quoted UTF-8 records | 46.380 | 93.682 | 37.456 |
+| SQLite transaction | 10,000 inserts + aggregate query (in-memory) | 45.112 | 60.009 | 21.464 |
+| Startup | Empty script | 33.450 | 29.771 | 6.440 |
 
-Measured from a local working tree based on revision `fe9e31f`,
-using four matched rounds with seven measured samples after three warmups
-per workload/runtime in each round. Values are medians of round medians.
+Measured locally,
+with 15 samples after 3 warmups per workload/runtime.
 Scripta uses an optimized native release build. PHP runs without php.ini,
 with CLI OPcache, PHP JIT, and PCRE JIT disabled; Python runs in isolated mode.
 Timings include startup, parsing, execution, and output validation work inside each script;
