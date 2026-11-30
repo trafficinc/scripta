@@ -34,13 +34,14 @@ class declarations and functions; required files retain declaration-order
 execution. Fields and methods are public by default, with no export declaration.
 Member names must be distinct, including between fields and methods. Built-in
 type names and built-in exception names cannot be class names. General class
-inheritance, private methods, protected/explicit public modifiers, readonly fields, static
+inheritance, private methods, protected/explicit public modifiers, static
 members, traits, magic hooks, and operator overloading are not included.
 
 Declare fields explicitly with optional type annotations and default expressions.
 Defaults evaluate independently for every instance in the class declaration's
-lexical environment. They cannot access an instance `$this`. Untyped fields
-without defaults start as null; typed fields without defaults remain uninitialized
+lexical environment. They cannot access an instance `$this`. Untyped mutable
+fields without defaults start as null; typed fields and readonly fields without
+defaults remain uninitialized
 until assigned. Reading one raises `PropertyError`; accessing or assigning unknown
 fields does too. Field annotations use the same strict types as function
 parameters. A failed type/budget check preserves the old field value.
@@ -95,11 +96,54 @@ inherited methods keep their declaring class's access.
 
 Fields without a modifier and all methods remain public. `private` currently
 applies only to fields. Interfaces still declare public method contracts. Private
-methods, protected fields, explicit `public` modifiers and readonly fields are
+methods, protected fields and explicit `public` modifiers are
 unsupported. Type checks, logical byte limits, initialization and failed-assignment
 rules are unchanged. Access decisions are runtime checks; passing `check` does not
 certify field access. See [private-fields.scripta](../examples/private-fields.scripta)
 for a runnable account example with an escaping reader and a rejected external write.
+
+## Readonly fields
+
+Declare a field `readonly` to assign its value once. Combine it with `private`
+in either order to keep an injected dependency private:
+
+```scripta
+class Service {
+    private readonly $store: Store;
+    function __construct($store: Store) {
+        $this->store = $store;
+    }
+}
+```
+
+A declaration default initializes the field for each instance, including an
+explicit `null` default. Without a default, a readonly field is uninitialized,
+even without a type annotation. Its first successful assignment must occur
+directly in its declaring class's constructor invoked by `new`, on that call's
+receiver. Reads before initialization raise `PropertyError`. Construction does
+not require every field to be initialized; any field left unset remains unreadable.
+
+Helpers, nested/escaping functions, callbacks, required files and field/parameter defaults
+receive no constructor initialization rights. A constructor cannot initialize a
+peer instance. Explicit later calls to `__construct` grant no initialization
+rights, including on an object that escaped a failed construction. An inherited
+exception constructor can initialize its own declaring class's fields; an
+overriding constructor cannot initialize ancestor readonly fields.
+
+Reassignment, compound assignment and indexed/list-append updates raise
+`PropertyError` for both literal and dynamic names. Private access is checked
+first; readonly restrictions precede assignment type and byte-limit checks. A
+failed type or budget check leaves the destination uninitialized or unchanged.
+Ordinary RHS effects still occur before a plain assignment is rejected.
+
+Readonly applies to the field's value, not to the referenced object: its public
+fields and methods can still mutate it. Lists/maps remain value collections;
+updating an element through the readonly field is forbidden, while modifying a
+separate collection copy is allowed. Objects inside those collections remain
+shared and mutable. `readonly` applies only to fields and cannot be repeated.
+Restrictions are enforced at runtime; `check` does not certify readonly writes.
+See [readonly-fields.scripta](../examples/readonly-fields.scripta) for an example
+of interface-based constructor injection.
 
 ## Dynamic member access
 
@@ -135,7 +179,7 @@ selected member value.
 Argument, return, field-type, native-object ownership/closed-state, read-only
 property and resource checks follow ordinary member access. Failed type or budget
 checks preserve the assignment destination; prior external side effects are not
-rolled back. Dynamic access enforces the same private-field restrictions as literal
+rolled back. Dynamic access enforces the same private/readonly restrictions as literal
 access. Names that do not occur in a script declaration follow the existing
 unknown-member behavior; native objects retain their own property policies.
 

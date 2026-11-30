@@ -142,7 +142,7 @@ above corrects the implicit conversion in the original design sketch.
 ## Lexer coverage and equality policy
 
 The lexer recognizes these keywords: `true false null echo if elseif else switch case default while
-for foreach as function class private interface implements extends new in return break continue try catch finally throw exit`. Keywords
+for foreach as function class private readonly interface implements extends new in return break continue try catch finally throw exit`. Keywords
 are case-sensitive; `$if` is a variable, and `if_name` is an identifier.
 
 Operators and punctuation: `+ - * / % . = += -= *= /= .= == != === !== < <= > >=
@@ -280,7 +280,7 @@ statement = expression ";"
 class_declaration = "class" identifier [ "extends" type ] [ "implements" type { "," type } ] "{" { field | method } "}"
 interface_declaration = "interface" identifier "{" { method_signature } "}"
 method_signature = "function" identifier "(" parameters ")" [ ":" type ] ";"
-field = [ "private" ] variable [ ":" type ] [ "=" expression ] ";"
+field = [ "private" [ "readonly" ] | "readonly" [ "private" ] ] variable [ ":" type ] [ "=" expression ] ";"
 method = "function" identifier "(" parameters ")" [ ":" type ] block
 block = "{" { statement } "}"
 switch_case = "case" expression { "," expression } ":" { statement }
@@ -962,7 +962,21 @@ Exception subclasses do not gain direct access to ancestor private fields, and
 inherited methods retain their original class access. Field defaults and required
 files do not inherit caller privileges; unaliased includes still share variable
 bindings. `check` does not certify private-field access.
-`private` is supported only for fields. `$this` is a reserved receiver binding.
+`readonly` fields are initialized by a declaration default (including null) or
+one successful direct assignment in their declaring constructor invoked by `new`,
+on its own receiver. Without a default they remain uninitialized, including
+untyped fields; construction need not initialize every field. Helpers, closures,
+callbacks, includes, defaults and explicit later `__construct` calls gain no
+initialization rights. These rights are restored across nested construction and
+errors, and are never captured by escaping functions. Inherited exception
+constructors retain their own declaring identity; overrides cannot initialize
+ancestor fields. Later assignment, compound/indexed/append updates raise
+`PropertyError`; private access is checked first. Failed type/budget checks leave
+the field unchanged. Referenced objects remain mutable; collection copies keep
+ordinary value semantics. See the object guide for initialization and failure rules.
+`private` and `readonly` are supported only for fields and may be combined in
+either order without repetition. `check` does not certify readonly writes.
+`$this` is a reserved receiver binding.
 Instances compare by identity, use strict lexical class annotations, and are
 traced with their fields and captured method scopes. See
 [the object and class guide](objects.md) for grammar forms,

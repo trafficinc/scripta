@@ -71,6 +71,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         "interfaces.scripta",
         "dynamic-members.scripta",
         "private-fields.scripta",
+        "readonly-fields.scripta",
         "exceptions.scripta",
         "file-organizer.scripta",
         "log-cleaner.scripta",
@@ -125,6 +126,10 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
             "Hello, Ada!\nFirst item: apple\nTotal: 100; available: true\nLiteral: {$user->name}\n{$user->name}\n",
         ),
         ("functions.scripta", "Hello, Scripta!\n6\n"),
+        (
+            "readonly-fields.scripta",
+            "1\n2\nDependency replacement rejected\n3\n",
+        ),
         (
             "private-fields.scripta",
             "25\n25\nPrivate field access rejected\n25\n",

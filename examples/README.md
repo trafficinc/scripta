@@ -9,6 +9,7 @@ package or source checkout; sample input directories must already exist.
 | interfaces.scripta | `scripta examples/interfaces.scripta` | Constructor injection, interchangeable notifiers, a decorator, and a recording test double with a checked result. |
 | dynamic-members.scripta | `scripta examples/dynamic-members.scripta` | Variable field names, an allowlisted operation, computed names, and a bound method reference. |
 | private-fields.scripta | `scripta examples/private-fields.scripta` | Encapsulated account state, an escaping reader closure, and rejection of external dynamic writes. |
+| readonly-fields.scripta | `scripta examples/readonly-fields.scripta` | Interface-based constructor injection with a fixed dependency and mutable object state. |
 | objects-arrays.scripta | `scripta examples/objects-arrays.scripta` | Classes, instance methods, comprehensions, slicing, spread, destructuring, and strict membership. |
 | hello.scripta | `scripta examples/hello.scripta` | Prints Hello, Scripta! |
 | switch.scripta | `scripta examples/switch.scripta` | Strict switch matching, grouped case values, automatic exit after a case, and a default. |

@@ -13,6 +13,7 @@ pub(crate) struct ClassDefinition {
     pub interfaces: Vec<TypeAnnotation>,
     pub fields: Vec<scr_ast::FieldDeclaration>,
     pub has_private_fields: bool,
+    pub has_readonly_fields: bool,
     pub methods: Vec<Rc<value::UserDeclaration>>,
 }
 impl From<&ClassDeclaration> for ClassDefinition {
@@ -23,6 +24,7 @@ impl From<&ClassDeclaration> for ClassDefinition {
             interfaces: declaration.interfaces.clone(),
             fields: declaration.fields.clone(),
             has_private_fields: declaration.fields.iter().any(|field| field.private),
+            has_readonly_fields: declaration.fields.iter().any(|field| field.readonly),
             methods: declaration
                 .methods
                 .iter()
@@ -306,7 +308,7 @@ impl Runtime {
             owner: self.identity.clone(),
             source: self.source.clone(),
         });
-        if class.declaration.has_private_fields {
+        if class.declaration.has_private_fields || class.declaration.has_readonly_fields {
             for method in &class.declaration.methods {
                 self.checkpoint(method.name_span)?;
                 let _ = method.access_class.set(Some(Rc::downgrade(&class)));
@@ -952,13 +954,7 @@ impl Runtime {
         field: &scr_ast::FieldDeclaration,
         span: Span,
     ) -> Result<()> {
-        if field.private
-            && !self
-                .member_access
-                .as_ref()
-                .and_then(std::rc::Weak::upgrade)
-                .is_some_and(|class| std::ptr::eq(class.as_ref(), owner))
-        {
+        if field.private && !self.has_field_access(owner) {
             return Err(self.native_error(
                 NativeError::new(
                     "PropertyError",
@@ -971,6 +967,13 @@ impl Runtime {
             ));
         }
         Ok(())
+    }
+
+    fn has_field_access(&self, owner: &ScriptClass) -> bool {
+        self.member_access
+            .as_ref()
+            .and_then(std::rc::Weak::upgrade)
+            .is_some_and(|class| std::ptr::eq(class.as_ref(), owner))
     }
 
     // Object references occupy handles, rather than recursively expanding cycles.
@@ -1137,6 +1140,25 @@ impl Runtime {
                     )
                 })?;
             self.check_field_access(owner, field, span)?;
+            if field.readonly
+                && (!self.has_field_access(owner)
+                    || !self
+                        .readonly_initialization
+                        .as_ref()
+                        .and_then(std::rc::Weak::upgrade)
+                        .is_some_and(|receiver| Rc::ptr_eq(&receiver, object))
+                    || self
+                        .environments
+                        .scope(scope)
+                        .variables
+                        .get_slot(slot, name)
+                        .is_some())
+            {
+                return Err(self.native_error(
+                    NativeError::new("PropertyError", format!("field {name} is readonly")),
+                    span,
+                ));
+            }
             let previous = self.environments.current;
             self.environments.current = owner.environment;
             let annotation = self.annotation(&field.annotation, &value, span, false);
@@ -1269,6 +1291,7 @@ impl Runtime {
             self.environments.current = class.environment;
             self.source = class.source.clone();
             let previous_access = self.member_access.take();
+            let previous_initialization = self.readonly_initialization.take();
             let defaults = (|| {
                 let mut values = Vec::new();
                 let mut measured = self
@@ -1282,7 +1305,7 @@ impl Runtime {
                     self.checkpoint(span)?;
                     let value = if let Some(default) = &field.default {
                         Some(self.evaluate(default, output)?)
-                    } else if field.annotation.is_none() {
+                    } else if field.annotation.is_none() && !field.readonly {
                         Some(Value::Null)
                     } else {
                         None
@@ -1312,6 +1335,7 @@ impl Runtime {
             self.environments.current = previous;
             self.source = previous_source;
             self.member_access = previous_access;
+            self.readonly_initialization = previous_initialization;
             let values = defaults?;
             let measured =
                 self.object_size::<true>(&class, FieldValues::PendingSlots(&values), None, span)?;
@@ -1365,7 +1389,15 @@ impl Runtime {
                 else {
                     unreachable!()
                 };
-                let result = self.call_callable(constructor, arguments, span, output)?;
+                // Only this invocation made by `new` grants initialization.
+                // Ordinary calls (including explicit __construct calls) clear it.
+                let result = self.call_function_with_initialization(
+                    constructor.0.as_ref(),
+                    arguments,
+                    span,
+                    output,
+                    Some(Rc::downgrade(&object)),
+                )?;
                 if result != Value::Null {
                     return Err(self.native_error(
                         NativeError::type_error("constructors must return null"),

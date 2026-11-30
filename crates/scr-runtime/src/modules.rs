@@ -285,6 +285,7 @@ impl Runtime {
         // Sharing variable bindings does not grant a loaded file its caller's
         // lexical private-field access, nor grant that access to its functions.
         let previous_access = self.member_access.take();
+        let previous_initialization = self.readonly_initialization.take();
         let execution = (|| {
             let program = self.parse_source(&self.source.as_ref().unwrap().text)?;
             // No extra block: use the caller scope, or the isolated root for an alias.
@@ -292,6 +293,7 @@ impl Runtime {
             self.statements(&program.statements, output)
         })();
         self.member_access = previous_access;
+        self.readonly_initialization = previous_initialization;
         self.active_modules.pop();
         self.source = previous;
         self.stack.pop();

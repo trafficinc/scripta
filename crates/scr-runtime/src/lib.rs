@@ -252,6 +252,7 @@ pub struct Runtime {
     fail_map_literal_index_after: Option<usize>,
     identity: Rc<()>,
     member_access: Option<std::rc::Weak<objects::ScriptClass>>,
+    readonly_initialization: Option<std::rc::Weak<dyn NativeObject>>,
     options: RuntimeOptions,
     steps: u64,
     #[cfg(test)]
@@ -1401,17 +1402,31 @@ impl Runtime {
     fn call_function(
         &mut self,
         function: &Function,
+        values: Vec<Value>,
+        span: Span,
+        output: &mut dyn ScriptOutput,
+    ) -> Result<Value> {
+        self.call_function_with_initialization(function, values, span, output, None)
+    }
+
+    fn call_function_with_initialization(
+        &mut self,
+        function: &Function,
         mut values: Vec<Value>,
         span: Span,
         output: &mut dyn ScriptOutput,
+        initialization: Option<std::rc::Weak<dyn NativeObject>>,
     ) -> Result<Value> {
         let access = match function {
             Function::User { declaration, .. } => declaration.access_class.get().cloned().flatten(),
             Function::Native { .. } => None,
         };
         let previous_access = std::mem::replace(&mut self.member_access, access);
+        let previous_initialization =
+            std::mem::replace(&mut self.readonly_initialization, initialization);
         let result = self.call_function_inner(function, &mut values, span, output);
         self.member_access = previous_access;
+        self.readonly_initialization = previous_initialization;
         self.recycle_arguments(values);
         result
     }
@@ -1672,10 +1687,13 @@ impl Runtime {
                                 next_argument += 1;
                                 std::mem::replace(value, Value::Null)
                             } else {
-                                self.evaluate(
+                                let initialization = self.readonly_initialization.take();
+                                let value = self.evaluate(
                                     parameter.default.as_ref().expect("validated arity"),
                                     output,
-                                )?
+                                );
+                                self.readonly_initialization = initialization;
+                                value?
                             };
                             self.annotation(&parameter.annotation, &value, parameter.span, false)?;
                             value

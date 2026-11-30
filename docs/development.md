@@ -49,6 +49,13 @@ Private-field classes use ordinary method evaluation so scalar plans cannot bypa
 access checks. Validate locally; running the repository's CI pipeline is a separate
 maintainer action.
 
+The `readonly_fields` integration targets cover constructor injection, one-time
+initialization, defaults, dynamic/collection writes, inherited exception constructors,
+helper/callback/include isolation, escaped failed instances, exact/plus-one value
+limits, cancellation, fatal limits and LF/CRLF diagnostics. The runnable
+`examples/readonly-fields.scripta` keeps a dependency fixed while allowing its
+object state to change. Readonly classes also use ordinary method evaluation.
+
 `crates/scr-cli/tests/exceptions.rs` also checks classes, interpolation, and
 structured errors together: method throws, ancestor catches, explicit causes,
 rethrow identity and traces, failed assignments, and module source locations after

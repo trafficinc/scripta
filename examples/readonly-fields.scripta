@@ -1,0 +1,31 @@
+interface Store {
+    function add(): int;
+}
+class MemoryStore implements Store {
+    private $count: int = 0;
+    function add(): int {
+        $this->count += 1;
+        return $this->count;
+    }
+}
+class Service {
+    private readonly $store: Store;
+    function __construct($store: Store) {
+        $this->store = $store;
+    }
+    function add(): int {
+        return $this->store->add();
+    }
+    function replace($store: Store) {
+        $this->store = $store;
+    }
+}
+$service = new Service(new MemoryStore());
+echo str($service->add()) . "\n";
+echo str($service->add()) . "\n";
+try {
+    $service->replace(new MemoryStore());
+} catch (PropertyError $error) {
+    echo "Dependency replacement rejected\n";
+}
+echo str($service->add()) . "\n";

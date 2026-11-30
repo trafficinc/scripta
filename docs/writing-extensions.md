@@ -151,7 +151,8 @@ Discovery metadata must describe the API actually registered.
   supported, but native handles do not have a general instance-method API.
   Dynamic `->$name` and `->{expression}` access passes the evaluated string through
   the same property hooks and policies; it grants no additional resource access.
-  Native callbacks do not inherit the caller's private-field access. Script
+  Native callbacks do not inherit the caller's private-field access or readonly
+  constructor initialization rights. Script
   callbacks invoked through `InvocationContext` retain their own lexical access,
   including closures created within a declaring class's methods.
 - **Cleanup:** use RAII/Drop and idempotent close operations. Script finally may be

@@ -21,6 +21,7 @@ impl Parser<'_> {
             TokenKind::Function => "function",
             TokenKind::Class => "class",
             TokenKind::Private => "private",
+            TokenKind::Readonly => "readonly",
             TokenKind::Interface => "interface",
             TokenKind::Implements => "implements",
             TokenKind::Extends => "extends",
@@ -83,10 +84,26 @@ impl Parser<'_> {
         let mut names = std::collections::HashSet::new();
         while self.current().kind != TokenKind::RightBrace {
             let start = self.current().span.start;
-            let private = self.take(TokenKind::Private);
-            if private && !matches!(self.current().kind, TokenKind::Variable(_)) {
+            let mut private = false;
+            let mut readonly = false;
+            loop {
+                let seen = match self.current().kind {
+                    TokenKind::Private => &mut private,
+                    TokenKind::Readonly => &mut readonly,
+                    _ => break,
+                };
+                if *seen {
+                    return Err(Diagnostic::new(
+                        "duplicate field modifier",
+                        self.current().span,
+                    ));
+                }
+                *seen = true;
+                self.pos += 1;
+            }
+            if (private || readonly) && !matches!(self.current().kind, TokenKind::Variable(_)) {
                 return Err(Diagnostic::new(
-                    "private is only supported on fields",
+                    "private and readonly are only supported on fields",
                     self.current().span,
                 ));
             }
@@ -114,6 +131,7 @@ impl Parser<'_> {
                 self.expect(TokenKind::Semicolon)?;
                 fields.push(FieldDeclaration {
                     private,
+                    readonly,
                     span: Span::new(start, self.tokens[self.pos - 1].span.end),
                     binding,
                     annotation,

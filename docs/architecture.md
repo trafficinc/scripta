@@ -20,8 +20,14 @@ Private-field access carries a weak nominal class identity on method declaration
 and lexically created functions. Calls switch and restore this access context;
 native calls, required files and field defaults do not inherit caller privileges. Field reads and
 writes check the field's declaring owner before exposing or replacing values.
-Classes with private fields initially use ordinary method evaluation rather than
-scalar method plans; public-only classes retain those plans. Weak access metadata
+Readonly initialization additionally uses a weak receiver identity scoped only
+to the constructor call issued by `new`. Ordinary calls, includes and field/parameter defaults
+clear it; returning from a nested call restores it. Field storage presence tracks
+successful initialization, so rejected writes need no separate mutable flag.
+Readonly constructors carry their nominal declaring class identity even when
+all their fields are public. No initialization rights escape in callable metadata.
+Classes with private or readonly fields use ordinary method evaluation rather than
+scalar method plans; classes with only public mutable fields retain those plans. Weak access metadata
 creates no declaration/class ownership cycles or new collector roots.
 
 Switch statements retain one evaluated subject, compare labels with ordinary
