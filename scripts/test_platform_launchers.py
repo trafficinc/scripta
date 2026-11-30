@@ -16,15 +16,16 @@ class BashLauncherTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.directory = Path(self.scratch.name)
         self.binary = self.directory / 'binary with spaces é "quote"'
-        self.binary.write_text(
-            '#!/bin/sh\n'
-            'case "$1" in\n'
-            'version) echo "fixture version"; exit "${FIXTURE_VERSION_EXIT:-0}" ;;\n'
-            'test) printf "%s\\n" "$SCRIPTA_PLATFORM_BINARY" "$SCRIPTA_PLATFORM_OS" '
-            '"$SCRIPTA_PLATFORM_ARCH" "$SCRIPTA_PLATFORM_FIXTURES" > "$FIXTURE_CAPTURE"; '
-            'echo "{}"; echo "fixture stderr" >&2; exit "$FIXTURE_TEST_EXIT" ;;\n'
-            'run) exit "$FIXTURE_SUMMARY_EXIT" ;;\n'
-            'esac\nexit 99\n', encoding="utf-8", newline="\n")
+        with self.binary.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.write(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                'version) echo "fixture version"; exit "${FIXTURE_VERSION_EXIT:-0}" ;;\n'
+                'test) printf "%s\\n" "$SCRIPTA_PLATFORM_BINARY" "$SCRIPTA_PLATFORM_OS" '
+                '"$SCRIPTA_PLATFORM_ARCH" "$SCRIPTA_PLATFORM_FIXTURES" > "$FIXTURE_CAPTURE"; '
+                'echo "{}"; echo "fixture stderr" >&2; exit "$FIXTURE_TEST_EXIT" ;;\n'
+                'run) exit "$FIXTURE_SUMMARY_EXIT" ;;\n'
+                'esac\nexit 99\n')
         self.binary.chmod(0o755)
         self.results = self.directory / "results with spaces é"
         self.capture = self.directory / "capture.txt"

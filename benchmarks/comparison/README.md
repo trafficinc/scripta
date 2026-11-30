@@ -52,7 +52,9 @@ including launch, parsing, runtime initialization, work, in-script correctness
 checks, and output. Parent-side output validation is outside the timed region.
 The filesystem cache is warm; processes and runtime caches start fresh for every
 sample. Warmups do not create a long-lived interpreter. Startup is reported
-separately and never subtracted. Raw JSON contains every observation plus min,
+separately and never subtracted. Matched optimization campaigns may repeat complete
+rounds; tables that record this protocol use medians of the independent round
+medians. Raw JSON contains every observation plus min,
 median, and max; the README and performance reference show the same medians in
 milliseconds without speed ratios. The README uses a generic architecture label; exact machine
 and OS details appear only in the raw evidence.

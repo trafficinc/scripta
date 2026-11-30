@@ -256,6 +256,10 @@ pub struct Runtime {
     #[cfg(test)]
     integer_loops_executed: usize,
     #[cfg(test)]
+    disable_integer_foreach: bool,
+    #[cfg(test)]
+    integer_foreach_executed: usize,
+    #[cfg(test)]
     disable_dictionary_loops: bool,
     #[cfg(test)]
     dictionary_loops_executed: usize,
@@ -895,6 +899,11 @@ impl Runtime {
                 };
                 let previous = self.enter_scope(self.environments.current, statement.span)?;
                 let result = (|| {
+                    if let Some(result) =
+                        self.integer_foreach(&entries, key.as_ref(), value, body, statement.span)
+                    {
+                        return result;
+                    }
                     for (entry_key, entry_value) in entries {
                         self.checkpoint(statement.span)?;
                         let scope = self.environments.scope_mut(self.environments.current);
@@ -2214,3 +2223,5 @@ mod integer_string_tests;
 mod prefixed_integer;
 
 mod dictionary_loop;
+
+mod integer_foreach;
