@@ -34,6 +34,96 @@ fn map(width: usize, prefix: &str) -> Value {
 }
 
 #[test]
+fn repeated_text_key_positions_follow_assignments_and_each_map_order() {
+    for hashed in [false, true] {
+        for outer in [false, true] {
+            let (mut fast, mut reference) = pair(RuntimeOptions::default());
+            for runtime in [&mut fast, &mut reference] {
+                runtime.set_global("m", map(64, "世界")).unwrap();
+                let Value::Map(mut entries) = map(64, "世界") else {
+                    panic!()
+                };
+                entries.reverse();
+                runtime.set_global("other", Value::Map(entries)).unwrap();
+                if outer {
+                    runtime
+                        .set_global("key", Value::String("世界0".into()))
+                        .unwrap();
+                }
+                if hashed {
+                    runtime.environments.force_hash_bindings();
+                }
+            }
+            let source = "$sum=0;$snapshot=$m;$copy=$other;for($i=0;$i<129;$i+=1){$key='世界'.str($i%64);$m[$key]+=1;$other[$key]+=2;$sum+=$m[$key]+$other[$key];$key='世界'.str(($i+1)%64);$m[$key]+=3;$sum+=$m[$key];}";
+            test_support::compare_source(&mut fast, &mut reference, source).unwrap();
+            assert_eq!(fast.dictionary_loops_executed, 1);
+            assert_eq!(fast.get_global("key").is_some(), outer);
+        }
+    }
+}
+
+#[test]
+fn cached_keys_do_not_hide_later_missing_keys_or_arithmetic_failures() {
+    for body in [
+        "$key='key'.str(0);$m[$key]+=1;$total+=$m[$key];$key='missing'.str(0);$total+=$m[$key];",
+        "$key='key'.str(0);$total+=$m[$key];$key='key'.str(1);$m[$key]+=1;$total+=$m[$key];",
+        "$key='key'.str(0);$m[$key]+=1;$total+=$m[$key];$key='key'.str(1/($i-$i));$m[$key]+=1;",
+    ] {
+        for outer in [false, true] {
+            for steps in [None, Some(8), Some(12), Some(16), Some(40)] {
+                let (mut fast, mut reference) = pair(RuntimeOptions {
+                    instruction_limit: steps,
+                    ..Default::default()
+                });
+                let prefix = if outer { "$key='before';" } else { "" };
+                let source = format!(
+                    "{prefix}$m=['key0'=>0,'key1'=>9223372036854775807];$total=0;for($i=0;$i<4;$i+=1){{{body}}}"
+                );
+                let result = test_support::compare_with_recovery(
+                    &mut fast,
+                    &mut reference,
+                    &source,
+                    "$recovered=1;",
+                );
+                assert!(result.is_err());
+                assert_eq!(fast.environments.live, 1);
+                assert_eq!(fast.get_global("key").is_some(), outer && steps != Some(0));
+            }
+        }
+    }
+}
+
+#[test]
+fn local_text_binding_bounds_and_warm_parameter_storage_keep_scope_semantics() {
+    for count in [8, 9] {
+        let assignments = (0..count)
+            .map(|i| format!("$k{i}='key'.str($i%2);$m[$k{i}]+=1;"))
+            .collect::<String>();
+        for hashed in [false, true] {
+            let (mut fast, mut reference) = pair(RuntimeOptions::default());
+            for runtime in [&mut fast, &mut reference] {
+                if hashed {
+                    runtime.environments.force_hash_bindings();
+                }
+            }
+            let source = format!(
+                "function warm($a,$b,$c,$d,$e,$f,$g,$h){{return $a;}}warm(1,2,3,4,5,6,7,8);$m=['key0'=>0,'key1'=>1];$total=0;for($i=0;$i<3;$i+=1){{{assignments}}}$seen=$total;"
+            );
+            test_support::compare_source(&mut fast, &mut reference, &source).unwrap();
+            assert_eq!(fast.dictionary_loops_executed, usize::from(count == 8));
+            assert!(fast.get_global("k0").is_none());
+            assert_eq!(fast.environments.live, 1);
+            test_support::compare_source(
+                &mut fast,
+                &mut reference,
+                "warm(8,7,6,5,4,3,2,1);$after=7;",
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn dictionary_bodies_preserve_snapshots_scopes_keys_and_hashed_bindings() {
     for width in [1, 64, 256, 2560] {
         for hashed in [false, true] {

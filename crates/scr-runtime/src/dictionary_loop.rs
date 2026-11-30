@@ -2,6 +2,7 @@
 use crate::{Callable, Function, MapKey, Place, Result, Root, Runtime, Signal, Value, native, ops};
 use scr_ast::{AssignmentOp, BinaryOp, Expr, ExprKind, Literal, Statement, StatementKind};
 use scr_diagnostics::Span;
+use std::{cell::Cell, rc::Rc};
 
 struct Binding<'a> {
     scope: usize,
@@ -25,9 +26,11 @@ struct IntegerSlot<'a> {
 }
 struct TextSlot<'a> {
     name: &'a str,
+    shared_name: Rc<String>,
     outer: Option<(usize, usize)>,
     slot: usize,
     assigned: bool,
+    positions: [Cell<Option<usize>>; 4],
 }
 enum Integer<'a> {
     Literal(i64),
@@ -147,9 +150,11 @@ impl<'a> Builder<'a, '_> {
         };
         self.texts.push(TextSlot {
             name,
+            shared_name: Rc::new(name.to_owned()),
             outer,
             slot: usize::MAX,
             assigned: false,
+            positions: std::array::from_fn(|_| Cell::new(None)),
         });
         Some(self.texts.len() - 1)
     }
@@ -330,8 +335,7 @@ impl Integer<'_> {
                 runtime.operation(ops::integer(*op, a, b), *span)
             }
             Self::Read(map, key, span) => {
-                let key = key.evaluate(ints, texts, maps, runtime)?;
-                let position = maps[*map].position(runtime, key, *span)?;
+                let position = key.position(*map, ints, texts, maps, runtime, *span)?;
                 let Value::Map(entries) = maps[*map].value(runtime) else {
                     unreachable!("verified map binding")
                 };
@@ -344,6 +348,31 @@ impl Integer<'_> {
     }
 }
 impl Key<'_> {
+    fn position(
+        &self,
+        map: usize,
+        ints: &[IntegerSlot<'_>],
+        texts: &[TextSlot<'_>],
+        maps: &[Binding<'_>],
+        runtime: &Runtime,
+        span: Span,
+    ) -> Result<usize> {
+        // Closed bodies can only replace existing integer values. Map keys and
+        // order stay fixed; each text assignment invalidates its positions.
+        let cached = match self {
+            Self::Text(slot) => Some(&texts[*slot].positions[map]),
+            _ => None,
+        };
+        if let Some(position) = cached.and_then(Cell::get) {
+            return Ok(position);
+        }
+        let key = self.evaluate(ints, texts, maps, runtime)?;
+        let position = maps[map].position(runtime, key, span)?;
+        if let Some(cached) = cached {
+            cached.set(Some(position));
+        }
+        Ok(position)
+    }
     fn evaluate<'s>(
         &'s self,
         ints: &[IntegerSlot<'_>],
@@ -468,16 +497,30 @@ impl Action<'_> {
                 let (scope, slot) = text
                     .outer
                     .unwrap_or((runtime.environments.current, text.slot));
-                let place = Place {
-                    root: Root::Variable {
-                        scope,
-                        slot,
-                        name: text.name,
-                    },
-                    path: Vec::new(),
-                    append: false,
-                };
-                runtime.write_place(&place, Value::String(value), *span)?;
+                if text.outer.is_some() {
+                    let place = Place {
+                        root: Root::Variable {
+                            scope,
+                            slot,
+                            name: text.name,
+                        },
+                        path: Vec::new(),
+                        append: false,
+                    };
+                    runtime.write_place(&place, Value::String(value), *span)?;
+                } else {
+                    let value = Value::String(value);
+                    runtime.validate_value(&value, 0, *span)?;
+                    runtime.map_indexes.get_mut().invalidate(scope, text.name);
+                    runtime
+                        .environments
+                        .scope_mut(scope)
+                        .variables
+                        .insert_parameter(&text.shared_name, value);
+                }
+                for position in &text.positions {
+                    position.set(None);
+                }
                 text.slot = runtime
                     .environments
                     .scope(scope)
@@ -494,10 +537,10 @@ impl Action<'_> {
                 span,
                 ..
             } => {
-                let map = &maps[*map];
+                let map_index = *map;
+                let map = &maps[map_index];
                 let (position, stored, old) = {
-                    let key = key.evaluate(ints, texts, maps, runtime)?;
-                    let position = map.position(runtime, key, *span)?;
+                    let position = key.position(map_index, ints, texts, maps, runtime, *span)?;
                     let Value::Map(entries) = map.value(runtime) else {
                         unreachable!("verified map")
                     };
@@ -590,6 +633,7 @@ impl Runtime {
         let mut integers = builder.integers;
         let mut texts = builder.texts;
         let maps = builder.maps;
+        let local_text = texts.iter().any(|text| text.outer.is_none());
         #[cfg(test)]
         {
             self.dictionary_loops_executed += 1;
@@ -623,7 +667,13 @@ impl Runtime {
                     }
                     Ok(())
                 })();
-                self.environments.leave_block(previous);
+                if local_text {
+                    // The same bounded recycler used by parameter scopes clears
+                    // all values and parent edges now, retaining only storage.
+                    self.environments.leave_parameter(previous);
+                } else {
+                    self.environments.leave_block(previous);
+                }
                 result?;
                 increment.execute(&mut integers, &mut texts, &maps, self, false)?;
             }
