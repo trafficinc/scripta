@@ -285,6 +285,12 @@ including anonymous functions inside expressions/defaults, and repeated paramete
 names. Signature ordering is checked by the parser. Default expressions are not
 evaluated by `check`. The formatter traverses anonymous bodies and defaults and
 keeps a function literal's closing brace attached to its expression punctuation.
+Known entry-file interface contracts are checked without executing code; `E0311`
+identifies the first mismatch per contract. Imported identities and unresolved
+ancestry remain runtime checks. See [interface contracts](objects.md#interfaces-and-composition).
+Calls through local interface types use declared method signatures for `E0310`
+argument and arity diagnostics, and propagate annotated returns and bound method
+signatures. Unknown or additional methods remain runtime checks.
 Separate lexical
 blocks may declare the same name. Declarations on mutually exclusive/dynamic paths
 are not exhaustively analyzed, nor are required files loaded. This is a declaration
@@ -300,6 +306,8 @@ and syntax check, not complete static type checking of a dynamically typed langu
 | E0204 | Parser nesting/expression complexity limit |
 | E0301 | Duplicate function declaration in one body |
 | E0302 | Duplicate function parameter |
+| E0310 | Statically known type mismatch |
+| E0311 | Statically known interface contract mismatch |
 | E0401 | Runtime/native failure, with stack trace |
 | E0501 | Formatter token-verification failure (no write) |
 | E0502 | Source needs formatting in `fmt --check` |

@@ -465,7 +465,7 @@ an SSH terminal open. See the [crontab reference](https://man7.org/linux/man-pag
 | --- | --- |
 | `scripta run script.scripta` | Execute a script; `scripta script.scripta` is shorthand. |
 | `scripta run - [arguments...]` | Read script source from stdin through EOF and execute it. |
-| `scripta check script.scripta` | Validate source syntax, declarations, and control flow without execution. |
+| `scripta check script.scripta` | Check syntax, declarations, known types and local interface contracts without execution. |
 | `scripta test [paths...]` | Run native Scripta tests in isolated workers; see [testing](docs/testing.md). |
 | `scripta fmt script.scripta` | Format indentation and spacing while preserving comments and string literals. |
 | `scripta fmt --check script.scripta` | Check formatting without writing; useful in CI. |

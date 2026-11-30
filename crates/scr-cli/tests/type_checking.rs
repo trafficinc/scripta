@@ -229,6 +229,103 @@ fn class_contracts_and_methods_are_checked() {
 }
 
 #[test]
+fn local_interface_consumers_use_declared_method_signatures() {
+    let contract = "interface Sender { function send($message: string, $count: int = 1, ...$tags: string): string; }";
+    for (body, message) in [
+        ("$sender->send(123);", "argument 1 requires string, got int"),
+        (
+            "$sender->send();",
+            "call expects 1 to unlimited arguments, got 0",
+        ),
+        (
+            "$sender->send('ok', 'bad');",
+            "argument 2 requires int, got string",
+        ),
+        (
+            "$sender->send('ok', 1, false);",
+            "argument 3 requires string, got bool",
+        ),
+        (
+            "$send = $sender->send; $send(123);",
+            "argument 1 requires string, got int",
+        ),
+        ("$sender->send('ok') + 1;", "incompatible operands"),
+        (
+            "return $sender->send('ok');",
+            "return requires int, got string",
+        ),
+        (
+            "$sender->send(...[123]);",
+            "argument 1 requires string, got int",
+        ),
+    ] {
+        let returns = if body.starts_with("return") {
+            ": int"
+        } else {
+            ""
+        };
+        rejects(
+            &format!("{contract} function consume($sender: Sender){returns} {{ {body} }}"),
+            message,
+        );
+    }
+    rejects(
+        "interface I { function send(): void; } function consume($i: I) { $i->send(1); }",
+        "call expects 0 to 0 arguments, got 1",
+    );
+    rejects(
+        "function consume($i: I) { $i->send(123); } interface I { function send($message: string); }",
+        "argument 1 requires string, got int",
+    );
+    rejects(
+        "interface I { function send($message: string); } class Service { $sender: I; function run() { $this->sender->send(123); } }",
+        "argument 1 requires string, got int",
+    );
+    rejects(
+        "interface I { function child(): I; function send($message: string); } function consume($i: I) { $i->child()->send(123); }",
+        "argument 1 requires string, got int",
+    );
+}
+
+#[test]
+fn interface_call_argument_spans_preserve_lf_and_crlf_offsets() {
+    for source in [
+        &b"interface I { function send($message: string); }\nfunction consume($i: I) {\n$i->send(123);\n}"[..],
+        &b"interface I { function send($message: string); }\r\nfunction consume($i: I) {\r\n$i->send(123);\r\n}"[..],
+    ] {
+        let source = std::str::from_utf8(source).unwrap();
+        let errors = pipeline::check(source).unwrap_err();
+        let error = errors.iter().find(|e| e.code == "E0310").unwrap();
+        assert!(error.message.contains("argument 1 requires string, got int"));
+        assert_eq!(&source[error.span.start..error.span.end], "123");
+    }
+}
+
+#[test]
+fn interface_consumers_defer_unknown_members_imports_and_receivers() {
+    for source in [
+        "interface I { function send($message: string); } function consume($i: I) { $i->extra(123); }",
+        "interface I { function send($message: string); } function consume($i) { $i->send(123); }",
+        "interface I { function send($message: string); } function consume($i: I) { $i = unknown(); $i->send(123); }",
+        "interface I { function send($message: string); } function consume($i: I) { $i->send($unknown); $i->send(...$unknown); }",
+        "interface I { function send($message: string); } function consume($i: Remote::I) { $i->send(123); }",
+        "require 'not-loaded' as Remote; function consume($i: Remote::I) { $i->send(123); }",
+        "interface I { function send($message: string); } function consume($i: I, $flag: bool) { if ($flag) { $i = unknown(); } $i->send(123); }",
+    ] {
+        pipeline::check(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    }
+}
+
+#[test]
+fn checked_interface_consumers_and_bound_methods_execute() {
+    let source = "interface Sender { function send($message: string, $count: int = 1, ...$tags: string): string; } class Recorder implements Sender { function send($message: string, $count: int = 1, ...$tags: string): string { return $message . ':' . str($count) . ':' . str(len($tags)); } } function consume($sender: Sender): string { $send = $sender->send; return $send('sent', 2, 'a', 'b'); } echo consume(new Recorder());";
+    pipeline::check(source).unwrap();
+    let mut output = Vec::new();
+    pipeline::run(source, &mut output).unwrap();
+    assert_eq!(output, b"sent:2:2");
+}
+
+#[test]
 fn cli_reports_source_spans_for_lf_and_crlf_without_execution() {
     for newline in ["\n", "\r\n"] {
         let dir = tempfile::tempdir().unwrap();

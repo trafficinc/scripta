@@ -805,11 +805,17 @@ semantics. Resolution never fetches remote code during execution; see
 
 ## Developer checks and formatting
 
-`scripta check file.scripta` parses supported syntax, checks declaration structure and
-invalid control flow, and reports duplicate direct functions/parameters without
-executing code. It is not complete static type checking; unknown variables,
-function targets, custom annotations, and required-file dependencies may remain
-unresolved until execution. Runtime annotation and strict-value checks are unchanged.
+`scripta check file.scripta` parses supported syntax, checks declaration structure,
+invalid control flow and statically known types, and reports duplicate direct
+functions/parameters without executing code. Entry-file interface conformance is
+checked when declarations and signature identities can be resolved locally;
+definite contract mismatches use `E0311`. It does not load required files or
+evaluate defaults. Calls through locally known interface types use declared method
+signatures, including bound methods and annotated returns, for `E0310` type and
+arity checks. Additional methods outside the interface remain runtime checks.
+Unknown variables, dynamic function targets, imported contracts,
+unresolved ancestry and imported nominal type identities may remain runtime checks.
+This is not complete static type checking. Runtime conformance rules are unchanged.
 
 PHP `<>`, `<=>`, `and`, `or`, `xor`, increment/decrement, coalescing, and other
 unsupported operators produce explicit diagnostics. Use `==`/`!=` (also
@@ -892,6 +898,8 @@ Interfaces have no fields, constructors, implementations, or inheritance. Entry
 interfaces are hoisted; conformance is checked at the class declaration's execution
 position or its first construction, whichever comes first. Module-qualified
 interfaces use lexical identity, like classes.
+The non-executing checker additionally diagnoses definite entry-file contract
+mismatches; imported or otherwise unresolved contracts still require runtime checks.
 `new Name(...)` or `new Alias::Name(...)` creates an instance and invokes
 `__construct`. Fields/methods are public; `$this` is a reserved receiver binding.
 Instances compare by identity, use strict lexical class annotations, and are

@@ -2,12 +2,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use scr_ast::{
-    AssignmentOp, BinaryOp, Block, ClassDeclaration, Expr, ExprKind, FunctionDeclaration, Literal,
-    Program, Statement, StatementKind, TypeAnnotation, UnaryOp,
+    AssignmentOp, BinaryOp, Block, ClassDeclaration, Expr, ExprKind, FunctionDeclaration,
+    InterfaceDeclaration, Literal, Program, Statement, StatementKind, TypeAnnotation, UnaryOp,
 };
 use scr_diagnostics::{Diagnostic, Span};
 
 use crate::{NativeSignature, NativeType, Runtime, Value, value::Function};
+
+mod interfaces;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -212,6 +214,7 @@ struct Scope {
     variables: HashMap<String, Type>,
     functions: HashMap<String, Type>,
     classes: HashMap<String, ClassDeclaration>,
+    interfaces: HashMap<String, InterfaceDeclaration>,
     aliases: HashSet<String>,
 }
 
@@ -259,6 +262,11 @@ impl Runtime {
                     .classes
                     .insert(class.name.name.clone(), class.clone());
             }
+            if let StatementKind::Interface(interface) = &statement.kind {
+                checker.scopes[0]
+                    .interfaces
+                    .insert(interface.name.name.clone(), interface.clone());
+            }
         }
         // Two bounded sweeps infer straightforward forward-call chains. Cycles
         // without annotations retain unknown results; no body is ever executed.
@@ -291,6 +299,7 @@ impl Runtime {
                 break;
             }
         }
+        checker.errors.extend(interfaces::check(program));
         checker.errors
     }
 }
@@ -889,6 +898,9 @@ impl Checker {
                         return Type::callable(Signature::script(method));
                     }
                 }
+                if let Some(signature) = self.interface_method(&ty, name) {
+                    return Type::callable(signature);
+                }
                 // A successful read of an annotated field always satisfies its contract.
                 self.field_type(&ty, name).unwrap_or_else(Type::unknown)
             }
@@ -1145,6 +1157,26 @@ impl Checker {
             ExprKind::Grouped(inner) => self.receiver_type(inner),
             _ => Type::unknown(),
         }
+    }
+
+    fn interface_method(&self, ty: &Type, method: &str) -> Option<Signature> {
+        let kinds = ty.kinds.as_ref()?;
+        if kinds.len() != 1 {
+            return None;
+        }
+        let Kind::Object(name) = kinds.first()? else {
+            return None;
+        };
+        let interface = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.interfaces.get(name))?;
+        interface
+            .methods
+            .iter()
+            .find(|declaration| declaration.name == method)
+            .map(Signature::script)
     }
 
     fn field_type(&self, ty: &Type, name: &str) -> Option<Type> {

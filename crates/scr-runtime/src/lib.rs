@@ -30,6 +30,7 @@ mod field_read;
 mod field_update_tests;
 mod float_loop;
 mod integer_loop;
+mod interface_contract;
 mod invocation;
 mod list;
 mod literal_read;

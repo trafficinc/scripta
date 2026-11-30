@@ -514,16 +514,31 @@ impl Runtime {
                         );
                 }
                 if !matches {
+                    let detail = crate::interface_contract::first_mismatch(
+                        method,
+                        required,
+                        |actual, expected| {
+                            Some(self.same_annotation(
+                                actual,
+                                owner.expect("method owner").environment,
+                                expected,
+                                interface.environment,
+                            ))
+                        },
+                    )
+                    .map(|mismatch| format!(": {}", mismatch.detail))
+                    .unwrap_or_default();
                     let previous_source = self.source.clone();
                     self.source = owner.expect("method owner").source.clone();
                     let error = self.native_error(
                         NativeError::new(
                             "ClassError",
                             format!(
-                                "method {}->{} does not match interface {}",
+                                "method {}->{} does not match interface {}{}",
                                 class.declaration.name.name,
                                 method.name,
-                                interface.declaration.name.name
+                                interface.declaration.name.name,
+                                detail
                             ),
                         ),
                         method.name_span,

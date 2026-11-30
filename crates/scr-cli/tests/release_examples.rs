@@ -127,7 +127,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         ),
         (
             "interfaces.scripta",
-            "Email: Welcome, Ada\nSMS: Welcome, Grace\n",
+            "Email: Welcome, Ada\nSMS: Welcome, Grace\nRecorded: [audit] Welcome, Lin\n",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_scripta"))

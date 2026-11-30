@@ -11,6 +11,26 @@ class SmsNotifier implements Notifier {
         return "SMS: " . $message;
     }
 }
+// A decorator adds behavior while keeping the same interface.
+class PrefixNotifier implements Notifier {
+    $inner: Notifier;
+    $prefix: string;
+    function __construct($inner: Notifier, $prefix: string) {
+        $this->inner = $inner;
+        $this->prefix = $prefix;
+    }
+    function send($message: string): string {
+        return $this->inner->send($this->prefix . $message);
+    }
+}
+// A test double records calls without sending email or making network requests.
+class RecordingNotifier implements Notifier {
+    $messages: list = [];
+    function send($message: string): string {
+        $this->messages[] = $message;
+        return "Recorded: " . $message;
+    }
+}
 class UserService {
     $notifier: Notifier;
     function __construct($notifier: Notifier) {
@@ -24,3 +44,9 @@ $users = new UserService(new EmailNotifier());
 echo $users->register("Ada") . "\n";
 $users->notifier = new SmsNotifier();
 echo $users->register("Grace") . "\n";
+$recording = new RecordingNotifier();
+$users = new UserService(new PrefixNotifier($recording, "[audit] "));
+echo $users->register("Lin") . "\n";
+if ($recording->messages !== ["[audit] Welcome, Lin"]) {
+    throw "The service must send exactly one decorated message";
+}

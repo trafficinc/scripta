@@ -114,17 +114,40 @@ default expressions, whose values need not match the interface's defaults.
 Multiple interfaces may require the same method when their signatures agree.
 Missing or incompatible methods and unresolved implemented interfaces raise
 `ClassError`; duplicate implemented interfaces are declaration errors.
+Signature errors identify the first differing parameter count, return annotation,
+parameter annotation, optional position, or variadic position. Runtime errors
+retain the implementing method's name span and defining source.
 
 Entry-script interfaces and classes are hoisted, but implementation checks run
 when execution reaches a class declaration, or before its first construction if
 used earlier. This allows `require "contracts" as Contracts;` followed by
 `class EmailNotifier implements Contracts::Notifier { ... }`. Required files keep
 declaration-order execution: declare or require interfaces before implementing
-classes. `scripta check` checks declaration syntax and local duplicates; it does
-not resolve interface contracts or execute signature checks.
+classes. `scripta check` also checks entry-file interface contracts, including
+known local ancestor methods and overrides. `E0311` identifies a missing method,
+incompatible signature, duplicate implemented interface, or a local class used
+as an interface. It reports the first mismatch per implemented contract.
+Checking never executes defaults or constructors and never loads required files.
+Module-qualified or unknown contracts, unresolved ancestry, and nominal type
+identities that depend on imports remain runtime checks. Passing `check` does not
+certify those unresolved contracts.
 
-See the [runnable composition example](../examples/interfaces.scripta) for two
-interchangeable notifiers.
+For a receiver known to have a local interface type, `check` uses that interface's
+method signatures to check argument types and counts, including optional and
+variadic parameters. It also tracks annotated return types and signatures of bound
+method references. These call-site errors use `E0310`. For example, passing an
+integer to `Notifier->send($message: string)` is diagnosed inside a function whose
+parameter is typed `Notifier`, without needing a concrete implementation. Methods
+outside the declared interface and imported or unknown receiver types remain
+runtime checks; an interface does not restrict an object's additional methods.
+
+See the [runnable composition example](../examples/interfaces.scripta) for
+interchangeable notifiers, constructor injection, a prefix decorator and a
+recording test double. The decorator implements `Notifier` and delegates to
+another `Notifier`, so the service needs no knowledge of either concrete class.
+The recording implementation lets the example verify the exact messages without
+I/O. Small interfaces, typed constructor dependencies, and such test doubles are
+supported composition patterns; no dependency-injection framework is required.
 
 ## Modules, types, and lifetime
 

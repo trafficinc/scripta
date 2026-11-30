@@ -3,6 +3,13 @@
 Scripta is a synchronous AST interpreter written in safe Rust:
 **source → tokens → AST → evaluation**. Parsing finishes before execution.
 
+The non-executing checker uses registered native signatures and local declarations
+to diagnose definite type and interface-contract errors. Contract shape diagnostics
+are shared with runtime conformance checks; imported type identities and unresolved
+ancestry remain runtime decisions. Checking does not load or execute modules.
+Local interface method signatures also inform call arguments, bound method
+references and annotated return types without selecting a concrete implementation.
+
 ## Crate boundaries
 
 | Crate | Responsibility |

@@ -6,7 +6,7 @@ package or source checkout; sample input directories must already exist.
 
 | Script | Example command | Behavior |
 | --- | --- | --- |
-| interfaces.scripta | `scripta examples/interfaces.scripta` | Interfaces, typed dependencies, and interchangeable notifier implementations. |
+| interfaces.scripta | `scripta examples/interfaces.scripta` | Constructor injection, interchangeable notifiers, a decorator, and a recording test double with a checked result. |
 | objects-arrays.scripta | `scripta examples/objects-arrays.scripta` | Classes, instance methods, comprehensions, slicing, spread, destructuring, and strict membership. |
 | hello.scripta | `scripta examples/hello.scripta` | Prints Hello, Scripta! |
 | socket-echo.scripta | `scripta examples/socket-echo.scripta 9000` | One-connection TCP binary echo server using readiness polling; port 0 selects an ephemeral loopback port. |
