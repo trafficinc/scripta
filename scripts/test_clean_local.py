@@ -40,6 +40,7 @@ class CleanupTests(unittest.TestCase):
                 manifest = self.write('Cargo.toml', b'[workspace]' + newline)
                 self.git('add', 'crates', 'Cargo.toml')
                 preserved = [source, manifest]
+                preserved.append(self.write('.temp/experiment.py', b'# retained work' + newline))
                 for name in ('Cargo.lock', 'rust-toolchain.toml', 'docs/notes.md',
                              'examples/new.scripta', '.env', '.scripta/packages/local.txt',
                              'dist/validation.json', 'benchmarks/results/local.json',
@@ -63,25 +64,35 @@ class CleanupTests(unittest.TestCase):
     def test_optional_outputs_require_flags_and_apply_is_repeatable(self):
         dist = self.write('dist/validation.json')
         results = self.write('benchmarks/results/local.json')
-        self.assertEqual(self.run_cleanup('--dist', '--benchmark-results')[0], 0)
+        temp = self.write('.temp/benchmark/evidence.json')
+        status, output = self.run_cleanup('--dist', '--benchmark-results', '--temp')
+        self.assertEqual(status, 0, output)
+        self.assertIn('8.0 B  .temp', output)
+        self.assertIn('Preview only', output)
         self.assertTrue(dist.exists())
         self.assertTrue(results.exists())
+        self.assertTrue(temp.exists())
         self.assertEqual(self.run_cleanup('--dist', '--apply')[0], 0)
         self.assertFalse(dist.exists())
         self.assertTrue(results.exists())
+        self.assertTrue(temp.exists())
+        status, output = self.run_cleanup('--temp', '--apply')
+        self.assertEqual(status, 0, output)
+        self.assertFalse(temp.exists())
+        self.assertTrue(results.exists())
         for _ in range(2):
-            status, output = self.run_cleanup('--benchmark-results', '--apply')
+            status, output = self.run_cleanup('--benchmark-results', '--temp', '--apply')
             self.assertEqual(status, 0, output)
         self.assertFalse(results.exists())
 
     def test_tracked_or_staged_candidates_stop_all_removal(self):
         for name in ('target/keep.txt', 'dist/keep.txt', 'scripts/__pycache__/keep.pyc',
-                     'benchmarks/results/keep.json'):
+                     'benchmarks/results/keep.json', '.temp/keep.py'):
             with self.subTest(name=name):
                 protected = self.write(name)
                 self.git('add', '-f', name)
                 artifact = self.write('target/debug/output')
-                status, output = self.run_cleanup('--apply', '--dist', '--benchmark-results')
+                status, output = self.run_cleanup('--apply', '--dist', '--benchmark-results', '--temp')
                 self.assertEqual(status, 1, output)
                 self.assertIn('tracked', output)
                 self.assertTrue(protected.exists())
@@ -89,13 +100,16 @@ class CleanupTests(unittest.TestCase):
                 self.git('rm', '--cached', '-f', name)
 
     def test_missing_tracked_file_still_protects_candidate(self):
-        path = self.write('target/deleted.txt')
-        self.git('add', '-f', 'target/deleted.txt')
-        path.unlink()
-        artifact = self.write('target/debug/output')
-        status, output = self.run_cleanup('--apply')
-        self.assertEqual(status, 1, output)
-        self.assertTrue(artifact.exists())
+        for name in ('target/deleted.txt', '.temp/deleted.txt'):
+            with self.subTest(name=name):
+                path = self.write(name)
+                self.git('add', '-f', name)
+                path.unlink()
+                artifact = self.write('target/debug/output')
+                status, output = self.run_cleanup('--apply', '--temp')
+                self.assertEqual(status, 1, output)
+                self.assertTrue(artifact.exists())
+                self.git('rm', '--cached', '-f', name)
 
     def test_symlink_candidates_and_descendants_are_rejected(self):
         # Use another disposable directory to verify the outside destination survives.
@@ -103,12 +117,12 @@ class CleanupTests(unittest.TestCase):
             outside = Path(directory)
             sentinel = outside / 'keep.txt'
             sentinel.write_bytes(b'keep')
-            for name in ('target', 'target/nested'):
+            for name in ('target', 'target/nested', '.temp', '.temp/nested'):
                 with self.subTest(name=name):
                     link = self.root / name
                     link.parent.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(outside, target_is_directory=True)
-                    status, output = self.run_cleanup('--apply')
+                    status, output = self.run_cleanup('--apply', '--temp')
                     self.assertEqual(status, 1, output)
                     self.assertEqual(sentinel.read_bytes(), b'keep')
                     self.assertTrue(link.is_symlink())
@@ -122,11 +136,19 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(cache.exists())
 
     def test_nested_git_metadata_is_preserved(self):
-        for name in ('target/vendor/.git/config', 'target/worktree/.git'):
-            protected = self.write(name)
-            status, output = self.run_cleanup('--apply')
-            self.assertEqual(status, 1, output)
-            self.assertTrue(protected.exists())
+        for name in ('target/vendor/.git/config', 'target/worktree/.git',
+                     '.temp/vendor/.git/config', '.temp/worktree/.git'):
+            with self.subTest(name=name):
+                protected = self.write(name)
+                artifact = self.write('target/debug/output')
+                status, output = self.run_cleanup('--apply', '--temp')
+                self.assertEqual(status, 1, output)
+                self.assertIn('Git metadata', output)
+                self.assertTrue(protected.exists())
+                self.assertTrue(artifact.exists())
+                protected.unlink()
+                if protected.name != '.git':
+                    protected.parent.rmdir()
 
     def test_unexpected_file_at_directory_path_is_preserved(self):
         path = self.write('target')

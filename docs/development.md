@@ -208,13 +208,18 @@ Stop builds, tests, benchmark runs, and other writers before applying cleanup.
 Optional categories require explicit flags; preview them before applying:
 
 ```sh
-python3 scripts/clean_local.py --dist --benchmark-results
-python3 scripts/clean_local.py --dist --benchmark-results --apply
+python3 scripts/clean_local.py --dist --benchmark-results --temp
+python3 scripts/clean_local.py --dist --benchmark-results --temp --apply
 ```
 
 `--dist` includes local release packages and validation evidence in `dist/`.
 `--benchmark-results` includes local measurement records in `benchmarks/results/`;
 it preserves benchmark fixtures, comparison work, and `benchmarks/evidence/`.
+`--temp` includes the entire `.temp/` directory, including experimental source
+copies, benchmark evidence and validation records. It is preserved by default;
+`--temp` can also be used on its own to preview that category alongside default
+build outputs. The usual safety checks still apply: nested Git metadata or linked
+content stops cleanup rather than being removed.
 Back up any records you want to retain before selecting these categories.
 
 The script locates the repository relative to itself, previews by default, and

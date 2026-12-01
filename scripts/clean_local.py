@@ -30,8 +30,10 @@ def git_tracked(root):
     return [Path(os.fsdecode(name)) for name in git('ls-files', '-z').split(b'\0') if name]
 
 
-def candidates(root, dist=False, benchmark_results=False):
+def candidates(root, dist=False, benchmark_results=False, temp=False):
     paths = [Path('target')]
+    if temp:
+        paths.append(Path('.temp'))
     if dist:
         paths.append(Path('dist'))
     if benchmark_results:
@@ -99,13 +101,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='delete the previewed categories')
     parser.add_argument('--dist', action='store_true', help='also delete dist, including validation records')
+    parser.add_argument('--temp', action='store_true',
+                        help='also delete .temp, including experiments and benchmark evidence')
     parser.add_argument('--benchmark-results', action='store_true',
                         help='also delete benchmarks/results (local measurement records)')
     args = parser.parse_args(argv)
     root = ROOT.resolve()
     try:
         tracked = git_tracked(root)
-        paths = candidates(root, args.dist, args.benchmark_results)
+        paths = candidates(root, dist=args.dist, benchmark_results=args.benchmark_results,
+                           temp=args.temp)
         # Validate every candidate before deleting anything.
         plan = []
         print(f'Project: {root}', flush=True)
