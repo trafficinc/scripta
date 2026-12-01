@@ -49,9 +49,7 @@ Scripta bridges the gap between shell scripts that become difficult to maintain 
   and Apple Silicon macOS. Linux ARM64 is available from source. See
   [compatibility](docs/compatibility.md) for architectures and OS baselines.
 
-### ~ *SCRIPTA IS STILL IN BETA* ~
-
-Please do not use this in professional use, but only for hobby projects. It is unknown if Scripta will become usable for production use-cases, but I hope so. If you find any bugs please report them in the Issues tab! We are actively looking at them!
+*Please do not use this in professional use, but only for hobby projects, we are still experimental.
 
 ## Benchmarks
 
