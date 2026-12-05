@@ -22,6 +22,12 @@ fn database_drivers() -> Vec<Rc<dyn scr_db::Driver>> {
 /// Return the same driver descriptors used by registration. No network I/O occurs.
 pub fn compiled() -> Vec<ExtensionInfo> {
     let mut extensions = vec![
+        #[cfg(feature = "curl")]
+        ExtensionInfo {
+            name: "curl",
+            version: scr_ext_curl::VERSION,
+            capabilities: scr_ext_curl::CAPABILITIES,
+        },
         #[cfg(feature = "sqlite")]
         ExtensionInfo {
             name: "sqlite",
@@ -59,6 +65,8 @@ pub(crate) fn names() -> String {
 /// Hosts needing custom destination/filesystem policies should compose descriptors
 /// directly through scr_db rather than registering this default composition twice.
 pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
+    #[cfg(feature = "curl")]
+    scr_ext_curl::register(runtime)?;
     #[cfg(feature = "sqlite")]
     scr_ext_sqlite::register(runtime)?;
     scr_db::register(runtime, database_drivers())

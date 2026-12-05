@@ -1,0 +1,17 @@
+$url = Cli::arg(0);
+if ($url === null) {
+    echo "Usage: scripta curl.scripta URL\n";
+    exit(2);
+}
+$ch = curl_init($url);
+try {
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
+    $body = curl_exec($ch);
+    if ($body === false) {
+        echo curl_error($ch) . "\n";
+        exit(1);
+    }
+    echo Bytes::decodeUtf8($body);
+} finally {
+    curl_close($ch);
+}

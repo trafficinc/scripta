@@ -122,6 +122,10 @@ Named script functions cannot shadow registered constants. No script `const`
 declaration or qualified `Namespace::CONSTANT` syntax is added. Hosts may inspect a
 constant through `runtime.get_constant("GREETING_LIMIT")`.
 
+The optional [cURL extension](curl.md) uses this mechanism for stable string-valued
+`CURLOPT_*` options. It registers through `scr-ext-curl`, enabled in the CLI with
+`curl = ["dep:scr-ext-curl"]`, leaving default builds free of libcurl dependencies.
+
 ## Enable the CLI feature
 
 Add to the existing sections in `crates/scr-cli/Cargo.toml`, preserving other

@@ -50,6 +50,7 @@ statements; syntax checking, validation and formatting traverse every arm.
 | `scr-ext-sqlite` | SQLite backend |
 | `scr-ext-mysql` | MySQL backend |
 | `scr-ext-postgres` | PostgreSQL backend |
+| `scr-ext-curl` | Optional blocking and concurrent libcurl transfers |
 | `scr-web` | HTTP supervisor and interpreter workers |
 | `scr-cli` | Commands, formatting, packages and worker entry points |
 | `scr-release` | Distribution packaging and verification |
@@ -83,6 +84,12 @@ and [performance methodology](../benchmarks/README.md).
 
 One CLI registrar supplies extensions to execution, checking, embedding, test and
 web workers. SQLite is enabled by default; MySQL and PostgreSQL are optional.
+The optional `curl` feature registers [cURL easy and multi APIs](curl.md), including
+bare option constants. A single bounded multi driver also implements blocking
+execution. Transfer state remains runtime-local; native callbacks collect bounded
+bytes without executing script code. Explicit redirect validation, shared retained
+buffer accounting and execution cleanup live in `scr-ext-curl`, outside the runtime
+and existing standard-library HTTP backend. The default CLI graph excludes cURL.
 Discovery reads registered version/capability metadata without I/O. See
 [database connectors](database-connectors.md).
 

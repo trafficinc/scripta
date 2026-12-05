@@ -6,6 +6,21 @@ separate download is needed. Source builds can omit it with `--no-default-featur
 Embedders using `scr_stdlib::register` still register SQLite separately through
 `scr_ext_sqlite`; its database handles and host policy remain in that crate.
 
+Source builds may enable the optional [cURL extension](curl.md) with
+`--features curl`. It adds the following functions and bare `CURLOPT_*` constants;
+default builds omit them and their native dependencies:
+
+| API | Functions |
+| --- | --- |
+| Blocking cURL | `curl_init()`, `curl_setopt()`, `curl_setopt_array()`, `curl_exec()`, `curl_errno()`, `curl_error()`, `curl_getinfo()`, `curl_close()` |
+| Concurrent cURL | `curl_multi_init()`, `curl_multi_add_handle()`, `curl_multi_exec()`, `curl_multi_select()`, `curl_multi_info_read()`, `curl_multi_getcontent()`, `curl_multi_remove_handle()`, `curl_multi_close()` |
+
+Both enforce `http.request`, verified TLS, bounded buffers and runtime ownership.
+Bodies are bytes; text conversion is explicit. `curl_multi_exec()` returns the
+running transfer count. See [cURL](curl.md) for signatures, supported constants,
+host ceilings, lifecycle and differences from PHP. Existing `Http::*` APIs do not
+require the cURL feature.
+
 The standard library registers functions through the public runtime native API.
 Scalar built-ins take exactly one positional argument. Invalid counts, types, and
 conversion values raise catchable `TypeError` exceptions with script call spans

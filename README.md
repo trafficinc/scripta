@@ -120,6 +120,9 @@ requests behind a reverse proxy.
   PostgreSQL is available with `--features postgres`; see its [connector guide](docs/postgres.md).
   The [MySQL](examples/mysql.scripta) and [PostgreSQL](examples/postgres.scripta) examples
   use environment credentials and verified TLS.
+- **Optional cURL:** source builds with `--features curl` add PHP-style blocking
+  and concurrent multi transfers with bare option constants. Default builds omit
+  libcurl. See the [cURL extension](docs/curl.md).
   Packages can declare [native API/capability requirements](docs/packages.md#native-extension-requirements)
   checked during installation and execution.
 

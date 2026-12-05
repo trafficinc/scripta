@@ -87,6 +87,16 @@ MySQL is opt-in through `--features mysql`; see [database connector builds and
 discovery](database-connectors.md#building-and-identifying-mysql-support). Check
 `version --verbose` for compiled versions/capabilities. CLI, embedding, checking,
 test and web workers share registration in crates/scr-cli/src/extensions.rs.
+
+cURL is also opt-in through `--features curl`; see [cURL builds and APIs](curl.md).
+It uses the pinned Rust `curl` wrapper for safe easy/multi bindings and `url` for
+HTTP/HTTPS target and redirect validation. The new lockfile dependencies are curl,
+curl-sys, libz-sys, openssl-probe, openssl-sys and Windows schannel; platform TLS
+libraries/build prerequisites vary by host. They are absent from default CLI
+builds. `scr-ext-curl` tests use local socket/TLS fixtures and may need sandbox
+approval. Run default and all-feature configurations sequentially, since CLI tests
+share executable paths. Native cURL library and bundled-source notices must be
+audited before distributing a cURL-enabled archive.
 PostgreSQL is optional through `--features postgres`; its [driver guide](postgres.md)
 describes isolated SCRAM/TLS fixture tests and the common contract run under both drivers.
 Test PostgreSQL-only source builds alongside the default/minimal/all-feature variants.

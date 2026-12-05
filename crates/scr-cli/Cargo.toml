@@ -7,6 +7,7 @@ license.workspace = true
 default-run = "scripta"
 
 [dependencies]
+scr-ext-curl = { path = "../scr-ext-curl", optional = true }
 scr-db = { path = "../scr-db" }
 scr-ext-postgres = { path = "../scr-ext-postgres", optional = true }
 scr-ext-mysql = { path = "../scr-ext-mysql", optional = true }
@@ -29,6 +30,7 @@ process-wrap = { version = "8.2.2", features = ["std"] }
 
 [features]
 default = ["sqlite"]
+curl = ["dep:scr-ext-curl"]
 sqlite = ["dep:scr-ext-sqlite"]
 mysql = ["dep:scr-ext-mysql"]
 postgres = ["dep:scr-ext-postgres"]

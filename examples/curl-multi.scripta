@@ -1,0 +1,36 @@
+$urls = Cli::args();
+if (len($urls) === 0) {
+    echo "Usage: scripta curl-multi.scripta URL [URL ...]\n";
+    exit(2);
+}
+$mh = curl_multi_init();
+$handles = [];
+try {
+    foreach ($urls as $url) {
+        $ch = curl_init($url);
+        $handles[] = $ch;
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_multi_add_handle($mh, $ch);
+    }
+    while (true) {
+        $running = curl_multi_exec($mh);
+        if ($running === 0) {
+            break;
+        }
+        curl_multi_select($mh, 1.0);
+    }
+    foreach ($handles as $ch) {
+        if (curl_errno($ch) !== CURLE_OK) {
+            echo curl_error($ch) . "\n";
+            exit(1);
+        }
+        echo Bytes::decodeUtf8(curl_multi_getcontent($ch));
+        curl_multi_remove_handle($mh, $ch);
+    }
+} finally {
+    foreach ($handles as $ch) {
+        curl_close($ch);
+    }
+    curl_multi_close($mh);
+}

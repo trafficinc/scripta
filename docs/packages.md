@@ -243,6 +243,10 @@ be provided; optional native requirements and native dependency downloads are no
 supported.
 
 MySQL is opt-in in source builds (`--features mysql`); SQLite remains default.
+The optional [cURL extension](curl.md) uses `--features curl` and can be required
+with `curl = { version = "^0.2", capabilities = ["easy", "multi"] }` inside
+`[extensions]`. Its script package requirements do not install libcurl or rebuild
+the executable.
 A script library named mysql does not supply the compiled mysql connector. Use a
 compatible executable or register the connector in an embedding host. See
 [database builds and discovery](database-connectors.md#building-and-identifying-mysql-support).
