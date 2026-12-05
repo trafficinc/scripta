@@ -462,8 +462,8 @@ fn shell_is_explicit_and_separately_permission_gated() {
     options
         .context
         .permissions
-        .allowed
-        .insert("process.shell".into());
+        .allow_legacy("process.shell")
+        .unwrap();
     let mut allowed = Runtime::with_options(options);
     scr_stdlib::register(&mut allowed).unwrap();
     run(
@@ -505,16 +505,8 @@ fn process_inspection_permissions_and_forged_handles() {
         .unwrap();
     error(&mut runtime, "Process::kill($fake);", "TypeError");
     let mut options = RuntimeOptions::default();
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("process.execute");
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("process.inspect");
+    options.context.permissions.deny_legacy("process.execute");
+    options.context.permissions.deny_legacy("process.inspect");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(
@@ -906,8 +898,8 @@ fn windows_explicit_shell_preserves_its_command_language_quoting() {
     options
         .context
         .permissions
-        .allowed
-        .insert("process.shell".into());
+        .allow_legacy("process.shell")
+        .unwrap();
     let mut rt = Runtime::with_options(options);
     scr_stdlib::register(&mut rt).unwrap();
     rt.set_global(
@@ -1195,8 +1187,7 @@ fn interactive_foreign_and_forged_handles_and_permissions_are_rejected() {
     denied_options
         .context
         .permissions
-        .allowed
-        .remove("process.execute");
+        .deny_legacy("process.execute");
     let mut denied = configured_runtime(Default::default(), denied_options);
     denied
         .set_global("child", owner.get_global("child").unwrap().clone())

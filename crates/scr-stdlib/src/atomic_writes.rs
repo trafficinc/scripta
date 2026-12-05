@@ -70,6 +70,7 @@ pub(super) fn write(
         |context, file| {
             for chunk in contents.as_bytes().chunks(64 * 1024) {
                 context.check_cancelled()?;
+                context.permissions.require("filesystem.write")?;
                 file.write_all(chunk)
                     .map_err(|error| failure("write atomic staging file", path, error))?;
             }

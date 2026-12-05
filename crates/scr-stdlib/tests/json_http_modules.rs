@@ -254,11 +254,7 @@ fn includes_respect_read_permission_and_filesystem_roots() {
     .unwrap();
     let mut options = RuntimeOptions::default();
     options.context.script_path = Some(dir.path().join("main.scripta"));
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("filesystem.read");
+    options.context.permissions.deny_legacy("filesystem.read");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(
@@ -486,7 +482,7 @@ fn http_limits_timeouts_connection_encoding_and_json_failures_are_errors() {
         error(&mut runtime, source, "TypeError");
     }
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.remove("http.request");
+    options.context.permissions.deny_legacy("http.request");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(

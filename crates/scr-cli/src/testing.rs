@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const HELP: &str = "Usage: scripta test [paths...] [--filter <substring>] [--list] [--fail-fast] [--format text|json] [--show-output]\nDiscover tests/**/*_test.scripta and invoke top-level test_* functions without arguments.\nEach case initializes its file in a fresh process/runtime. Configure [test] in scripta.toml.\nTests use installed packages; no dependencies are fetched. Exit codes: 0 success, 1 failed tests, 2 configuration/discovery error or no matches, 130 interrupted.";
+pub(crate) const HELP: &str = "Usage: scripta test [permissions] [paths...] [--filter <substring>] [--list] [--fail-fast] [--format text|json] [--show-output]\nPermission flags must precede test options/paths; see scripta help.\nDiscover tests/**/*_test.scripta and invoke top-level test_* functions without arguments.\nEach case initializes its file in a fresh process/runtime. Configure [test] in scripta.toml.\nTests use installed packages; no dependencies are fetched. Exit codes: 0 success, 1 failed tests, 2 configuration/discovery error or no matches, 130 interrupted.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -120,6 +120,7 @@ struct Case {
 struct WorkerRequest {
     name: String,
     max_output_bytes: usize,
+    permissions: crate::permissions::Prepared,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +239,7 @@ fn run_case(
     root: &Path,
     config: &TestConfig,
     interrupted: &AtomicBool,
+    permissions: &crate::permissions::Prepared,
 ) -> Result<CaseResult, String> {
     let start = Instant::now();
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -248,6 +250,7 @@ fn run_case(
         serde_json::to_vec(&WorkerRequest {
             name: case.name.clone(),
             max_output_bytes: config.max_output_bytes,
+            permissions: permissions.clone(),
         })
         .map_err(|e| e.to_string())?,
     )
@@ -346,12 +349,15 @@ fn run_case(
     })
 }
 
-pub(crate) fn launch(args: Vec<OsString>) -> ExitCode {
+pub(crate) fn launch_configured(
+    args: Vec<OsString>,
+    permissions: crate::permissions::Options,
+) -> ExitCode {
     // Preserve JSON framing even for option/discovery errors.
     let wants_json = args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json");
-    match run(args) {
+    match run(args, permissions) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             let error = redact(&error);
@@ -368,9 +374,11 @@ pub(crate) fn launch(args: Vec<OsString>) -> ExitCode {
     }
 }
 
-fn run(args: Vec<OsString>) -> Result<u8, String> {
+fn run(args: Vec<OsString>, permission_options: crate::permissions::Options) -> Result<u8, String> {
     let options = Options::parse(args)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let permissions = permission_options.prepare(&cwd)?;
+    permissions.encode()?;
     let (root, config) = crate::packages::test_configuration(&cwd).map_err(|e| e.to_string())?;
     config.validate()?;
     let limits = crate::entry::limits()?;
@@ -399,7 +407,7 @@ fn run(args: Vec<OsString>) -> Result<u8, String> {
         if interrupted.load(Ordering::Relaxed) {
             break;
         }
-        let mut result = run_case(&case, &root, &config, &interrupted)?;
+        let mut result = run_case(&case, &root, &config, &interrupted, &permissions)?;
         if result.status != Status::Failed && !options.show_output {
             result.output.clear();
         }

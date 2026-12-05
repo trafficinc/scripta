@@ -186,7 +186,7 @@ fn permissions_and_roots_apply_to_file_databases_not_memory() {
         working_directory: dir.path().into(),
         ..Default::default()
     };
-    context.permissions.allowed.remove("filesystem.write");
+    context.permissions.deny_legacy("filesystem.write");
     let mut rt = Runtime::with_options(RuntimeOptions {
         context: context.clone(),
         ..Default::default()
@@ -199,7 +199,7 @@ fn permissions_and_roots_apply_to_file_databases_not_memory() {
         "$db = Sqlite::open('test.db', true); Sqlite::query($db, 'SELECT * FROM t');",
     )
     .unwrap();
-    context.permissions.allowed.remove("filesystem.read");
+    context.permissions.deny_legacy("filesystem.read");
     let mut rt = Runtime::with_options(RuntimeOptions {
         context,
         ..Default::default()

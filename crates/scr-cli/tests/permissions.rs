@@ -1,0 +1,275 @@
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+fn run(root: &Path, args: &[&str], code: i32) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_scripta"))
+        .current_dir(root)
+        .args(args)
+        .env_remove("SCR_PACKAGE_INDEX")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn explicit_authority_and_discovered_configuration_have_distinct_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("app.scripta"), "echo File::read('data');").unwrap();
+    fs::write(root.join("data"), "value").unwrap();
+    fs::write(root.join("scripta.toml"), "[permissions]\nread=false\n").unwrap();
+    assert_eq!(run(root, &["app.scripta"], 0).stdout, b"value");
+    let denied = run(
+        root,
+        &[
+            "run",
+            "--policy=scripta.toml",
+            "--allow-read",
+            "app.scripta",
+        ],
+        1,
+    );
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("PermissionError"));
+    fs::write(root.join("scripta.toml"), "[permissions]\nread=true\n").unwrap();
+    assert_eq!(
+        run(root, &["--policy=scripta.toml", "app.scripta"], 0).stdout,
+        b"value"
+    );
+    fs::write(root.join("scripta.toml"), "[permissions]\nenabled=false\n").unwrap();
+    assert_eq!(
+        run(root, &["run", "--policy=scripta.toml", "app.scripta"], 0).stdout,
+        b"value"
+    );
+    for flags in [
+        vec!["--allow-read", "--deny-read"],
+        vec!["--deny-read", "--allow-read"],
+    ] {
+        let mut args = vec!["run"];
+        args.extend(flags);
+        args.push("app.scripta");
+        assert!(String::from_utf8_lossy(&run(root, &args, 1).stderr).contains("PermissionError"));
+    }
+}
+
+#[test]
+fn invalid_policies_abort_before_initialization_without_disclosing_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.scripta"),
+        "echo 'initialized'; File::write('marker','bad');",
+    )
+    .unwrap();
+    for policy in [
+        "[permissions]\nread=[]",
+        "[permissions]\nall=true",
+        "[permissions]\nffi=true",
+        "[permissions]\nenabled=false\nread=false",
+        "[permissions]\nsys=['secret-value']",
+        "[permissions]\nread='secret-value'",
+        "[permissions]\nnet=['https://user:secret-value@example.com']",
+    ] {
+        fs::write(root.join("selected.toml"), policy).unwrap();
+        for prefix in [vec!["run"], vec!["run", "-A"]] {
+            let mut args = prefix;
+            args.extend(["--policy=selected.toml", "app.scripta"]);
+            let output = run(root, &args, 2);
+            assert!(output.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("secret-value"));
+            assert!(!root.join("marker").exists());
+        }
+    }
+    for bytes in [vec![0xff], vec![b'x'; 1_048_577]] {
+        fs::write(root.join("selected.toml"), bytes).unwrap();
+        assert!(
+            run(root, &["run", "--policy=selected.toml", "app.scripta"], 2)
+                .stdout
+                .is_empty()
+        );
+    }
+    for flag in [
+        "--policy=missing.toml",
+        "--policy=.",
+        "--allow-run=git",
+        "--allow-db=inventory",
+    ] {
+        assert!(
+            run(root, &["run", flag, "app.scripta"], 2)
+                .stdout
+                .is_empty()
+        );
+    }
+    // A discovered invalid manifest also aborts, even with explicit unrestricted mode.
+    fs::write(root.join("scripta.toml"), "[permissions]\nunknown=true").unwrap();
+    assert!(
+        run(root, &["run", "-A", "app.scripta"], 1)
+            .stdout
+            .is_empty()
+    );
+    assert!(!root.join("marker").exists());
+}
+
+#[test]
+fn prefix_boundaries_stdin_and_legacy_binary_preserve_script_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "foreach (Cli::args() as $arg) { echo $arg . '|'; }";
+    fs::write(root.join("app.scripta"), source).unwrap();
+    for args in [
+        vec![
+            "run",
+            "-A",
+            "app.scripta",
+            "--deny-read",
+            "--",
+            "--policy=script-data",
+        ],
+        vec![
+            "-A",
+            "app.scripta",
+            "--deny-read",
+            "--",
+            "--policy=script-data",
+        ],
+        vec![
+            "run",
+            "-A",
+            "--",
+            "app.scripta",
+            "--deny-read",
+            "--",
+            "--policy=script-data",
+        ],
+    ] {
+        assert_eq!(
+            run(root, &args, 0).stdout,
+            b"--deny-read|--|--policy=script-data|"
+        );
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_scr"))
+        .current_dir(root)
+        .args(["run", "--no-prompt", "app.scripta", "-A"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"-A|");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scripta"))
+        .current_dir(root)
+        .args(["run", "--deny-read", "-", "--allow-read"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"--allow-read|");
+}
+
+#[test]
+fn test_workers_install_compiled_policy_before_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/app_test.scripta"),
+        "File::write('marker','initialized'); function test_ok() {}",
+    )
+    .unwrap();
+    let output = run(root, &["test", "--deny-write", "--format", "json"], 1);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PermissionError"));
+    assert!(!root.join("marker").exists());
+    run(root, &["test", "--allow-write", "--format", "json"], 0);
+    assert_eq!(fs::read(root.join("marker")).unwrap(), b"initialized");
+    fs::remove_file(root.join("marker")).unwrap();
+    run(root, &["test", "--deny-write", "--list"], 0);
+    assert!(!root.join("marker").exists());
+    fs::write(root.join("selected.toml"), "[permissions]\nunknown=true").unwrap();
+    assert!(
+        run(root, &["test", "--policy=selected.toml", "--list"], 2)
+            .stdout
+            .is_empty()
+    );
+}
+
+#[test]
+fn serve_preflight_and_playground_reject_invalid_authority_without_running_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.scripta"),
+        "File::write('marker','initialized');",
+    )
+    .unwrap();
+    run(
+        root,
+        &["serve", "--deny-write", "app.scripta", "--check-config"],
+        0,
+    );
+    run(
+        root,
+        &[
+            "serve",
+            "--policy=missing.toml",
+            "app.scripta",
+            "--check-config",
+        ],
+        1,
+    );
+    let output = run(root, &["playground", "-A"], 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("permission"));
+    assert!(!root.join("marker").exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn scoped_regular_file_reads_use_handle_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("data"), "secret").unwrap();
+    fs::write(root.join("app.scripta"), "echo File::read('data');").unwrap();
+    let output = run(root, &["run", "--allow-read=./data", "app.scripta"], 0);
+    assert_eq!(output.stdout, b"secret");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn test_worker_rejects_missing_and_malformed_startup_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.scripta"),
+        "File::write('marker','bad'); function test_ok() {}",
+    )
+    .unwrap();
+    for request in [
+        r#"{"name":"test_ok","max_output_bytes":1024}"#,
+        r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{}}"#,
+        r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{"version":2,"mode":"unrestricted","no_prompt":true,"shell_opt_in":true,"rules":[]}}"#,
+    ] {
+        fs::write(root.join("request.json"), request).unwrap();
+        run(root, &["__test-worker", "request.json", "app.scripta"], 2);
+        assert!(!root.join("marker").exists());
+        assert!(!root.join("result.json").exists());
+    }
+}

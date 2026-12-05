@@ -1,7 +1,7 @@
 //! Bounded CSV records: physical lines are never treated as complete records.
 use crate::{
     bytes::{budget, grow, payload, resource},
-    filesystem::{FilesystemPolicy, open_read},
+    filesystem::{CheckedFile, FilesystemPolicy},
     paths,
 };
 use scr_runtime::{
@@ -10,7 +10,6 @@ use scr_runtime::{
 };
 use std::{
     cell::RefCell,
-    fs::File,
     io::{self, BufRead, BufReader, Cursor, Write},
     mem::size_of,
     rc::Rc,
@@ -63,6 +62,16 @@ fn options(value: Option<&Value>) -> NativeResult<Options> {
 fn error(record: usize, message: impl std::fmt::Display) -> NativeError {
     NativeError::new("CsvError", format!("CSV record {record}: {message}"))
 }
+fn input_error(record: usize, error: io::Error) -> NativeError {
+    if let Some(native) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<NativeError>())
+    {
+        native.clone()
+    } else {
+        self::error(record, error)
+    }
+}
 #[derive(Debug)]
 struct Records<R> {
     input: R,
@@ -82,7 +91,10 @@ impl<R: BufRead> Records<R> {
         let mut field = 1;
         loop {
             context.check_cancelled()?;
-            let available = self.input.fill_buf().map_err(|e| error(self.record, e))?;
+            let available = self
+                .input
+                .fill_buf()
+                .map_err(|e| input_error(self.record, e))?;
             let Some(&byte) = available.first() else {
                 if state == 2 {
                     return Err(error(
@@ -119,7 +131,7 @@ impl<R: BufRead> Records<R> {
                     && self
                         .input
                         .fill_buf()
-                        .map_err(|e| error(self.record, e))?
+                        .map_err(|e| input_error(self.record, e))?
                         .first()
                         == Some(&b'\n')
                 {
@@ -206,7 +218,7 @@ impl<R: BufRead> Records<R> {
 }
 #[derive(Debug)]
 struct Reader {
-    state: RefCell<Option<Records<BufReader<File>>>>,
+    state: RefCell<Option<Records<BufReader<CheckedFile>>>>,
     owner: Rc<()>,
 }
 impl NativeObject for Reader {
@@ -369,8 +381,7 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
             move |context, args| {
                 let options = options(args.get(1))?;
                 let path = paths::resolve(context, paths::string(&args[0])?)?;
-                open_policy.check(context, &path, false)?;
-                let input = BufReader::new(open_read(&path)?);
+                let input = BufReader::new(open_policy.open_checked_read(context, &path)?);
                 Ok(Value::NativeObject(Rc::new(Reader {
                     state: RefCell::new(Some(Records {
                         input,
@@ -395,7 +406,9 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
                         "CsvReader belongs to another registration",
                     ));
                 }
-                context.permissions.require("filesystem.read")?;
+                if let Some(state) = reader.state.borrow().as_ref() {
+                    state.input.get_ref().check()?;
+                }
                 if !policy.read {
                     return Err(NativeError::new(
                         "PermissionError",

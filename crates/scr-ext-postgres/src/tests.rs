@@ -388,8 +388,7 @@ fn denied_filesystem_capability_and_connection_payload_fail_before_worker_alloca
     runtime_options
         .context
         .permissions
-        .allowed
-        .remove("filesystem.read");
+        .deny_legacy("filesystem.read");
     let (mut runtime, count) = setup(PostgresOptions::default(), runtime_options);
     fails(
         &mut runtime,

@@ -594,12 +594,15 @@ fn download(
         let mut count = 0u64;
         loop {
             check_active(context, deadline)?;
+            context.permissions.require("filesystem.write")?;
             let size = reader.read(&mut buffer).map_err(|e| failure(e.into()))?;
             check_active(context, deadline)?;
+            context.permissions.require("filesystem.write")?;
             if size == 0 {
                 break;
             }
             check_active(context, deadline)?;
+            context.permissions.require("filesystem.write")?;
             temporary
                 .write_all(&buffer[..size])
                 .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;

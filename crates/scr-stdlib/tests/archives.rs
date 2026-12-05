@@ -483,7 +483,7 @@ fn extraction_refuses_existing_destinations_and_obeys_capabilities_and_roots() {
         "PermissionError",
     );
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.clear();
+    options.context.permissions.clear_legacy();
     let mut pure = Runtime::with_options(options);
     scr_stdlib::register(&mut pure).unwrap();
     run(

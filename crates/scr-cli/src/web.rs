@@ -48,7 +48,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .to_str()
             .ok_or("invalid session secure flag")?
             .parse()?;
-        scr_web::run_worker(
+        scr_web::run_worker_with_startup(
             arguments[0].clone().into(),
             output,
             crate::entry::limits()?,
@@ -81,6 +81,11 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                 });
                 Ok(())
             },
+            |bytes, options| {
+                crate::permissions::Prepared::decode(bytes)
+                    .and_then(|prepared| prepared.apply(options))
+                    .map_err(|error| scr_runtime::NativeError::new("PermissionError", error))
+            },
         )
     })();
     if let Err(error) = result {
@@ -95,7 +100,10 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
 }
 fn config(
     arguments: Vec<OsString>,
+    permission_options: crate::permissions::Options,
 ) -> Result<(scr_web::Config, settings::Mode), Box<dyn std::error::Error>> {
+    let cwd = std::env::current_dir()?;
+    let prepared = permission_options.prepare(&cwd)?;
     let mut arguments = arguments.into_iter();
     let first = arguments.next().ok_or("serve requires one entry script")?;
     let path = if first == "--" {
@@ -117,6 +125,8 @@ fn config(
     let mode = options.mode;
     crate::packages::check_execution(path.parent().unwrap_or(&path))?;
     let mut config = scr_web::Config::new(path, source);
+    config.worker_startup = prepared.encode()?;
+    config.worker_authority = prepared.filesystem_authority();
     options.apply(&mut config)?;
     if let Err(errors) = crate::pipeline::check(&config.source) {
         if config.watch {
@@ -135,9 +145,12 @@ fn config(
     Ok((config, mode))
 }
 
-pub(crate) fn launch(arguments: Vec<OsString>) -> ExitCode {
+pub(crate) fn launch_configured(
+    arguments: Vec<OsString>,
+    permissions: crate::permissions::Options,
+) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let (config, mode) = config(arguments)?;
+        let (config, mode) = config(arguments, permissions)?;
         match mode {
             settings::Mode::Check => {
                 println!("Server configuration is valid");

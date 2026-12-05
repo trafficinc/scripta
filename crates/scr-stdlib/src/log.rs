@@ -2,7 +2,7 @@
 use crate::{date, filesystem::FilesystemPolicy, paths};
 use chrono::SecondsFormat;
 use scr_runtime::{NativeFunction, NativeResult, NativeSignature, NativeType, Runtime, Value};
-use std::{cell::RefCell, fs::OpenOptions, io::Write, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, io::Write, path::PathBuf, rc::Rc};
 
 /// Host defaults. A file replaces stderr. Relative paths use the runtime cwd.
 #[derive(Debug, Clone, Default)]
@@ -69,14 +69,13 @@ pub(crate) fn register(
                 NativeType::Null,
             ),
             move |context, args| {
-                context.permissions.require("log.write")?;
+                context.permissions.require_host_switch("log.write")?;
                 let path = match &args[0] {
                     Value::Null => None,
                     Value::String(path) => {
                         let path = paths::resolve(context, path)?;
-                        file_policy.check(context, &path, true)?;
                         // Validate before switching destinations; append, never truncate.
-                        OpenOptions::new().create(true).append(true).open(&path)?;
+                        file_policy.open_checked_write(context, &path, true)?;
                         Some(path)
                     }
                     _ => unreachable!(),
@@ -93,7 +92,7 @@ pub(crate) fn register(
         let redacted_values = redacted_values.clone();
         runtime.register(format!("Log::{level}"), NativeFunction::new(
             NativeSignature::new(vec![NativeType::String], NativeType::Null), move |context, args| {
-                context.permissions.require("log.write")?;
+                context.permissions.require_host_switch("log.write")?;
                 let [Value::String(message)] = args else { unreachable!() };
                 let environment_secrets = context.environment.iter()
                     .filter(|(key, _)| sensitive_name(&key.to_string_lossy()))
@@ -104,8 +103,7 @@ pub(crate) fn register(
                 record.push('\n');
                 if let Some(path) = destination.borrow().as_ref() {
                     let path = paths::resolve(context, &paths::text(path.as_os_str())?)?;
-                    policy.check(context, &path, true)?;
-                    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+                    let mut file = policy.open_checked_write(context, &path, true)?;
                     file.write_all(record.as_bytes())?;
                     file.flush()?;
                 } else {

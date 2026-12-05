@@ -114,11 +114,7 @@ fn atomic_write_obeys_root_and_write_policy_and_needs_no_read_capability() {
         },
         ..Default::default()
     };
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("filesystem.write");
+    options.context.permissions.deny_legacy("filesystem.write");
     let mut denied = Runtime::with_options(options.clone());
     scr_stdlib::register(&mut denied).unwrap();
     error(
@@ -129,13 +125,9 @@ fn atomic_write_obeys_root_and_write_policy_and_needs_no_read_capability() {
     options
         .context
         .permissions
-        .allowed
-        .insert("filesystem.write".into());
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("filesystem.read");
+        .allow_legacy("filesystem.write")
+        .unwrap();
+    options.context.permissions.deny_legacy("filesystem.read");
     let mut write_only = Runtime::with_options(options);
     scr_stdlib::register(&mut write_only).unwrap();
     run(

@@ -11,8 +11,8 @@ fn host_runtime() -> Runtime {
     options
         .context
         .permissions
-        .allowed
-        .insert("web.session".into());
+        .allow_legacy("web.session")
+        .unwrap();
     Runtime::with_options(options)
 }
 struct Store {
@@ -329,8 +329,8 @@ fn locks_are_cancellable_and_released_when_request_state_drops() {
         options
             .context
             .permissions
-            .allowed
-            .insert("web.session".into());
+            .allow_legacy("web.session")
+            .unwrap();
         let mut runtime = Runtime::with_options(options);
         let headers = vec![("cookie".into(), format!("SCRIPTA_SESSION={id2}"))];
         let response = web::register(

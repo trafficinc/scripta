@@ -160,7 +160,7 @@ fn filesystem_timestamps_compose_directly_with_dates() {
 #[test]
 fn sleep_is_cancellable_and_permission_checked() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.remove("sleep");
+    options.context.permissions.deny_legacy("sleep");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(&mut denied, "Date::sleep(0);", "PermissionError");
@@ -337,8 +337,8 @@ fn log_files_append_and_reset_to_stderr_with_host_redactions() {
 #[test]
 fn inspection_and_file_logging_respect_capabilities_and_root_policy() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.remove("system.inspect");
-    options.context.permissions.allowed.remove("log.write");
+    options.context.permissions.deny_legacy("system.inspect");
+    options.context.permissions.deny_legacy("log.write");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     for source in [

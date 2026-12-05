@@ -14,12 +14,32 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let (command, permission_options) = match command {
+        Command::Configured {
+            command,
+            permissions,
+        } => (*command, permissions),
+        command => (command, crate::permissions::Options::default()),
+    };
     let (path, check_only, format_only, arguments, source_stdin) = match command {
-        Command::Test { arguments } => return crate::testing::launch(arguments),
+        Command::Configured { .. } => unreachable!("parser creates a single configuration wrapper"),
+        Command::Test { arguments } => {
+            return crate::testing::launch_configured(arguments, permission_options);
+        }
         Command::TestWorker { arguments } => return crate::testing::worker(arguments),
-        Command::Serve { arguments } => return crate::web::launch(arguments),
+        Command::Serve { arguments } => {
+            return crate::web::launch_configured(arguments, permission_options);
+        }
         Command::WebWorker { arguments } => return crate::web::worker(arguments),
-        Command::Playground { arguments } => return crate::playground::launch(arguments),
+        Command::Playground { arguments } => {
+            if permission_options != crate::permissions::Options::default() {
+                eprintln!(
+                    "error[E0001]: the separate playground companion does not support the permission startup protocol"
+                );
+                return ExitCode::from(2);
+            }
+            return crate::playground::launch(arguments);
+        }
         Command::Package(arguments) => {
             return match env::current_dir()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
@@ -82,6 +102,20 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let prepared_permissions = if check_only {
+        crate::permissions::Prepared::legacy()
+    } else {
+        let prepared = env::current_dir()
+            .map_err(|_| "cannot determine invocation working directory".to_owned())
+            .and_then(|cwd| permission_options.prepare(&cwd));
+        match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                eprintln!("error[E0001]: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    };
     let source_result = if source_stdin {
         read_source_stream(io::stdin().lock(), limits.max_source_bytes)
     } else {
@@ -130,7 +164,7 @@ pub fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    let options = scr_runtime::RuntimeOptions {
+    let mut options = scr_runtime::RuntimeOptions {
         interrupt_flag: Some(cancellation.clone()),
         context: scr_runtime::ContextOptions {
             script_path: Some(path.clone()),
@@ -139,6 +173,10 @@ pub fn main() -> ExitCode {
         },
         ..limits
     };
+    if let Err(error) = prepared_permissions.apply(&mut options) {
+        eprintln!("error[E0001]: {error}");
+        return ExitCode::from(2);
+    }
     let path = path.to_string_lossy();
     let result = if check_only {
         pipeline::check(&source).map(|()| 0).map_err(|errors| {

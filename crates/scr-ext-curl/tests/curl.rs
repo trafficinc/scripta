@@ -440,7 +440,7 @@ fn untrusted_tls_certificates_are_rejected() {
 fn permission_and_output_limits_are_not_normal_transfer_failures() {
     let server = Server::new(routes);
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.remove("http.request");
+    options.context.permissions.deny_legacy("http.request");
     let mut runtime = Runtime::with_options(options);
     scr_ext_curl::register(&mut runtime).unwrap();
     set_url(&mut runtime, &server.url);

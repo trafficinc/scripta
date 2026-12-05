@@ -147,20 +147,54 @@ impl Write for Output {
 pub fn run_worker(
     path: PathBuf,
     max_output: usize,
+    options: RuntimeOptions,
+    session_config: scr_stdlib::web::session::Config,
+    upload_root: PathBuf,
+    register: impl Fn(&mut Runtime) -> NativeResult<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_worker_with_startup(
+        path,
+        max_output,
+        options,
+        session_config,
+        upload_root,
+        register,
+        |bytes, _| {
+            if bytes.is_empty() {
+                Ok(())
+            } else {
+                Err(scr_runtime::NativeError::new(
+                    "PermissionError",
+                    "embedding host does not support startup metadata",
+                ))
+            }
+        },
+    )
+}
+
+/// Install parent-compiled host configuration before parsing/executing source.
+/// The callback must reject malformed metadata; script input cannot approve grants.
+pub fn run_worker_with_startup(
+    path: PathBuf,
+    max_output: usize,
     mut options: RuntimeOptions,
     mut session_config: scr_stdlib::web::session::Config,
     upload_root: PathBuf,
     register: impl Fn(&mut Runtime) -> NativeResult<()>,
+    configure: impl FnOnce(&[u8], &mut RuntimeOptions) -> NativeResult<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if max_output == 0 || max_output > BODY_CEILING {
         return Err("invalid worker output limit".into());
     }
-    session_config.prepare()?;
     options.max_output_bytes = Some(max_output);
     let mut input = io::stdin().lock();
     let protocol = Rc::new(RefCell::new(io::stdout()));
     let source =
         read_frame(&mut input, options.max_source_bytes)?.ok_or("missing worker source")?;
+    let startup = read_frame(&mut input, crate::MAX_WORKER_STARTUP_BYTES)?
+        .ok_or("missing worker startup metadata")?;
+    configure(&startup, &mut options)?;
+    session_config.prepare()?;
     let text = String::from_utf8(source)?;
     let tokens = scr_lexer::lex(&text).map_err(|e| e.to_string())?;
     let program = scr_parser::parse(&tokens).map_err(|e| e.to_string())?;
@@ -172,11 +206,7 @@ pub fn run_worker(
     options.instruction_limit = Some(options.instruction_limit.unwrap_or(1_000_000));
     options.max_value_bytes = Some(options.max_value_bytes.unwrap_or(16 * 1024 * 1024));
     options.max_scopes = Some(options.max_scopes.unwrap_or(4096));
-    options
-        .context
-        .permissions
-        .allowed
-        .insert("web.session".into());
+    options.context.permissions.allow_legacy("web.session")?;
     // Interactive input and child spawning are unsuitable defaults for request workers.
     // Other permissions retain the existing host's filesystem/network policy.
     for permission in [
@@ -188,7 +218,7 @@ pub fn run_worker(
         "process.inspect",
         "environment.write",
     ] {
-        options.context.permissions.allowed.remove(permission);
+        options.context.permissions.deny_legacy(permission);
     }
     write_frame(&mut *protocol.borrow_mut(), b"ready")?;
     drop(input);
@@ -229,7 +259,9 @@ pub fn run_worker(
         std::process::exit(0);
     });
     while let Ok((metadata, body)) = receive.recv() {
-        let mut runtime = Runtime::with_options(options.clone());
+        let mut request_options = options.clone();
+        request_options.context.permissions = options.context.permissions.fork()?;
+        let mut runtime = Runtime::with_options(request_options);
         runtime.set_input_stream(io::empty());
         // Script error output belongs to the server log, never its response body.
         runtime.set_error_stream(ApplicationWriter::new(protocol.clone()));

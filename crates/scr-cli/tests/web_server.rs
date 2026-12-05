@@ -24,6 +24,15 @@ impl Server {
         options: &[&str],
         files: &[(&str, &str)],
     ) -> Self {
+        Self::start_with_permissions(source, config, options, files, &[])
+    }
+    fn start_with_permissions(
+        source: &str,
+        config: Option<&str>,
+        options: &[&str],
+        files: &[(&str, &str)],
+        permissions: &[&str],
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("app.scripta");
         fs::write(&path, source).unwrap();
@@ -43,6 +52,7 @@ impl Server {
         };
         let child = Command::new(env!("CARGO_BIN_EXE_scripta"))
             .arg("serve")
+            .args(permissions)
             .arg(path)
             .args(["--port", "0"])
             .args(worker_count)
@@ -3110,4 +3120,27 @@ try { $s=Db::prepare($db,"SELECT ?::bigint AS n"); Db::execute($s,[42]); echo st
         assert_eq!(status, 200);
         assert_eq!(body, b"42");
     }
+}
+
+#[test]
+fn permission_startup_reaches_web_workers_and_preserves_host_process_ban() {
+    let server = Server::start_with_permissions(
+        "try { File::read('data'); echo 'unexpected'; } catch (PermissionError $e) { echo 'denied'; }",
+        None,
+        &[],
+        &[("data", "secret")],
+        &["--deny-read"],
+    );
+    assert_eq!(server.request("GET", "/", &[], "text/plain").2, b"denied");
+    let server = Server::start_with_permissions(
+        "try { Process::run('never-launch-this-command'); echo 'unexpected'; } catch (PermissionError $e) { echo 'host-denied'; }",
+        None,
+        &[],
+        &[],
+        &["-A"],
+    );
+    assert_eq!(
+        server.request("GET", "/", &[], "text/plain").2,
+        b"host-denied"
+    );
 }

@@ -44,6 +44,7 @@ statements; syntax checking, validation and formatting traverse every arm.
 | `scr-ast` | Syntax structures |
 | `scr-lexer` | Tokenization |
 | `scr-parser` | Parsing, syntax checks and recovery |
+| `scr-permissions` | Pure capability descriptors, bounded policies, immutable host ceilings and shared execution authority |
 | `scr-runtime` | Evaluation, values, scopes, objects and native interfaces |
 | `scr-stdlib` | Automation APIs and host policies |
 | `scr-db` | Shared database API and runtime-owned handles |
@@ -55,9 +56,52 @@ statements; syntax checking, validation and formatting traverse every arm.
 | `scr-cli` | Commands, formatting, packages and worker entry points |
 | `scr-release` | Distribution packaging and verification |
 
-The runtime depends on syntax crates; standard-library and database backends
+The runtime depends on syntax crates and `scr-permissions`; standard-library and database backends
 register through its public [native interface](writing-extensions.md).
 The `scripta` and legacy `scr` commands share one CLI entry point.
+
+## Permission foundation
+
+`scr-permissions` has no interpreter, stdlib, CLI or third-party dependencies. Its
+restricted default has no grants. Policies bound rule counts, per-resource bytes
+and total bytes including rule slots. Exact files, directory trees, normalized
+ASCII endpoints/selected peers, environment names, executable identity tokens and
+trusted DB names are pure descriptors. OS resolution, IDNA, I/O, TOML, terminals,
+credential registries and worker transport stay in host/native adapters.
+
+PermissionManager construction validates startup rules against the lower of the
+policy and immutable host ceiling budgets. It combines these immutable policies
+with bounded execution grants/revocations behind shared Arc/RwLock state. Denies win; a host grant
+cannot remove a startup deny, ceiling or later revocation. A generation invalidates
+decisions, and poisoned/exhausted state fails closed. Unrestricted execution can be
+reduced without losing the authority for unrelated resources. Manager clones share
+one execution; fork creates an independent snapshot for another execution. Future
+workers must use the correct ownership/control propagation for their execution.
+
+Runtime PermissionConfig wraps that manager and private narrow legacy host switches.
+Its default explicitly retains permissive legacy automation for migration, with
+shell opt-in. The old mutable allowed field is removed. Legacy category checks fail
+closed for scoped grants until callers supply actual resources; the new resource
+bridge retains PermissionError and native spans/traces. This foundation alone does
+not establish secure restricted execution or bind decisions to OS handles. No
+permission checks are added to pure interpreter loops.
+
+The CLI parses permission options only in the interpreter prefix and compiles
+explicitly selected TOML plus CLI rules before evaluation. Discovered package
+manifests validate the same strict schema without supplying authority. Selected
+policies use one bounded opened-file read for authority, with UTF-8 validation;
+ordinary package integrity checks may parse metadata separately. This is not a
+claim of protection from adversarial ancestor replacement or same-inode edits.
+The CLI reuses its existing URL dependency for IDNA normalization without DNS.
+
+Test workers receive an immutable compiled policy in their bounded request packet.
+Web supervisors send a bounded opaque startup frame after the source snapshot;
+`run_worker_with_startup` validates/installs it before initialization. The original
+`run_worker` embedding wrapper accepts empty startup metadata only. CLI workers
+require a valid versioned packet; malformed or missing metadata never selects
+legacy defaults. Worker host process/listener bans apply after startup selection,
+including `-A`. Each test/request forks independent execution state; live control
+and cross-process revocation propagation remain future work.
 
 ## Runtime ownership
 
@@ -115,3 +159,33 @@ Module policies compose filesystem, package and development-watch restrictions.
 Workers cache parsed entry scripts and create a fresh runtime per request.
 The supervisor manages admission, deadlines, workers and request files; web APIs
 register through the standard library. See [web hosting](web-servers.md).
+
+
+## Native scoped file ownership
+
+Runtime-owned `FileAuthority` prepares bounded directory anchors for path grants
+and ceilings; PermissionConfig clones/forks share those handles. The pure
+scr-permissions crate remains free of OS dependencies. The runtime reuses locked
+rustix 1.1.6's safe Unix open/openat interfaces for includes and native adapters,
+retaining unsafe_code=forbid; no filesystem standard-library backend moves into
+the interpreter. `AuthorizedFile` binds a namespace resource to the opened regular
+file and rechecks authority for each chunk/metadata access. Narrowing does not
+reopen a pathname. `FilesystemPolicy` composes its independent host checks with
+`CheckedFile`, used by stdlib regular-file/CSV/line/log consumers. Buffered readers
+must check before returning already buffered data. Errors carried through I/O
+preserve native cancellation and PermissionError kinds.
+
+Startup DTO version 2 carries bounded directory identities alongside policy rules.
+Workers validate the opened directories against supervisor identities before
+initialization, while additional trusted host-ceiling anchors remain permitted.
+The supervisor retains the original handles in its Prepared/Config.worker_authority
+state, preventing inode reuse while workers/replacements install their policies.
+Missing/malformed versions fail closed. No raw handles or user credentials enter
+script values or request data. Exact-file scopes anchor the parent namespace;
+existing hard links/content replacement do not imply physical-file provenance.
+
+Unported traversal/publication APIs retain category gates; scoped access is
+explicitly unavailable there. Unix no-follow resolution rejects parent traversal
+and symlink aliases. Native case-deny handling conservatively covers ASCII aliases
+and refuses unproved Unicode comparisons. Windows scoped I/O remains fail closed.
+See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).

@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scr-permissions.workspace = true
 scr-ast.workspace = true
 scr-diagnostics.workspace = true
 
@@ -14,3 +15,7 @@ scr-parser.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Safe descriptor-relative I/O; reuse the workspace's locked rustix release.
+rustix = { version = "=1.1.6", features = ["fs"] }

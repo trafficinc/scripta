@@ -84,6 +84,7 @@ impl DownloadDestination {
         self.publish(context, |file| {
             for chunk in bytes.chunks(64 * 1024) {
                 context.check_cancelled()?;
+                context.permissions.require("filesystem.write")?;
                 file.write_all(chunk)
                     .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;
             }
@@ -107,6 +108,7 @@ impl DownloadDestination {
             .tempfile_in(parent)
             .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;
         let result = write(temporary.as_file_mut()).and_then(|result| {
+            context.permissions.require("filesystem.write")?;
             temporary
                 .as_file()
                 .sync_all()

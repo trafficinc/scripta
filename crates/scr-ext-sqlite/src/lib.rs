@@ -359,7 +359,7 @@ fn install_hooks(
     let state = Arc::new(AtomicU8::new(0));
     let denied = state.clone();
     let writing =
-        !db.read_only && (!db.file || context.permissions.allowed.contains("filesystem.write"));
+        !db.read_only && (!db.file || context.permissions.allows_legacy("filesystem.write"));
     connection
         .authorizer(Some(move |auth: AuthContext<'_>| {
             use AuthAction::*;

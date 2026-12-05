@@ -34,11 +34,11 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
     let mut bytes = Vec::new();
     std::fs::File::open(request_path)
         .map_err(|e| e.to_string())?
-        .take(65_537)
+        .take((crate::permissions::MAX_STARTUP_BYTES + 65_536 + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 65_536 {
-        return Err("test request exceeds 64 KiB".into());
+    if bytes.len() > crate::permissions::MAX_STARTUP_BYTES + 65_536 {
+        return Err("test request exceeds permission/startup metadata limit".into());
     }
     let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if request.max_output_bytes > 64 * 1024 * 1024
@@ -52,14 +52,16 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
         crate::entry::read_source(path, limits.max_source_bytes).map_err(|e| e.to_string())?;
     crate::packages::check_execution(path.parent().unwrap_or(directory))
         .map_err(|e| e.to_string())?;
-    let mut runtime = Runtime::with_options(RuntimeOptions {
+    let mut options = RuntimeOptions {
         context: ContextOptions {
             script_path: Some(path.to_owned()),
             ..Default::default()
         },
         max_output_bytes: Some(request.max_output_bytes),
         ..limits
-    });
+    };
+    request.permissions.apply(&mut options)?;
+    let mut runtime = Runtime::with_options(options);
     runtime.set_input_stream(std::io::empty());
     runtime.set_module_resolver(|base, name| {
         crate::packages::resolve(base, name)

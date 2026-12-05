@@ -192,11 +192,7 @@ fn write_permissions_roots_and_symlinks_are_enforced() {
         assert!(f.stages.borrow().is_empty());
     }
     let mut options = RuntimeOptions::default();
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("filesystem.write");
+    options.context.permissions.deny_legacy("filesystem.write");
     let mut f = Fixture::new(FilesystemPolicy::default(), options);
     f.init();
     assert!(f.run(&format!("$f->moveTo({});", f.destination())).is_err());
@@ -252,11 +248,7 @@ fn body_streams_share_handle_quota_preserve_raw_bytes_and_expire_with_request() 
 #[test]
 fn uploaded_contents_can_be_inspected_without_paths_or_ambient_read_permission() {
     let mut options = RuntimeOptions::default();
-    options
-        .context
-        .permissions
-        .allowed
-        .remove("filesystem.read");
+    options.context.permissions.deny_legacy("filesystem.read");
     let mut f = Fixture::new(
         FilesystemPolicy {
             read: false,

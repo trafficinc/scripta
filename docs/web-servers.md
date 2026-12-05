@@ -870,3 +870,25 @@ Whole-file responses do not advertise resumable ranges. See
 Request workers retain outgoing socket capabilities but remove `network.listen`
 and `network.bind`; inbound socket servers run in explicitly hosted CLI/embedding
 contexts rather than inside a per-request worker.
+
+## Worker permission startup
+
+Permission options must come immediately after `serve`, before the source and
+server options: `scripta serve --policy=./scripta.toml app.scripta --check-config`.
+See [permission configuration](development.md#permission-configuration) for trust,
+conflicts, supported scopes and the interim enforcement limitations. No-option
+execution retains legacy automation. The selected policy is compiled before
+serving and transmitted to each worker as bounded startup metadata, separately
+from source and request data. Restart the supervisor to select changed permission
+authority; source watching does not reread policies for grants. Worker process and
+listener bans survive unrestricted mode. Independent requests fork permission
+state; live cross-process authority updates are not implemented yet.
+
+
+Compiled startup data also binds scoped Unix filesystem roots to device/inode
+identities. A replaced directory aborts worker installation rather than authorizing
+a new directory under the same name. Workers retain their opened roots for later
+requests; a newly spawned replacement worker must validate them again. The
+supervisor retains its original root handles to prevent inode reuse.
+Scoped operations and case/symlink limits follow the
+[filesystem adapter matrix](development.md#scoped-filesystem-and-environment-adapters).

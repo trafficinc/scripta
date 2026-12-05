@@ -79,6 +79,17 @@ rethrow identity and traces, failed assignments, and module source locations aft
 garbage collection. The combined cases exercise LF and CRLF source; the formatter
 case also executes the formatted output.
 
+Permission foundation checks live in `scr-permissions` (pure policy matching,
+deny/ceiling precedence, selected-peer and identity descriptors, bounded rules,
+shared revocation, stale grants and failed-closed state) and runtime `permissions`
+integration tests (legacy migration, resource bridge, exceptions/spans/traces and
+failed assignments). Run `cargo test -p scr-permissions --locked --target TARGET`
+and `cargo test -p scr-runtime --test permissions --locked --target TARGET` first.
+Use the platform environment and native TARGET specified in AGENTS.md. These tests
+perform no network/filesystem operations to establish resource identities; they
+are not native adapter race/containment validation. The new crate has no external
+dependencies and must continue to compile with Rust 1.85.
+
 Language and command-line integration tests live in `crates/scr-cli/tests` so
 Cargo discovers them in this virtual workspace. Shared source fixtures live in
 the root `tests/fixtures` directory. Root `tests/language` and `tests/integration`
@@ -493,3 +504,150 @@ Saved-build publishing revalidates the records and archive contents before creat
 a release. Manual promotion additionally needs `--validation PATH` pointing to the
 retained local validation directory for the source candidate. Missing/expired
 records require a new validated build; checksums alone cannot replace native checks.
+
+## Permission configuration
+
+This is an incremental implementation: no-option execution still uses legacy
+permissive automation. Explicit allow/deny options or `--policy` install a policy,
+but native resource mediation is incomplete, so this build must not be treated as
+securely restricted execution. No script permission APIs or prompt service exist
+yet. `--no-prompt` records a noninteractive startup choice and never reads approvals
+from stdin; by itself it keeps legacy behavior.
+
+Permission options precede the source path, or all existing test/serve options:
+
+```sh
+scripta run --allow-read --deny-write --no-prompt app.scripta
+scripta --policy=./scripta.toml app.scripta
+scripta test --allow-read --no-prompt --list
+scripta serve --policy=./scripta.toml app.scripta --check-config
+scripta run -A app.scripta
+scripta run --deny-read app.scripta --allow-read -- --policy=script-data
+```
+
+Everything after a run source path is preserved as script arguments, including
+permission-looking flags and `--`. `run -- <path>` handles dash-prefixed paths.
+Stdin source (`run [permissions] -`), shorthand paths and legacy `scr` use the same
+prefix boundary. For test/serve, put permission flags immediately after the command,
+before paths and command-specific options. Playground's external companion does
+not support policy transport and rejects permission prefixes before launching.
+Check, format and package commands are host operations and reject these flags.
+
+`--allow-<category>` grants the whole category; `--deny-<category>` denies it.
+Read/write/net/env/run/db accept comma-separated lists with `=`, while sys/ffi
+accept no list. Empty elements, unknown categories and duplicate singleton options
+are errors. FFI grants are unsupported. Scoped run rules require a reviewed launch
+identity adapter and scoped db rules require a trusted connection registry;
+selecting either currently fails before evaluation. Broad run also explicitly
+opts into shell execution. Child programs retain OS authority; these flags do not
+provide an OS sandbox. Web worker process and listener bans remain effective even
+under `-A`.
+
+Only an explicitly selected `--policy=<file>` grants authority. A discovered
+`scripta.toml`, including dependency manifests, is structurally validated without
+applying its permissions. Invalid applicable manifests still abort preflight.
+A selected policy is a regular UTF-8 TOML file, at most 1 MiB, read once for
+authority through an opened handle. Missing/unreadable/oversized/malformed files
+abort; there is no permissive fallback, including with `-A`. Separate package
+integrity reads never apply grants. Same-inode edits and adversarial ancestor
+replacement are not yet covered by native filesystem enforcement.
+
+```toml
+[permissions]
+enabled = true
+read = true
+write = false
+env = ["API_KEY"]
+ffi = false
+
+[permissions.deny]
+env = ["PRIVATE_KEY"]
+```
+
+`enabled` defaults to true. Missing categories have no grants; a category set to
+false is an explicit denial. The deny subtable accepts booleans or supported
+resource lists; false there adds no denial. Unknown keys, obsolete `all`, empty
+lists and wrong value types fail validation. Rules are bounded to 1,024 entries,
+16 KiB per resource, and 1 MiB aggregate resource bytes, including merged CLI rules.
+No resource values or TOML source excerpts are included in configuration errors.
+
+Explicitly selected `[permissions] enabled=false` and `-A`/`--allow-all` select
+unrestricted mode within immutable host ceilings. Either conflicts with selective
+allow/deny entries from any source, even `read=false`. CLI grants otherwise union
+with selected policy grants; denies from either source always win, in any order.
+`--no-prompt` remains compatible with either mode. Trust is not remembered.
+
+CLI-relative resource paths use invocation cwd; policy-relative paths use the
+selected file's parent directory. Existing files are exact scopes and existing
+directories are trees. A missing path is exact unless it ends with a directory
+separator. Descriptors use canonical existing ancestors and reject unsupported
+paths; no destination is created while compiling them. Windows canonical path
+scopes currently fail closed pending native adapters. Network descriptors reuse
+URL/IDNA normalization without making DNS queries or opening connections.
+Scoped Unix regular-file operations and named environment access use the adapters
+described below. Other resource-free checks require whole-category authority and
+fail closed for partial grants. Some sensitive surfaces still lack category mediation,
+including database operations; selecting a restrictive policy is not a security
+completion claim.
+
+Test cases and web requests receive compiled, bounded startup data before script
+initialization. Policy files are not reopened for authority by workers. Each
+independent case/request has its own execution state; dynamic worker revocation
+and prompting are later work. Focused configuration checks are in CLI unit
+`permissions`, integration `permissions`, and the web startup policy test.
+
+
+### Scoped filesystem and environment adapters
+
+On Unix, regular-file reads/writes/appends, byte equivalents, size/modified queries,
+line readers, CSV readers, local includes and file logging support read/write scopes.
+They use directories pinned during host setup and safe rustix descriptor-relative
+opens. Script-driven path access does not use ambient canonicalize/check/open.
+Parents must already exist. Directory components and the final file are opened
+without following symlinks; only regular files are accepted. Scoped paths must be
+absolute after cwd/source resolution, without `..`. Use native canonical spellings
+for grants and paths; scoped symlink aliases are rejected rather than followed.
+Each independent runtime retains its pinned directory objects. Replacing a root
+pathname cannot retarget those handles. CLI startup packets carry directory
+(device,inode) identities; replacement between selection and worker installation
+aborts setup. Changing an explicitly granted filename's regular contents remains
+allowed by namespace authority; this is not content immutability/provenance.
+
+Native adapters add conservative ASCII case matching to scoped denies, including
+revocations and ceiling denies. Thus a different capitalization cannot bypass a
+deny on case-insensitive volumes. This can deny extra spellings on case-sensitive
+volumes. Non-ASCII path comparisons in a category with scoped path denies are not
+proved equivalent and fail closed. Unicode filenames remain supported where no
+such deny is present. Windows scoped files remain unavailable pending a reviewed
+native reparse/name-equivalence adapter; broad existing automation is unchanged.
+
+Directory enumeration/traversal/create/remove, exists/canonical/change-directory,
+copy/move/delete, atomic replacement, archive extraction, temporary files/locks, binary file
+streams, HTTP download publication and upload save/move still require whole-category
+authority. Partial grants do not fall back to their ambient implementations. These
+operations require additional safe traversal/publication primitives before scope
+support can be enabled. Existing host filesystem-root policies on those legacy
+paths retain their documented non-adversarial limitations. No complete OS sandbox
+or general adversarial containment claim is made.
+
+`Env::get/has/set/remove` and `RuntimeContext::env` check the actual variable name.
+`Env::all` returns only currently authorized entries, bounds names/values/map slots
+before copying, and never decodes unauthorized values. A disabled legacy environment
+host switch still rejects enumeration. Existing broad native environment access
+retains its original OS-string behavior. Scoped Windows names currently support
+ASCII case equivalence; non-ASCII equivalence fails closed. Environment mutations
+remain local to the runtime snapshot. Process environment inheritance/overrides
+are part of the subsequent process adapter phase, not completed by named checks.
+
+Checked files recheck shared manager authority at each chunk. File/Csv buffered
+readers check before exposing cached bytes; close/drop only releases ownership.
+Cancellation and limits remain independent of authority. New dynamic path grants
+whose roots were not prepared by the host fail closed until host root acquisition
+is implemented; revocations take effect on held descriptors. Trusted Rust hosts
+can prepare a new execution with `PermissionConfig::from_manager`/`with_manager`.
+
+Scoped includes select a local namespace without probing existence or falling
+back to the package resolver. Bare dependency-name resolution requires whole-category
+read authority until a safe scoped resolver exists; explicit local paths retain
+the checked include path. This prevents denied filename existence from influencing
+package-resolution diagnostics. Missing authorized local files retain ModuleNotFoundError.

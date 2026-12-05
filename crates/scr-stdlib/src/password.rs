@@ -318,7 +318,7 @@ mod tests {
         let salt = SaltString::encode_b64(&[0; SALT_BYTES]).unwrap();
         let encoded_len = render(&params, &salt, &[0; OUTPUT_BYTES]).unwrap().len();
         let mut settings = ContextOptions::default();
-        settings.permissions.allowed.clear();
+        settings.permissions.clear_legacy();
         let mut input = std::io::empty();
         let mut output = Vec::new();
         let mut errors = Vec::new();

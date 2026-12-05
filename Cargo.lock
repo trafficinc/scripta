@@ -1484,6 +1484,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "url",
 ]
 
 [[package]]
@@ -1566,6 +1567,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scr-permissions"
+version = "0.2.2"
+
+[[package]]
 name = "scr-release"
 version = "0.2.2"
 dependencies = [
@@ -1581,10 +1586,12 @@ dependencies = [
 name = "scr-runtime"
 version = "0.2.2"
 dependencies = [
+ "rustix",
  "scr-ast",
  "scr-diagnostics",
  "scr-lexer",
  "scr-parser",
+ "scr-permissions",
 ]
 
 [[package]]

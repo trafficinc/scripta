@@ -190,6 +190,22 @@ Discovery metadata must describe the API actually registered.
   trusted Rust code, not an OS sandbox. Reuse the standard library's
   [filesystem policy](standard-library.md#filesystem-and-paths) for path/root and
   symlink restrictions; direct Rust filesystem calls do not apply it automatically.
+  `PermissionConfig::default()` still uses legacy automation; request
+  `PermissionConfig::legacy_automation()` explicitly when a host intends that
+  migration behavior. `scr_runtime::permissions` exposes the pure policy API;
+  `PermissionConfig::from_manager` installs it. Trusted host startup can use
+  `with_manager` to retain narrow legacy switches while installing a selected
+  policy under its immutable host ceiling; do this before execution. CLI test/web
+  workers receive the compiled startup policy, rather than reopening a policy file. The mutable `.allowed` field is
+  removed: use checked `allow_legacy`, `deny_legacy`, `clear_legacy` or `deny_all`.
+  Unknown legacy names deny rather than creating unchecked custom grants.
+  Scoped adapters call `require_resource("filesystem.read", &resource)` after safe
+  resolution, then bind the actual operation to that checked identity. A legacy
+  `require` alone needs whole-category authority and fails for partial grants.
+  Do not claim race-safe filesystem containment, peer pinning or executable
+  substitution protection from a descriptor match. Those adapters remain separate
+  work. Manager clones share execution revocation; use fork for a distinct
+  execution, not for in-flight workers that must observe the parent's reductions.
 - **Limits:** bound inputs, collections, buffers and outputs before growing them.
   Respect `context.max_value_bytes`, including value/key slots and payloads.
   Logical value limits are not a process heap cap.
@@ -261,3 +277,25 @@ native Rust extensions. Packages can declare
 [native API/capability requirements](packages.md#native-extension-requirements).
 Crates may live here or in another repository; pin dependencies in Cargo.lock.
 There is no stable shared-library ABI.
+
+
+## Checked regular-file integration
+
+`FilesystemPolicy::open_read` retains its existing whole-category File-returning
+contract. For scopes, prepare the host policy, resolve an absolute native path and
+use `open_checked_read(context, &path)` or `open_checked_write(context, &path, append)`.
+They return `filesystem::CheckedFile`, implementing Read/Write with chunk authority
+and cancellation checks. Call `check()` before returning buffered data and retain
+ownership/closed-state checks in your own native object. Each handle uses the
+execution manager captured at opening. Drop/close releases resources without an
+extra permission grant; do not add implicit new writes during cleanup.
+
+Runtime `AuthorizedFile` is the lower-level Unix descriptor adapter; it applies
+capability scopes but does not replace stdlib host FilesystemPolicy restrictions.
+Do not call ambient open after a resource-only check. Scope roots are prepared
+before evaluation; unknown dynamically granted roots and unsupported Windows
+scoped operations fail closed. `filesystem_roots()` exposes host-only directory
+identity metadata for trusted worker validation. `require_host_switch` checks a
+legacy switch only and grants no resource authority; resource adapters must still
+perform manager checks. Native alias/Unicode restrictions are documented in the
+[adapter matrix](development.md#scoped-filesystem-and-environment-adapters).

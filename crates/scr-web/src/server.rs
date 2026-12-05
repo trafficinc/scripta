@@ -41,6 +41,10 @@ use tokio::{
 pub struct Config {
     pub path: PathBuf,
     pub source: Arc<String>,
+    /// Bounded parent-compiled metadata; never inferred from request/script data.
+    pub worker_startup: Vec<u8>,
+    /// Retain parent-owned directory objects while workers validate startup identities.
+    pub worker_authority: Option<scr_runtime::PermissionConfig>,
     pub host: IpAddr,
     pub port: u16,
     pub workers: usize,
@@ -72,6 +76,8 @@ impl Config {
             original_entry: path.clone(),
             path,
             source: Arc::new(source),
+            worker_startup: Vec::new(),
+            worker_authority: None,
             host: IpAddr::from([127, 0, 0, 1]),
             port: 8080,
             workers: std::thread::available_parallelism()
@@ -99,6 +105,9 @@ impl Config {
     }
     /// Validate limits and storage paths without creating directories or binding sockets.
     pub fn validate(&self) -> io::Result<()> {
+        if self.worker_startup.len() > crate::MAX_WORKER_STARTUP_BYTES {
+            return Err(io::Error::other("worker startup metadata limit exceeded"));
+        }
         crate::proxy::Policy::new(&self.trusted_proxies, &self.allowed_hosts)?;
         if let Some(address) = self.health_address {
             if !address.ip().is_loopback() {
@@ -275,6 +284,7 @@ impl Worker {
         // A lease counts only workers which completed their ready handshake.
         let handshake = async {
             write_frame(&mut input, config.source.as_bytes()).await?;
+            write_frame(&mut input, &config.worker_startup).await?;
             if read_frame(&mut output, 16).await? != b"ready" {
                 return Err(io::Error::other("worker initialization failed"));
             }

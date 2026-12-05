@@ -2,7 +2,7 @@ use scr_runtime::{Runtime, RuntimeOptions, Value};
 
 fn runtime() -> Runtime {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.allowed.clear();
+    options.context.permissions.clear_legacy();
     let mut runtime = Runtime::with_options(options);
     scr_stdlib::register(&mut runtime).unwrap();
     runtime

@@ -325,7 +325,14 @@ impl Registration {
             &path,
             mode,
             Duration::from_millis(timeout as u64),
-            || context.check_cancelled(),
+            || {
+                context.check_cancelled()?;
+                context.permissions.require("filesystem.read")?;
+                if mode == "exclusive" {
+                    context.permissions.require("filesystem.write")?;
+                }
+                Ok(())
+            },
         )? {
             return Ok(Value::Null);
         }

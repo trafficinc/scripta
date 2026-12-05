@@ -600,6 +600,26 @@ into success: any parser diagnostic makes validation fail. Recoverable errors
 inside blocks are collected while preserving the enclosing control-flow context.
 Lexing stops at its first error; parser errors may be collected in one pass.
 
+## Native capability policy foundation
+
+Capabilities do not add language syntax. Native denials remain catchable
+`PermissionError` exceptions with original source spans and traces; failed
+assignments retain their prior values. The Rust host may attach a shared
+execution permission manager with deny precedence and an immutable host ceiling.
+Scoped regular-file and named environment adapters bind supported decisions to
+native resources and recheck ongoing work. Unported operations require whole-category
+authority. See [adapter limitations](development.md#scoped-filesystem-and-environment-adapters). Inspection never performs the protected
+operation. Foreign loading grants remain unsupported.
+
+Current runtime and CLI defaults still use permissive legacy automation, with
+shell opt-in. Explicit CLI permission options and selected policy files install
+an execution policy before evaluation; see [permission configuration](development.md#permission-configuration).
+No script `permission_*` functions, prompts or restricted-default cutover are
+introduced at this stage. Native file protection covers only the supported scoped
+operations described in the adapter matrix. It is not an OS sandbox
+for arbitrary trusted Rust extensions or child processes. See
+[host configuration](standard-library.md#runtime-context-and-errors).
+
 ## Runtime values, scopes, and execution
 
 Top-level function declarations are registered before any other top-level

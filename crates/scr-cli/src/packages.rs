@@ -24,6 +24,8 @@ struct Manifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     test: Option<crate::testing::TestConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<crate::permissions::Spec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     package: Option<Package>,
     #[serde(skip_serializing_if = "Option::is_none")]
     registry: Option<Registry>,
@@ -106,9 +108,34 @@ fn package_directory(store: &Path, name: &str) -> PathBuf {
     }
 }
 fn read_manifest(root: &Path) -> Result<Manifest> {
-    let path = root.join(MANIFEST);
-    let manifest: Manifest = toml::from_str(&fs::read_to_string(&path)?)
-        .map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    let text = crate::permissions::read_document(&root.join(MANIFEST)).map_err(fail)?;
+    parse_manifest(&text)
+}
+pub(crate) fn selected_permissions(
+    path: &Path,
+) -> std::result::Result<Option<crate::permissions::Spec>, String> {
+    let text = crate::permissions::read_document(path)?;
+    parse_manifest(&text)
+        .map(|manifest| manifest.permissions)
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.starts_with("permission configuration:") {
+                message
+            } else {
+                crate::permissions::fail(
+                    "invalid selected policy: malformed TOML, invalid permissions or unknown field",
+                )
+            }
+        })
+}
+fn parse_manifest(text: &str) -> Result<Manifest> {
+    // Do not render TOML source lines: selected policies can contain secret-bearing
+    // package settings, and an invalid resource may itself contain credentials.
+    let manifest: Manifest = toml::from_str(text)
+        .map_err(|_| fail("invalid scripta.toml: malformed TOML or unknown field"))?;
+    if let Some(permissions) = &manifest.permissions {
+        permissions.validate().map_err(fail)?;
+    }
     requirements::validate(&manifest)?;
     if let Some(config) = &manifest.test {
         config.validate().map_err(fail)?;

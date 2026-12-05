@@ -426,7 +426,7 @@ fn tcp_streams_preserve_partial_io_eof_and_enforce_timeout_and_permission() {
     assert_global(&runtime, "eof", Value::Null);
     worker.join().unwrap();
     let mut limits = RuntimeOptions::default();
-    limits.context.permissions.allowed.remove("network.connect");
+    limits.context.permissions.deny_legacy("network.connect");
     let mut denied = super_runtime(directory.path(), limits);
     assert!(
         run(&mut denied, "Stream::open(\"tcp://127.0.0.1:9\");")

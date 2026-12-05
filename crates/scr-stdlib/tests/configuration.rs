@@ -2,7 +2,7 @@ use scr_runtime::{ContextOptions, MapKey, Runtime, RuntimeOptions, Value};
 
 fn runtime() -> Runtime {
     let mut context = ContextOptions::default();
-    context.permissions.allowed.clear();
+    context.permissions.clear_legacy();
     let mut rt = Runtime::with_options(RuntimeOptions {
         context,
         ..Default::default()

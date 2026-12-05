@@ -1013,10 +1013,41 @@ contains:
 | `max_value_bytes` | Optional host logical-value budget; file reads enforce it while buffering, and String helpers check result sizes before allocating output. |
 
 Capabilities are a cooperation interface for trusted Rust implementations, not a
-sandbox around arbitrary host code. Hosts grant capabilities by inserting names
-into `PermissionConfig.allowed`. Modules enforce them; registering additional
-OS APIs never requires changing the interpreter. Environment snapshots do not
-mutate the process environment.
+sandbox around arbitrary host code. `PermissionConfig::default()` currently
+selects the explicit `legacy_automation()` migration policy; shell remains opt-in.
+The mutable `allowed` field has been removed. Hosts use
+`allow_legacy("process.shell")?`, `deny_legacy("filesystem.read")`, `clear_legacy()`
+or `PermissionConfig::deny_all()` instead of inserting/removing/clearing strings
+or constructing an empty allowed set. Unknown native capability names are denied;
+attempting to enable one is a configuration error. Legacy switches are host setup
+settings, not an alternative source of scoped execution grants.
+
+`scr_runtime::permissions` re-exports the independent `scr-permissions` crate.
+`PermissionConfig::from_manager(manager)` attaches a restricted or unrestricted
+policy and immutable host ceiling; enabling a legacy switch never overrides that
+manager. `PermissionManager::new(policy, ceiling)` returns a Result and rejects
+startup rules exceeding the lower policy/host budgets before execution. An old `require("filesystem.read")` requires full read-category authority,
+so a scoped grant alone cannot authorize an operation that lacks a resource check.
+`require_resource(capability, resource)` checks the narrow host switch and current
+manager decision without I/O or prompts. A descriptor match does not bind an OS
+handle; trusted adapters must still enforce actual path/peer/executable identity.
+
+Manager clones share one execution's grants, monotonic revocations and generation.
+PermissionConfig clones share that manager but copy their host setup switches.
+Use `PermissionConfig::fork()` for a distinct execution snapshot; worker threads
+of one execution share the manager to observe revocation. Embedders supply their own worker transport. The CLI serializes a bounded startup
+policy to test/web workers; each case/request uses an independent execution snapshot.
+`clear_legacy()` disables all old named checks; it does not rewrite the manager's
+policy. Every facade check continues to consult those switches.
+
+The pure manager distinguishes allowed, absent authority (`PromptRequired`) and
+explicit denial; it never opens a terminal or grants script requests. The CLI supports explicit prefix flags and trusted policy TOML; see
+[permission configuration](development.md#permission-configuration). Script permission
+functions, prompts, secure filesystem/network/process adapters and the
+restricted-default migration are still pending. Supported regular-file and environment operations use scoped adapters, while
+other native modules still need migration; this interim runtime must not be treated
+as securely restricted execution. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
+Environment snapshots remain separate from the process environment.
 
 Callbacks return `NativeError::new("ExceptionName", message)` or use conversions:
 `std::io::Error` converts via `?` into `IoError`; a Rust `String` converts into
@@ -1070,7 +1101,7 @@ and does not affect other runtimes. Existing `DirEntry` snapshots keep their pat
 | `File::writeAtomic(path: string, contents: string): null` | Stages a complete UTF-8 file beside the destination, then atomically creates or replaces it. Parent directory must exist; final symlinks, nonregular files, and read-only destinations are rejected. |
 | `File::append(path, contents): null` | Creates a missing file or appends UTF-8 bytes to a regular file. |
 | `File::copy(source, destination): null` | Copies bytes, including binary files, to a new file. Refuses any existing destination, including symlinks and directories. Does not copy metadata/permissions. |
-| `File::move(source, destination): null` | Moves a regular file to a new name, refusing any existing destination. Uses exclusive hard-link creation followed by source removal; cross-device/unsupported-link errors fall back to exclusive copy then removal. |
+| `File::move(source, destination): null` | Moves a regular file to a new name, refusing any existing destination. Uses exclusive hard-link creation followed by source removal; cross-device/unsupported-link errors fall back to exclusive copy then removal, which additionally requires read authority. |
 | `File::delete(path): null` | Deletes one regular file. Missing paths raise an exception. Never deletes directories or symlinks. |
 | `File::size(path): int` | Regular-file size in bytes, checked against i64 range. |
 | `File::modified(path): int` | Modification time in whole Unix seconds (floored), checked against i64 range. |
@@ -1305,8 +1336,9 @@ counts sample log records with bounded per-line input and constant-size counters
 Filesystem operations require `filesystem.read` for observations (including
 `Dir::change`) or `filesystem.write` for mutations. Copy requires read permission
 on its source and write permission on its destination; move requires write on both.
-These capabilities are allowed by default; hosts can remove them from
-`PermissionConfig.allowed` to deny access.
+These capabilities are allowed by default; hosts can call
+`permissions.deny_legacy("filesystem.read")` or
+`permissions.deny_legacy("filesystem.write")` to deny access.
 
 Embedders can additionally restrict read/write access and allowed directory roots:
 
@@ -1833,8 +1865,9 @@ scripta run examples/process-interactive.scripta scripta tests/fixtures/process-
 
 `Process::shell(code, options = ...)` is a separately named operation requiring
 both `process.execute` and `process.shell`. The shell capability is disabled by
-default. Hosts must explicitly insert `process.shell` into
-`PermissionConfig.allowed` to enable it. On Unix the interpreter is `/bin/sh -c`;
+default. Hosts call `permissions.allow_legacy("process.shell")?` explicitly
+to enable it. The permission manager must also allow run authority. On Unix
+the interpreter is `/bin/sh -c`;
 on Windows it is `cmd.exe /D /S /C`, with code supplied as a raw shell command
 line rather than ordinary argv escaping. Code is intentionally shell-interpreted and
 must not be formed from untrusted input without shell-specific handling.
@@ -1866,11 +1899,11 @@ execute calls, and are inherited by later children. They never call process-wide
 | `Env::set(name, value): null` | Both arguments must be strings. Replaces/adds the runtime-local value. |
 | `Env::has(name): bool` | Whether the name is present, including empty values. |
 | `Env::remove(name): null` | Removes a name; an already absent name succeeds. |
-| `Env::all(): map` | UTF-8 string keys/values, deterministically sorted by name. |
+| `Env::all(): map` | Authorized UTF-8 string keys/values, deterministically sorted by name. |
 
 Names must be nonempty without `=` or NUL; values cannot contain NUL. Unix names
 are case-sensitive. Windows ASCII environment names are matched case-insensitively.
-Access to a non-UTF-8 environment value raises `EncodingError`; Env::all rejects
+Access to an authorized non-UTF-8 environment value raises `EncodingError`; Env::all rejects
 any unrepresentable entry. Children inherit native OS snapshot values without
 lossy replacement. Read/has/all require `environment.read`; set/remove require
 `environment.write`. Both capabilities are enabled by default.
@@ -3344,3 +3377,24 @@ validation. See the [one-connection echo server](../examples/socket-echo.scripta
 interface. They are not standard-library exports in ordinary script execution.
 See [testing](testing.md) for assertions, expected exceptions, skips, temporary
 directories, isolation, and reporting. No Python or testing dependency is required.
+
+
+## Scoped adapter behavior
+
+The [development adapter matrix](development.md#scoped-filesystem-and-environment-adapters)
+lists supported filesystem operations and explicit unavailable cases. Read/write
+scopes on Unix support regular-file text/bytes, line/CSV readers, file size and
+modified time, local includes and file logging. Open parents are pinned to host-selected
+directories; script path traversal/symlinks are rejected, and every chunk checks
+current authority. Buffered lines/CSV cannot expose cached data after revocation.
+Unsupported scoped operations fail with PermissionError before their ambient I/O;
+whole-category operations retain existing behavior and limitations.
+
+Env named operations now check name scopes; Env::all filters to authorized names
+and values. It returns an empty map when no names are granted, while a disabled
+native host switch still raises PermissionError. Unauthorized invalid-UTF-8 values
+are not decoded. Output accounting includes key bytes, value bytes and map slots.
+Windows scoped non-ASCII environment equivalence is unavailable. Mutation remains
+execution-local. Log stderr output requires its native host switch; file destinations
+add the applicable filesystem write check. Configured file logs use checked append
+handles and preserve redaction. Script permission functions/prompts remain absent.

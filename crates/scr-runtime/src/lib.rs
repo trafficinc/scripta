@@ -58,7 +58,9 @@ mod objects;
 pub use invocation::{
     ExecutionOutcome, InvocationArgument, InvocationContext, InvocationError, InvocationResult,
 };
+mod filesystem_access;
 mod native;
+pub use filesystem_access::{AuthorizedFile, FilesystemRootIdentity};
 mod numeric_call;
 mod numeric_call_loop;
 mod ops;
@@ -81,6 +83,7 @@ use scr_ast::{
     TypeAnnotation,
 };
 use scr_diagnostics::Span;
+pub use scr_permissions as permissions;
 use std::{
     borrow::Cow,
     io::Write,

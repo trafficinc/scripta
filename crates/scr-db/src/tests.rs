@@ -400,9 +400,7 @@ fn denied_network_blocks_connect_and_cancellation_drops_unpublished_connections(
     // A runtime with denied network access must never reach the driver.
     let mut denied = Runtime::with_options(RuntimeOptions {
         context: scr_runtime::ContextOptions {
-            permissions: scr_runtime::PermissionConfig {
-                allowed: BTreeSet::new(),
-            },
+            permissions: scr_runtime::PermissionConfig::deny_all(),
             ..Default::default()
         },
         ..Default::default()
