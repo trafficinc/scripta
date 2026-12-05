@@ -35,6 +35,7 @@ pub(crate) struct Scope {
     pub parent: Option<usize>,
     pub variables: crate::bindings::Bindings,
     pub functions: HashMap<String, Value>,
+    pub constants: HashMap<String, Value>,
     pub classes: HashMap<String, Rc<ScriptClass>>,
     pub aliases: HashMap<String, ModuleAlias>,
     // require_once identity is local to the enclosing isolated module or globals.
@@ -132,6 +133,12 @@ impl Environments {
             .flatten()
             .any(|scope| scope.functions.contains_key(name))
     }
+    pub fn has_constant_name(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .flatten()
+            .any(|scope| scope.constants.contains_key(name))
+    }
     pub fn scope(&self, id: usize) -> &Scope {
         self.scopes[id].as_ref().expect("live lexical scope")
     }
@@ -202,6 +209,7 @@ impl Environments {
         if scope.captured
             || scope.variables.capacity() > MAX_SPARE_SCOPE_SLOTS
             || scope.functions.capacity() != 0
+            || scope.constants.capacity() != 0
             || scope.classes.capacity() != 0
             || scope.aliases.capacity() != 0
             || scope.loaded_modules.capacity() != 0
@@ -262,6 +270,7 @@ impl Environments {
         debug_assert!(!scope.captured && !scope.function_boundary);
         debug_assert!(scope.variables.iter().next().is_none());
         debug_assert!(scope.functions.is_empty() && scope.classes.is_empty());
+        debug_assert!(scope.constants.is_empty());
         debug_assert!(scope.aliases.is_empty() && scope.loaded_modules.is_empty());
         scope.parent = None;
         let active = self.active.pop();
@@ -277,6 +286,7 @@ impl Environments {
             && !scope.function_boundary
             && scope.variables.iter().next().is_none()
             && scope.functions.is_empty()
+            && scope.constants.is_empty()
             && scope.classes.is_empty()
             && scope.aliases.is_empty()
             && scope.loaded_modules.is_empty()
@@ -290,6 +300,7 @@ impl Environments {
         let slots = [
             scope.variables.capacity(),
             scope.functions.capacity(),
+            scope.constants.capacity(),
             scope.classes.capacity(),
             scope.aliases.capacity(),
             scope.loaded_modules.capacity(),
@@ -306,6 +317,7 @@ impl Environments {
         // original scope. Only empty map allocations and their hash seeds survive.
         scope.variables.clear();
         scope.functions.clear();
+        scope.constants.clear();
         scope.classes.clear();
         scope.aliases.clear();
         scope.loaded_modules.clear();
@@ -621,7 +633,10 @@ impl Environments {
         let mut id = Some(self.current);
         while let Some(current) = id {
             let scope = self.scope(current);
-            let value = scope.functions.get(name);
+            let value = scope
+                .constants
+                .get(name)
+                .or_else(|| scope.functions.get(name));
             if let Some(value) = value {
                 return Some((current, value));
             }
@@ -639,6 +654,7 @@ fn visit_values(scope: &Scope, mut visit: impl FnMut(&Value)) {
         .variables
         .values()
         .chain(scope.functions.values())
+        .chain(scope.constants.values())
         .collect();
     while let Some(value) = values.pop() {
         visit(value);

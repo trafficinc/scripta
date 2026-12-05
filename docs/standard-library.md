@@ -967,10 +967,12 @@ value for host inspection. Names must be unqualified ASCII identifiers, excludin
 keywords and reserved word operators. Invalid names/values, duplicate constants,
 function collisions and logical per-value byte limit violations return
 `RegistryError` without changing existing registrations. Named script functions
-cannot shadow constants. `$NAME` is independent of `NAME`; constants are available
-to functions and isolated modules throughout one runtime. There are no script
-`const` declarations or mutable/resource constant values. See
-[native constants](writing-extensions.md#register-constants) for registration.
+and script `const` declarations cannot shadow registered host constants. Script
+constant initializers may reference them. `$NAME` is independent of `NAME`; host
+constants are available to functions and isolated modules throughout one runtime.
+Mutable/resource constant values are unsupported. See
+[native constants](writing-extensions.md#register-constants) for registration and
+[script constants](language-spec.md#constants) for lexical declarations.
 
 `NativeFunction` holds a required `NativeSignature` and a Rust closure implementing
 `Fn(&mut RuntimeContext<'_>, &[Value]) -> NativeResult<Value>`. Closures can capture

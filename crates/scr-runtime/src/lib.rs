@@ -448,10 +448,12 @@ impl Runtime {
                 ));
             }
         }
-        if self.constants.contains_key(&name) {
+        if self.constants.contains_key(&name)
+            || self.environments.scope(0).constants.contains_key(&name)
+        {
             return Err(NativeError::new(
                 "RegistryError",
-                format!("constant {name} is already registered"),
+                format!("constant {name} is already registered or declared"),
             ));
         }
         let functions = &mut self.environments.scope_mut(0).functions;
@@ -730,6 +732,9 @@ impl Runtime {
     fn statement(&mut self, statement: &Statement, output: &mut dyn ScriptOutput) -> Result<()> {
         self.checkpoint(statement.span)?;
         match &statement.kind {
+            StatementKind::Const { name, initializer } => {
+                self.declare_constant(name, initializer, output)?;
+            }
             StatementKind::Class(class) => {
                 self.declare_class(class, statement.span)?;
                 self.check_class(&class.name.name, statement.span)?;
@@ -927,6 +932,11 @@ impl Runtime {
                     .scope(scope)
                     .functions
                     .contains_key(&declaration.name)
+                    || self
+                        .environments
+                        .scope(scope)
+                        .constants
+                        .contains_key(&declaration.name)
                 {
                     return self.fail(
                         format!(

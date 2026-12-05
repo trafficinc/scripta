@@ -18,6 +18,7 @@ and runtime. Scripts start directly with code.
 | Language / executable / extension | Scripta / `scripta` / `.scripta` |
 | Execution | Synchronous, sequential, top to bottom |
 | Variables | `$name` |
+| Constants | `const NAME = scalar_expression;`; read as `NAME` |
 | Statements / blocks | Semicolons / curly braces |
 | Concatenation | `.` with string operands only |
 | Output | `echo "text";` and `echo("text");` |
@@ -56,6 +57,50 @@ Names use ASCII letters or underscores, followed by letters, digits, or
 underscores. Names are case-sensitive. Variables start with `$`; reading an
 undefined variable raises an error. Assignment creates or replaces a variable,
 and unannotated variables may change type.
+
+### Constants
+
+Declare a constant with a bare name and a required initializer:
+
+```scripta
+const MAX_RETRIES = 3;
+const TIMEOUT_SECONDS = 10;
+const TOTAL_WAIT_SECONDS = MAX_RETRIES * TIMEOUT_SECONDS;
+echo str(TOTAL_WAIT_SECONDS);
+```
+
+`UPPER_SNAKE_CASE` is the recommended convention, not a syntax requirement.
+Names are case-sensitive. `MAX_RETRIES` and `$MAX_RETRIES` are independent names;
+uppercase variables remain mutable. Constants cannot be assignment targets,
+including compound and indexed assignments.
+
+Initializers accept `null`, bool, int, finite float and string literals, constant
+references, parentheses, unary operators, and binary scalar operators (all binary
+operators except `in`). They use the same strict types, checked arithmetic,
+short-circuit logic and value-byte limits as ordinary expressions. Variables,
+calls, interpolation, assignments, collections, objects and callable values are
+not constant initializers. Parsing checks initializer syntax without evaluating
+it; references and arithmetic failures are checked when the declaration executes.
+
+Declarations execute in source order, with no constant hoisting. A reference must
+already be available when evaluated; short-circuited operands are not evaluated.
+A failed initializer does not bind its name. Duplicate constant declarations and
+constant/function name collisions in the same scope fail without replacing the
+existing binding. Top-level functions are hoisted before constant declarations.
+Constants and functions share bare-name resolution; a constant in an inner scope
+can shadow an outer function, and calling that scalar fails with the ordinary
+non-callable-value error.
+
+Constants belong to the current lexical scope. Inner blocks and functions may
+shadow outer constants; functions, methods, defaults and closures can read constants
+from their defining scope, including top-level constants. Captured constants remain
+available after their declaring scope exits. Shared-scope `require` exposes constants
+in the including scope. Aliased modules keep their own constants isolated from the
+caller; exported functions can read those constants, but `Alias::NAME` constant
+access and class constants are unsupported. See the
+[runnable example](../examples/constants.scripta).
+
+### Values and literals
 
 Values are `null`, `bool`, signed 64-bit `int`, finite 64-bit `float`, UTF-8
 `string`, immutable arbitrary `bytes`, separate `list` and `map` collections, script class instances, host-defined native objects,
@@ -142,7 +187,7 @@ above corrects the implicit conversion in the original design sketch.
 ## Lexer coverage and equality policy
 
 The lexer recognizes these keywords: `true false null echo if elseif else switch case default while
-for foreach as function class private readonly interface implements extends new in return break continue try catch finally throw exit`. Keywords
+for foreach as function const class private readonly interface implements extends new in return break continue try catch finally throw exit`. Keywords
 are case-sensitive; `$if` is a variable, and `if_name` is an identifier.
 
 Operators and punctuation: `+ - * / % . = += -= *= /= .= == != === !== < <= > >=
@@ -193,7 +238,7 @@ cannot be confused with `$file . name`, which is concatenation.
 Primary expressions are `null`, booleans, integer/float/string literals,
 `$variable`, bare identifiers such as `str` or `Process`, parenthesized
 expressions, bracketed collections, and anonymous function literals.
-Identifiers represent registered constants or callable/native
+Identifiers represent constant or callable/native
 names and remain distinct from variables in the AST. Prefix operators accept
 any expression at their binding power. A call has an expression callee and zero
 or more comma-separated arguments; calls may chain, for example `$f()(1)`.
@@ -259,6 +304,7 @@ are not supported.
 
 ```text
 statement = expression ";"
+          | "const" identifier "=" constant_expression ";"
           | "echo" expression ";"
           | block
           | "if" "(" expression ")" statement
@@ -286,6 +332,9 @@ block = "{" { statement } "}"
 switch_case = "case" expression { "," expression } ":" { statement }
 switch_default = "default" ":" { statement }
 expressions = [ expression { "," expression } ]
+constant_expression = scalar_literal | identifier | "(" constant_expression ")"
+                    | unary_operator constant_expression
+                    | constant_expression scalar_binary_operator constant_expression
 parameters = [ parameter { "," parameter } ]
 parameter = variable [ ":" type ] [ "=" expression ]
           | "..." variable [ ":" type ]
@@ -571,21 +620,22 @@ whose parent is the declaration scope, not the caller scope. Function variable
 lookup and assignment exclude the global scope: globals must be passed explicitly.
 Parameters shadow outer bindings. Arguments, including nested lists/maps, are
 passed by value using deep clones; callee collection mutations cannot affect callers. Named functions are stored in a separate lexical namespace;
-bare names resolve registered constants or callables, and `$name` always resolves
+bare names resolve constants or callables, and `$name` always resolves
 a variable.
 
 Hosts and compiled extensions may register immutable, case-sensitive bare constants
 through `Runtime::register_constant`. A constant can contain null, bool, int,
 finite float, string or bytes. It is visible in every lexical scope, function,
 method and isolated module of that runtime, including parameter and field defaults.
-It is not shared with other runtimes. `$NAME` remains an independent variable even
-when `NAME` is a constant. Constants cannot be assigned, updated or indexed as
-assignment targets. Script `const` declarations and qualified constants such as
+It is not shared with other runtimes. Script `const` declarations cannot shadow
+registered host constants, but may reference them in initializers. `$NAME` remains
+an independent variable even when `NAME` is a constant. Constants cannot be
+assigned, updated or indexed as assignment targets. Qualified constants such as
 `Module::NAME` are not supported.
 
 Constant names use the ordinary ASCII identifier spelling and cannot be keywords
 or reserved word operators. Registration rejects duplicate constants, names held
-by functions in any live scope, unsupported value types, non-finite floats and
+by functions or script constants in any live scope, unsupported value types, non-finite floats and
 values exceeding the runtime's logical per-value byte limit. Failed registration
 preserves existing symbols. Native registration and named script function
 declarations reject a name already occupied by a constant; class names and instance

@@ -180,6 +180,18 @@ impl Parser<'_> {
         let start = self.current().span.start;
         let keyword_span = self.current().span;
         let kind = match self.current().kind {
+            TokenKind::Const => {
+                self.pos += 1;
+                let name = Binding {
+                    span: self.current().span,
+                    name: self.name()?,
+                };
+                self.expect(TokenKind::Assign)?;
+                let initializer = self.expression(0)?;
+                validate_constant_expression(&initializer)?;
+                self.expect(TokenKind::Semicolon)?;
+                StatementKind::Const { name, initializer }
+            }
             TokenKind::Class => StatementKind::Class(self.class_declaration()?),
             TokenKind::Interface => StatementKind::Interface(self.interface_declaration()?),
             TokenKind::LeftBrace => StatementKind::Block(self.block()?),
@@ -1055,6 +1067,21 @@ fn operator_spelling(kind: &TokenKind) -> &'static str {
     }
 }
 
+fn validate_constant_expression(expr: &Expr) -> Result<(), Diagnostic> {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Identifier(_) => Ok(()),
+        ExprKind::Grouped(inner) | ExprKind::Unary(_, inner) => validate_constant_expression(inner),
+        ExprKind::Binary(left, op, right) if *op != BinaryOp::In => {
+            validate_constant_expression(left)?;
+            validate_constant_expression(right)
+        }
+        _ => Err(Diagnostic::new(
+            "constant initializer requires scalar literals, constant names, and scalar operators",
+            expr.span,
+        )),
+    }
+}
+
 fn statement_start(token: &TokenKind) -> bool {
     matches!(
         token,
@@ -1069,6 +1096,7 @@ fn statement_start(token: &TokenKind) -> bool {
             | TokenKind::Break
             | TokenKind::Continue
             | TokenKind::Function
+            | TokenKind::Const
             | TokenKind::Class
             | TokenKind::Interface
             | TokenKind::Return

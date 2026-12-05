@@ -1,0 +1,8 @@
+const MAX_RETRIES = 3;
+const TIMEOUT_SECONDS = 10;
+const TOTAL_WAIT_SECONDS = MAX_RETRIES * TIMEOUT_SECONDS;
+const LABEL = "Maximum wait: ";
+function maximumWait(): int {
+    return TOTAL_WAIT_SECONDS;
+}
+echo LABEL . str(maximumWait()) . " seconds\n";

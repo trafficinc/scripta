@@ -42,6 +42,7 @@ pub(crate) fn valid_identifier(name: &str) -> bool {
                 | "foreach"
                 | "as"
                 | "function"
+                | "const"
                 | "class"
                 | "private"
                 | "readonly"

@@ -73,6 +73,11 @@ limits names before formatting. Use a distinct `Namespace::function` name and
 propagate registration errors. Duplicate names raise RegistryError; discard a
 partially initialized runtime if registration fails.
 
+`const` is reserved and cannot be a native function name or namespace component.
+Native function registration also rejects a name already bound by a top-level
+script constant. Script constants use bare names and share name resolution with
+functions; a scalar constant shadowing a native function is not callable.
+
 Return `NativeError` for failures, with useful messages that omit credentials.
 The runtime supplies script source locations and traces. Custom error names are
 catchable without declaring script classes; `Interrupted` is reserved for
@@ -118,8 +123,9 @@ errors and discard a partially registered runtime, just as for functions.
 Constants are visible in functions, defaults, methods and isolated modules. They
 belong to one runtime; register them in the shared host registrar so checking and
 worker runtimes receive the same symbols. `$GREETING_LIMIT` is a separate variable.
-Named script functions cannot shadow registered constants. No script `const`
-declaration or qualified `Namespace::CONSTANT` syntax is added. Hosts may inspect a
+Named script functions and script `const` declarations cannot shadow registered
+constants. Script constant initializers may read registered constants. Qualified
+`Namespace::CONSTANT` syntax remains unsupported. Hosts may inspect a registered
 constant through `runtime.get_constant("GREETING_LIMIT")`.
 
 The optional [cURL extension](curl.md) uses this mechanism for stable string-valued

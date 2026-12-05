@@ -21,6 +21,7 @@ package or source checkout; sample input directories must already exist.
 | string-interpolation.scripta | `scripta examples/string-interpolation.scripta` | Interpolates variables, fields, indexes, arithmetic, and bools; demonstrates literal escaping. |
 | equality.scripta | `scripta examples/equality.scripta` | Short and long equality operators share strict type semantics. |
 | variables.scripta | `scripta examples/variables.scripta` | Explicit values, concatenation and conversion. |
+| constants.scripta | `scripta examples/constants.scripta` | Scalar constants, derived values and lexical access from functions. |
 | loops.scripta | `scripta examples/loops.scripta` | Prints 1, 2, 3 on separate lines. |
 | functions.scripta | `scripta examples/functions.scripta` | Typed function arguments/returns; greeting and addition. |
 | sqlite.scripta | `scripta examples/sqlite.scripta` | Built-in SQLite: in-memory database, bound parameters, transaction, and query rows. |
