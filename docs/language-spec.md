@@ -193,7 +193,7 @@ cannot be confused with `$file . name`, which is concatenation.
 Primary expressions are `null`, booleans, integer/float/string literals,
 `$variable`, bare identifiers such as `str` or `Process`, parenthesized
 expressions, bracketed collections, and anonymous function literals.
-Identifiers represent callable/native
+Identifiers represent registered constants or callable/native
 names and remain distinct from variables in the AST. Prefix operators accept
 any expression at their binding power. A call has an expression callee and zero
 or more comma-separated arguments; calls may chain, for example `$f()(1)`.
@@ -571,7 +571,32 @@ whose parent is the declaration scope, not the caller scope. Function variable
 lookup and assignment exclude the global scope: globals must be passed explicitly.
 Parameters shadow outer bindings. Arguments, including nested lists/maps, are
 passed by value using deep clones; callee collection mutations cannot affect callers. Named functions are stored in a separate lexical namespace;
-bare names resolve callables, and `$name` always resolves a variable.
+bare names resolve registered constants or callables, and `$name` always resolves
+a variable.
+
+Hosts and compiled extensions may register immutable, case-sensitive bare constants
+through `Runtime::register_constant`. A constant can contain null, bool, int,
+finite float, string or bytes. It is visible in every lexical scope, function,
+method and isolated module of that runtime, including parameter and field defaults.
+It is not shared with other runtimes. `$NAME` remains an independent variable even
+when `NAME` is a constant. Constants cannot be assigned, updated or indexed as
+assignment targets. Script `const` declarations and qualified constants such as
+`Module::NAME` are not supported.
+
+Constant names use the ordinary ASCII identifier spelling and cannot be keywords
+or reserved word operators. Registration rejects duplicate constants, names held
+by functions in any live scope, unsupported value types, non-finite floats and
+values exceeding the runtime's logical per-value byte limit. Failed registration
+preserves existing symbols. Native registration and named script function
+declarations reject a name already occupied by a constant; class names and instance
+method names remain separate. Constant reads preserve their types and obey value
+limits. An unresolved bare name raises an undefined function/unregistered constant
+error at its source span, preserving an assignment's previous value.
+
+The checker uses registered constant types without executing native code. Unknown
+bare names remain unresolved during checking because required modules are not
+loaded; execution performs definitive lookup. Existing function references such
+as `$callback = str` retain their callable behavior.
 
 Functions capture lexical environments, so returned callable values may read and
 update captured variables after the declaring function has returned. A function

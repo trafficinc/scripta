@@ -19,6 +19,7 @@ mod compact_call_tests;
 mod compact_frame_tests;
 #[cfg(test)]
 mod comprehension_tests;
+mod constants;
 mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
@@ -195,6 +196,7 @@ pub struct Runtime {
     #[cfg(test)]
     integer_string_calls_executed: usize,
     environments: Environments,
+    constants: std::collections::HashMap<String, Value>,
     map_indexes: std::cell::RefCell<map_index::MapIndexes>,
     #[cfg(test)]
     disable_literal_reads: bool,
@@ -432,49 +434,7 @@ impl Runtime {
         function: NativeFunction,
     ) -> NativeResult<()> {
         let name = name.into();
-        const RESERVED: &[&str] = &[
-            "echo",
-            "exit",
-            "if",
-            "elseif",
-            "else",
-            "while",
-            "for",
-            "foreach",
-            "as",
-            "function",
-            "class",
-            "interface",
-            "implements",
-            "extends",
-            "new",
-            "in",
-            "return",
-            "break",
-            "continue",
-            "try",
-            "catch",
-            "finally",
-            "throw",
-            "true",
-            "false",
-            "null",
-            "require",
-            "require_once",
-            "and",
-            "or",
-            "xor",
-        ];
-        if name.split("::").count() > 2
-            || !name.split("::").all(|part| {
-                let mut chars = part.chars();
-                !RESERVED.contains(&part)
-                    && chars
-                        .next()
-                        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-                    && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
-            })
-        {
+        if name.split("::").count() > 2 || !name.split("::").all(native::valid_identifier) {
             return Err(NativeError::new(
                 "RegistryError",
                 format!("invalid native function name {name}"),
@@ -487,6 +447,12 @@ impl Runtime {
                     format!("namespace {namespace} is already a module alias"),
                 ));
             }
+        }
+        if self.constants.contains_key(&name) {
+            return Err(NativeError::new(
+                "RegistryError",
+                format!("constant {name} is already registered"),
+            ));
         }
         let functions = &mut self.environments.scope_mut(0).functions;
         if functions.contains_key(&name) {
@@ -949,6 +915,12 @@ impl Runtime {
             StatementKind::Break => return Err(Signal::Break),
             StatementKind::Continue => return Err(Signal::Continue),
             StatementKind::Function(declaration) => {
+                if self.constants.contains_key(&declaration.name) {
+                    return self.fail(
+                        format!("constant {} is already registered", declaration.name),
+                        declaration.name_span,
+                    );
+                }
                 let scope = self.environments.current;
                 if self
                     .environments
@@ -1117,7 +1089,14 @@ impl Runtime {
                 };
                 Ok(value.clone())
             }
-            ExprKind::Identifier(name) => self.function(name, expr.span),
+            ExprKind::Identifier(name) => {
+                if let Some(value) = self.constants.get(name) {
+                    self.validate_value(value, 0, expr.span)?;
+                    Ok(value.clone())
+                } else {
+                    self.function(name, expr.span)
+                }
+            }
             ExprKind::Function(declaration) => self.user_function(declaration),
             ExprKind::Grouped(inner) => self.evaluate(inner, output),
             ExprKind::Unary(op, operand) => {
@@ -1289,7 +1268,10 @@ impl Runtime {
                     return Ok(value.clone());
                 }
             }
-            return self.fail(format!("undefined function {name}"), span);
+            return self.fail(
+                format!("undefined function {name} (or unregistered constant)"),
+                span,
+            );
         };
         Ok(value.clone())
     }

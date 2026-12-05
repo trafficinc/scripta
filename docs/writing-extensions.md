@@ -1,8 +1,8 @@
 # Writing built-in extensions
 
 Extensions are Rust crates compiled into `scripta` or an embedding host. Register
-functions through `scr-runtime`; no interpreter changes or dynamic loader are
-needed. Scripts call registered functions directly, without `require`.
+functions and constants through `scr-runtime`; no interpreter changes or dynamic
+loader are needed. Scripts call registered functions directly, without `require`.
 
 This example adds an optional `Greeting::hello` extension. Its crate and feature
 are tutorial additions, not shipped APIs. Run commands from the workspace root
@@ -93,6 +93,34 @@ inputs are rejected. Its private identity permits an integer call optimization
 without changing native call frames or checks. Register it under a namespace or
 alias through the normal registration API. Arbitrary `NativeFunction::new`
 callbacks do not acquire this identity from their name or signature.
+
+## Register constants
+
+Register immutable bare symbols through the public runtime API:
+
+```rust
+runtime.register_constant("GREETING_PREFIX", Value::String("Hello".into()))?;
+runtime.register_constant("GREETING_LIMIT", Value::Int(256))?;
+```
+
+Scripts can read `GREETING_LIMIT` as an integer, for example
+`$limit = GREETING_LIMIT;`. A callback accepting an integer receives the same strict
+type as an integer literal. Symbolic options may use stable strings as their values
+instead of exposing platform-dependent native numeric identifiers.
+
+Constants accept null, bool, int, finite float, string and bytes. Names must be
+unqualified, case-sensitive ASCII identifiers excluding keywords and reserved word
+operators. Duplicate constants, function collisions and invalid values return
+`RegistryError`; the runtime's logical per-value byte limit applies at registration
+and reads. Registration performs no script evaluation. Propagate registration
+errors and discard a partially registered runtime, just as for functions.
+
+Constants are visible in functions, defaults, methods and isolated modules. They
+belong to one runtime; register them in the shared host registrar so checking and
+worker runtimes receive the same symbols. `$GREETING_LIMIT` is a separate variable.
+Named script functions cannot shadow registered constants. No script `const`
+declaration or qualified `Namespace::CONSTANT` syntax is added. Hosts may inspect a
+constant through `runtime.get_constant("GREETING_LIMIT")`.
 
 ## Enable the CLI feature
 

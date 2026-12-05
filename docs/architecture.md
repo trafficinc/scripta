@@ -65,6 +65,14 @@ and runtime identity. Collections have value semantics; objects and callables ha
 identity. Shared collection storage and immutable map-key text preserve independent
 snapshots on mutation.
 
+Immutable host constants live in a separate runtime-owned registry. Existing bare
+identifier expressions resolve constants or function references, while `$` names
+retain lexical variable lookup. Constants accept only scalars and bytes, introduce
+no collector roots, and remain visible across isolated module boundaries. Native
+and script function names cannot collide with registered constants. The checker
+reads their types without executing extensions; the parser and formatter retain
+ordinary identifier syntax.
+
 
 Tracing reclaims unreachable captured scopes and script-object cycles. Active
 calls, cached modules and host-retained values remain roots. Opaque native

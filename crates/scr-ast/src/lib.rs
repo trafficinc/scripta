@@ -57,7 +57,7 @@ pub enum ExprKind {
     Literal(Literal),
     InterpolatedString(Vec<Expr>),
     Variable(String),
-    /// A callable/native name, distinct from a `$` variable.
+    /// A constant or callable/native name, distinct from a `$` variable.
     Identifier(String),
     Unary(UnaryOp, Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),

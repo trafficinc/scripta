@@ -24,6 +24,53 @@ use std::{
     },
 };
 
+pub(crate) fn valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+        && !matches!(
+            name,
+            "echo"
+                | "exit"
+                | "if"
+                | "elseif"
+                | "else"
+                | "while"
+                | "for"
+                | "foreach"
+                | "as"
+                | "function"
+                | "class"
+                | "private"
+                | "readonly"
+                | "interface"
+                | "implements"
+                | "extends"
+                | "new"
+                | "in"
+                | "return"
+                | "break"
+                | "continue"
+                | "switch"
+                | "case"
+                | "default"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
+                | "true"
+                | "false"
+                | "null"
+                | "require"
+                | "require_once"
+                | "and"
+                | "or"
+                | "xor"
+        )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeError {
     pub kind: String,

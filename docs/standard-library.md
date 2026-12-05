@@ -930,8 +930,21 @@ it requires the `environment.read` capability. No interpreter edits
 are needed: add the module and invoke its registration from `scr_stdlib::register`
 or the embedding host. `register_native` is an alias of `register`. Registration
 accepts a bare identifier or one `Namespace::method` pair; reserved keywords,
-invalid names, and conflicts with existing native/script functions are rejected.
+invalid names, and conflicts with existing native/script functions or bare
+constants are rejected.
 Registrations are sequential; a module should propagate the first error.
+
+`Runtime::register_constant(name, value)` registers an immutable, case-sensitive
+bare symbol for use in script expressions and defaults. Values may be null, bool,
+int, finite float, string or bytes. `Runtime::get_constant(name)` returns a borrowed
+value for host inspection. Names must be unqualified ASCII identifiers, excluding
+keywords and reserved word operators. Invalid names/values, duplicate constants,
+function collisions and logical per-value byte limit violations return
+`RegistryError` without changing existing registrations. Named script functions
+cannot shadow constants. `$NAME` is independent of `NAME`; constants are available
+to functions and isolated modules throughout one runtime. There are no script
+`const` declarations or mutable/resource constant values. See
+[native constants](writing-extensions.md#register-constants) for registration.
 
 `NativeFunction` holds a required `NativeSignature` and a Rust closure implementing
 `Fn(&mut RuntimeContext<'_>, &[Value]) -> NativeResult<Value>`. Closures can capture

@@ -33,6 +33,18 @@ struct Type {
 }
 
 impl Type {
+    fn constant(value: &Value) -> Self {
+        Self::of(match value {
+            Value::Null => Kind::Null,
+            Value::Bool(_) => Kind::Bool,
+            Value::Int(_) => Kind::Int,
+            Value::Float(_) => Kind::Float,
+            Value::String(_) => Kind::String,
+            Value::Bytes(_) => Kind::Bytes,
+            _ => return Self::unknown(),
+        })
+    }
+
     fn unknown() -> Self {
         Self {
             kinds: None,
@@ -220,6 +232,7 @@ struct Scope {
 
 struct Checker {
     scopes: Vec<Scope>,
+    constants: HashMap<String, Type>,
     errors: Vec<Diagnostic>,
     returns: Vec<(Type, Span)>,
     // A call can invoke any escaped closure. Discard facts about bindings that
@@ -245,6 +258,11 @@ impl Runtime {
         }
         let mut checker = Checker {
             scopes: vec![root],
+            constants: self
+                .constants
+                .iter()
+                .map(|(name, value)| (name.clone(), Type::constant(value)))
+                .collect(),
             errors: Vec::new(),
             returns: Vec::new(),
             captured_writes: HashSet::new(),
@@ -436,6 +454,12 @@ impl Checker {
             }
             StatementKind::Block(block) => return self.block(block),
             StatementKind::Function(function) => {
+                if self.constants.contains_key(&function.name) {
+                    self.error(
+                        format!("constant {} is already registered", function.name),
+                        function.name_span,
+                    );
+                }
                 // Only direct program declarations are hoisted by the runtime.
                 if self.scopes.len() != 1 {
                     self.scopes.last_mut().unwrap().functions.insert(
@@ -817,7 +841,11 @@ impl Checker {
                 Literal::String(_) => Kind::String,
             }),
             ExprKind::Variable(name) => self.lookup(name, false),
-            ExprKind::Identifier(name) => self.lookup(name, true),
+            ExprKind::Identifier(name) => self
+                .constants
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| self.lookup(name, true)),
             ExprKind::Grouped(inner) => self.expression(inner),
             ExprKind::Function(function) => self.function(function, None),
             ExprKind::Unary(op, inner) => {

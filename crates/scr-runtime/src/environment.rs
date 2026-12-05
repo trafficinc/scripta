@@ -126,6 +126,12 @@ impl Default for Environments {
 }
 
 impl Environments {
+    pub fn has_function_name(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .flatten()
+            .any(|scope| scope.functions.contains_key(name))
+    }
     pub fn scope(&self, id: usize) -> &Scope {
         self.scopes[id].as_ref().expect("live lexical scope")
     }

@@ -17,6 +17,12 @@ Use `.scripta` for source files (`.scta` shorthand and legacy `.scr` also work).
 Scripts start directly with code. The benchmark driver accepts `--scripta` and
 legacy `--scr`; the separate playground launcher retains its `--scr` protocol.
 
+Native bare constants are covered by `scr-runtime --test constants` and
+`scr-cli --test constants`. Their fixtures require host registration; run them
+through those tests. Formatter coverage includes explicit LF and CRLF inputs.
+Extensions must register identical constants for execution, checking and workers;
+see [constant registration](writing-extensions.md#register-constants).
+
 Run format, lint, and test checks on each platform being validated. See the
 [CLI reference](../README.md#cli-reference) for commands and exit codes, the
 [language specification](language-spec.md) for evaluation and error semantics,

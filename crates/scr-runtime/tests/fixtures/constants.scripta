@@ -1,0 +1,9 @@
+function answer(): int {
+    return HOST_LIMIT;
+}
+
+function callback(): callable {
+    return function (): int {
+        return HOST_LIMIT;
+    };
+}
