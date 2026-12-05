@@ -106,6 +106,10 @@ pub struct Statement {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatementKind {
+    Const {
+        name: Binding,
+        initializer: Expr,
+    },
     Echo(Expr),
     Expression(Expr),
     Block(Block),
@@ -326,6 +330,7 @@ impl Statement {
             StatementKind::Echo(e)
             | StatementKind::Expression(e)
             | StatementKind::Throw(e)
+            | StatementKind::Const { initializer: e, .. }
             | StatementKind::Require { path: e, .. } => visit(e),
             StatementKind::Return(Some(e)) | StatementKind::Exit(Some(e)) => visit(e),
             StatementKind::If { branches, .. } => {

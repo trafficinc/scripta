@@ -38,6 +38,7 @@ fn every_keyword_and_keyword_boundaries() {
         ("foreach", TokenKind::Foreach),
         ("as", TokenKind::As),
         ("function", TokenKind::Function),
+        ("const", TokenKind::Const),
         ("class", TokenKind::Class),
         ("private", TokenKind::Private),
         ("readonly", TokenKind::Readonly),

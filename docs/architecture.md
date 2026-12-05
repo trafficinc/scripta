@@ -65,6 +65,10 @@ and runtime identity. Collections have value semantics; objects and callables ha
 identity. Shared collection storage and immutable map-key text preserve independent
 snapshots on mutation.
 
+Scalar constants have a separate immutable store in each lexical scope and share
+bare-name resolution with functions. Declarations evaluate restricted scalar
+expressions in execution order and commit only on success. Scope recycling clears
+constant stores; captured scopes and isolated module roots retain them for readers.
 
 Tracing reclaims unreachable captured scopes and script-object cycles. Active
 calls, cached modules and host-retained values remain roots. Opaque native

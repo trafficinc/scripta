@@ -38,6 +38,12 @@ single subject evaluation, label side effects, block scopes, nested control flow
 finally cleanup, budgets, cancellation, checking and LF/CRLF formatting. Run
 `examples/switch.scripta` for grouped command values and a default arm.
 
+Scalar constants are covered by parser statement tests and the `constants`
+integration targets in `scr-runtime` and `scr-cli`. They exercise lexical capture,
+module isolation, duplicate names, failed initialization, strict operators, value
+limits, cancellation and LF/CRLF formatting. Run `examples/constants.scripta` for
+derived constants and access from a function.
+
 Dynamic members are covered by parser tests and the `dynamic_members` integration
 targets in `scr-runtime` and `scr-cli`. They check evaluation order, changing names
 at one call site, bound receivers, native policies, failed writes, byte limits,

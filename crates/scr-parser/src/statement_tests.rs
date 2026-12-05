@@ -9,6 +9,44 @@ fn errors(source: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
+fn constants_require_bare_names_and_scalar_expressions() {
+    let parsed = program("const MAX_RETRIES = (2 + 1) * BASE; const mixedCase = !false;");
+    let StatementKind::Const { name, initializer } = &parsed.statements[0].kind else {
+        panic!()
+    };
+    assert_eq!(name.name, "MAX_RETRIES");
+    assert!(matches!(initializer.kind, ExprKind::Binary(..)));
+    for source in [
+        "const $MAX = 1;",
+        "const MAX;",
+        "const MAX = ;",
+        "const MAX = 1",
+        "const MAX = $value;",
+        "const MAX = f();",
+        "const MAX = [1];",
+        "const MAX = ['a' => 1];",
+        "const MAX = new Box();",
+        "const MAX = function () {};",
+        "const MAX = ($x = 1);",
+        "const MAX = false && f();",
+        "const MAX = \"{$x}\";",
+        "const MAX = 'a' in 'abc';",
+        "MAX = 2;",
+        "MAX += 1;",
+        "MAX[0] = 1;",
+    ] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+    program("class Box { $const = 1; } $o->const;");
+}
+
+#[test]
+fn malformed_constants_recover_at_the_next_declaration() {
+    let diagnostics = errors("const A = ; const B = ; echo ;");
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+}
+
+#[test]
 fn dynamic_members_preserve_call_index_and_assignment_precedence() {
     let parsed = program(
         "$o->$method(1); $o->{$prefix . 'name'}; $o->$field[0] = 1; $o->{$names[0]}[] = 2;",

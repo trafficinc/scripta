@@ -9,6 +9,7 @@ pub(crate) fn validate(program: &Program) -> Vec<Diagnostic> {
 }
 fn scope(statements: &[Statement], errors: &mut Vec<Diagnostic>) {
     let mut names = HashSet::new();
+    let mut constants = HashSet::new();
     let mut classes = HashSet::new();
     for statement in statements {
         let type_name = match &statement.kind {
@@ -25,7 +26,7 @@ fn scope(statements: &[Statement], errors: &mut Vec<Diagnostic>) {
             }
         }
         if let StatementKind::Function(function) = &statement.kind {
-            if !names.insert(&function.name) {
+            if !names.insert(&function.name) || constants.contains(&function.name) {
                 errors.push(
                     Diagnostic::new(
                         format!("duplicate function declaration {}", function.name),
@@ -33,6 +34,17 @@ fn scope(statements: &[Statement], errors: &mut Vec<Diagnostic>) {
                     )
                     .with_code("E0301")
                     .with_help("rename or remove the duplicate function in this scope"),
+                );
+            }
+        }
+        if let StatementKind::Const { name, .. } = &statement.kind {
+            if !constants.insert(&name.name) || names.contains(&name.name) {
+                errors.push(
+                    Diagnostic::new(
+                        format!("duplicate constant or function declaration {}", name.name),
+                        name.span,
+                    )
+                    .with_code("E0301"),
                 );
             }
         }

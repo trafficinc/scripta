@@ -19,6 +19,7 @@ impl Parser<'_> {
             TokenKind::Foreach => "foreach",
             TokenKind::As => "as",
             TokenKind::Function => "function",
+            TokenKind::Const => "const",
             TokenKind::Class => "class",
             TokenKind::Private => "private",
             TokenKind::Readonly => "readonly",

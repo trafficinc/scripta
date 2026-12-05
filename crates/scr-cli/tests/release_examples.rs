@@ -64,6 +64,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         "html-escaping.scripta",
         "password-hashing.scripta",
         "variables.scripta",
+        "constants.scripta",
         "string-interpolation.scripta",
         "loops.scripta",
         "switch.scripta",
@@ -107,6 +108,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
     let dir = tempfile::tempdir().unwrap();
     for (name, expected) in [
         ("hello.scripta", "Hello, Scripta!\n"),
+        ("constants.scripta", "Maximum wait: 30 seconds\n"),
         ("loops.scripta", "1\n2\n3\n"),
         ("switch.scripta", "Starting\nStopping\nUnknown command\n"),
         (

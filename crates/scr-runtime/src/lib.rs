@@ -19,6 +19,7 @@ mod compact_call_tests;
 mod compact_frame_tests;
 #[cfg(test)]
 mod comprehension_tests;
+mod constants;
 mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
@@ -443,6 +444,7 @@ impl Runtime {
             "foreach",
             "as",
             "function",
+            "const",
             "class",
             "interface",
             "implements",
@@ -487,6 +489,12 @@ impl Runtime {
                     format!("namespace {namespace} is already a module alias"),
                 ));
             }
+        }
+        if self.environments.scope(0).constants.contains_key(&name) {
+            return Err(NativeError::new(
+                "RegistryError",
+                format!("name {name} is already a constant"),
+            ));
         }
         let functions = &mut self.environments.scope_mut(0).functions;
         if functions.contains_key(&name) {
@@ -764,6 +772,9 @@ impl Runtime {
     fn statement(&mut self, statement: &Statement, output: &mut dyn ScriptOutput) -> Result<()> {
         self.checkpoint(statement.span)?;
         match &statement.kind {
+            StatementKind::Const { name, initializer } => {
+                self.declare_constant(name, initializer, output)?;
+            }
             StatementKind::Class(class) => {
                 self.declare_class(class, statement.span)?;
                 self.check_class(&class.name.name, statement.span)?;
@@ -955,6 +966,11 @@ impl Runtime {
                     .scope(scope)
                     .functions
                     .contains_key(&declaration.name)
+                    || self
+                        .environments
+                        .scope(scope)
+                        .constants
+                        .contains_key(&declaration.name)
                 {
                     return self.fail(
                         format!(

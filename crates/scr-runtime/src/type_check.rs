@@ -213,6 +213,7 @@ impl Signature {
 struct Scope {
     variables: HashMap<String, Type>,
     functions: HashMap<String, Type>,
+    constants: HashMap<String, Type>,
     classes: HashMap<String, ClassDeclaration>,
     interfaces: HashMap<String, InterfaceDeclaration>,
     aliases: HashSet<String>,
@@ -337,7 +338,10 @@ impl Checker {
                     return None;
                 }
                 if function {
-                    scope.functions.get(name)
+                    scope
+                        .constants
+                        .get(name)
+                        .or_else(|| scope.functions.get(name))
                 } else {
                     scope.variables.get(name)
                 }
@@ -416,6 +420,23 @@ impl Checker {
                 scope.variables.insert(name, ty);
             }
             // Conditional declarations are callable only when every continuing path agrees.
+            let names: HashSet<_> = paths
+                .iter()
+                .flat_map(|p| p[i].constants.keys().cloned())
+                .collect();
+            for name in names {
+                let ty = paths
+                    .iter()
+                    .map(|p| {
+                        p[i].constants
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(Type::unknown)
+                    })
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap();
+                scope.constants.insert(name, ty);
+            }
             scope
                 .functions
                 .retain(|name, ty| paths.iter().all(|p| p[i].functions.get(name) == Some(ty)));
@@ -427,6 +448,14 @@ impl Checker {
 
     fn statement(&mut self, statement: &Statement) -> bool {
         match &statement.kind {
+            StatementKind::Const { name, initializer } => {
+                let ty = self.expression(initializer);
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .constants
+                    .insert(name.name.clone(), ty);
+            }
             StatementKind::Echo(expr) => {
                 let ty = self.expression(expr);
                 self.expect(&ty, &Type::of(Kind::String), expr.span, "echo");

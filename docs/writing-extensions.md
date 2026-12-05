@@ -73,6 +73,11 @@ limits names before formatting. Use a distinct `Namespace::function` name and
 propagate registration errors. Duplicate names raise RegistryError; discard a
 partially initialized runtime if registration fails.
 
+`const` is reserved and cannot be a native function name or namespace component.
+Native function registration also rejects a name already bound by a top-level
+script constant. Script constants use bare names and share name resolution with
+functions; a scalar constant shadowing a native function is not callable.
+
 Return `NativeError` for failures, with useful messages that omit credentials.
 The runtime supplies script source locations and traces. Custom error names are
 catchable without declaring script classes; `Interrupted` is reserved for
