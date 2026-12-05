@@ -97,6 +97,15 @@ builds. `scr-ext-curl` tests use local socket/TLS fixtures and may need sandbox
 approval. Run default and all-feature configurations sequentially, since CLI tests
 share executable paths. Native cURL library and bundled-source notices must be
 audited before distributing a cURL-enabled archive.
+
+Batch wrapper tests are in `scr-ext-curl --test curl batch_`; they cover admission,
+input ordering, response compatibility, exact/plus-one aggregate limits, retries,
+publication races, policy denial and cancellation. The existing stdlib HTTP suites
+also protect shared retry/response/download helpers. New examples are
+`examples/http-batch.scripta` and `examples/http-download-batch.scripta`.
+The extension now uses scr-stdlib as a normal dependency to share those policies;
+default CLI dependencies remain unchanged. tempfile is an existing test-only
+dependency, with no new package version pins.
 PostgreSQL is optional through `--features postgres`; its [driver guide](postgres.md)
 describes isolated SCRAM/TLS fixture tests and the common contract run under both drivers.
 Test PostgreSQL-only source builds alongside the default/minimal/all-feature variants.

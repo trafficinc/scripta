@@ -14,12 +14,23 @@ default builds omit them and their native dependencies:
 | --- | --- |
 | Blocking cURL | `curl_init()`, `curl_setopt()`, `curl_setopt_array()`, `curl_exec()`, `curl_errno()`, `curl_error()`, `curl_getinfo()`, `curl_close()` |
 | Concurrent cURL | `curl_multi_init()`, `curl_multi_add_handle()`, `curl_multi_exec()`, `curl_multi_select()`, `curl_multi_info_read()`, `curl_multi_getcontent()`, `curl_multi_remove_handle()`, `curl_multi_close()` |
+| cURL HTTP wrappers | `Http::batch(requests: list, options = []): list`, `Http::downloadBatch(jobs: list, options = []): list` |
 
 Both enforce `http.request`, verified TLS, bounded buffers and runtime ownership.
 Bodies are bytes; text conversion is explicit. `curl_multi_exec()` returns the
 running transfer count. See [cURL](curl.md) for signatures, supported constants,
 host ceilings, lifecycle and differences from PHP. Existing `Http::*` APIs do not
 require the cURL feature.
+
+The two batch wrappers require it. They admit requests with bounded concurrency,
+reuse HTTP response/retry/download helpers, and return input-ordered records with
+`ok`, `response`, `error`, and `attempts`. `Http::batch` success contains the standard
+HttpResponse; download success contains status, headers and bytesWritten. Item
+errors carry kind/message/code/status. Options use existing camelCase names
+(`timeoutMs`, `maxRedirects`, `retry`) plus `concurrency`, `failFast` and
+`maxTotalBytes`. Downloads preflight destinations and publish without overwriting;
+resource/policy/cancellation failures abort rather than becoming item errors.
+See [batch contracts and limits](curl.md#http-batch-wrappers).
 
 The standard library registers functions through the public runtime native API.
 Scalar built-ins take exactly one positional argument. Invalid counts, types, and

@@ -1,0 +1,24 @@
+$args = Cli::args();
+if (len($args) < 2) {
+    echo "Usage: scripta http-download-batch.scripta DIRECTORY URL [URL ...]\n";
+    exit(2);
+}
+$jobs = [];
+$index = 0;
+foreach (List::slice($args, 1) as $url) {
+    $jobs[] = ["url" => $url, "destination" => Path::join($args[0], str($index) . ".bin")];
+    $index += 1;
+}
+$results = Http::downloadBatch($jobs, ["concurrency" => 5]);
+$failed = false;
+foreach ($results as $result) {
+    if ($result["ok"]) {
+        echo "saved " . str($result["response"]["bytesWritten"]) . " bytes\n";
+    } else {
+        echo $result["error"]["kind"] . ": " . $result["error"]["message"] . "\n";
+        $failed = true;
+    }
+}
+if ($failed) {
+    exit(1);
+}

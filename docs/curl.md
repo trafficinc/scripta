@@ -1,8 +1,9 @@
 # Optional cURL extension
 
 The `curl` Cargo feature adds PHP-style blocking easy handles and concurrent multi
-handles through libcurl. It is **not enabled by default**. The existing `Http::*`
-standard library remains available without it. This is a focused HTTP/HTTPS API,
+handles through libcurl, plus `Http::batch` and `Http::downloadBatch` wrappers.
+It is **not enabled by default**. Existing single-request `Http` APIs remain
+available without it. This is a focused HTTP/HTTPS API,
 not full PHP cURL compatibility.
 
 ## Build and discover
@@ -18,7 +19,7 @@ The CLI feature is `curl = ["dep:scr-ext-curl"]`; default features remain
 `["sqlite"]`. `--no-default-features --features curl` enables cURL without SQLite.
 Disabled builds register neither cURL functions nor constants and do not link the
 cURL dependency. Discovery reports extension `curl`, its API version and capabilities
-`easy`, `multi`, `http`, `https`. Package requirements can request it:
+`easy`, `multi`, `http`, `https`, `http.batch`, `http.downloadBatch`. Package requirements can request it:
 
 ```toml
 [extensions]
@@ -31,6 +32,108 @@ Installing a script package cannot install native extensions. Embedders call
 registration. Registration adds signatures and constants without network I/O or
 creating libcurl handles. Handles and native drivers are created lazily by script
 calls. A shared CLI registrar supplies checking, execution, test and web workers.
+
+Hosts using custom standard-library policies must instead use
+`register_with_batch_config(runtime, curl_options, BatchConfig { http, filesystem,
+..Default::default() })`, passing the same HTTP ceilings and filesystem policy
+used for `scr_stdlib::register_with_options`. Policies are explicit host settings,
+not discovered from an existing runtime registration. The default registrars use
+default policies; configured root validation may inspect the filesystem.
+
+## HTTP batch wrappers
+
+These wrappers use the same Rust cURL driver directly, without invoking script
+`curl_*` functions. Both block the calling interpreter while their requests overlap.
+
+| Function | Behavior |
+| --- | --- |
+| `Http::batch(requests: list, options = []): list` | URL strings or request maps; return input-ordered result records using the standard `HttpResponse` object. |
+| `Http::downloadBatch(jobs: list, options = []): list` | GET job maps with `url` and `destination`; return input-ordered records containing the standard download metadata. |
+
+```scripta
+$results = Http::batch([
+    "https://example.com",
+    ["url" => "https://example.org", "method" => "HEAD"],
+    ["url" => "https://example.net", "method" => "POST", "body" => "hello"]
+], ["concurrency" => 5, "timeoutMs" => 10000]);
+foreach ($results as $result) {
+    if ($result["ok"]) {
+        echo str($result["response"]->status) . "\n";
+    } else {
+        echo $result["error"]["kind"] . "\n";
+    }
+}
+```
+
+Each record contains `ok: bool`, `response`, `error`, `attempts: int`:
+
+- Batch success: `response: HttpResponse`, `error: null`. Its headers, body,
+  durationMs, `ok()`, `text()`, `bytes()` and `json()` behave like the existing HTTP
+  API. Duration includes retries/backoff. HTTP 4xx/5xx still produce a response;
+  record `ok` means transfer success, while `response->ok()` tests HTTP success.
+- Download success: `response` is `["status" => int, "headers" => map,
+  "bytesWritten" => int]`, `error: null`.
+- Item failure: `response: null`, `error` is a map containing `kind: string`,
+  `message: string`, `code: int` (libcurl code, zero for local failures), and
+  `status: int` (HTTP status when available, zero for local publication failures).
+  Downloads treat non-2xx HTTP statuses as HttpStatusError. Invalid UTF-8 text
+  responses become EncodingError records; choose `responseType = "bytes"` for
+  binary data. Ordinary transport/timeouts become typed error records.
+
+Shared options are `concurrency` (default min(8, host handle ceiling)), `failFast`
+(bool, false), and `maxTotalBytes` (nonnegative int, at most the host batch ceiling).
+Concurrency is an upper bound: fewer available native handle permits may lower it.
+Only admitted transfers create handles; completed/retrying requests release them.
+Results retain input order regardless of completion order.
+
+Existing HTTP option names also apply: `timeoutMs`, `maxBodyBytes`, `maxRedirects`,
+`headers` (string-to-string map or empty list), `body` (UTF-8 string or bytes),
+`responseType` (`"text"` default or `"bytes"`), and `retry`. They supply batch-wide
+defaults; request map fields override them. Request maps add `url` and `method`
+(default GET). Download maps add `destination` and only accept GET. Files always
+contain binary wire bodies, independent of responseType. Cookies, multipart
+objects and unknown options are rejected; existing single-request APIs provide
+cookie/multipart functionality. Transport-managed cURL header restrictions apply.
+
+Retries use the existing shape, e.g. `"retry" => ["maxRetries" => 2,
+"backoffMs" => 100, "maxBackoffMs" => 1000]`. Positive retries require GET, HEAD or
+OPTIONS. The same retryable statuses (408, 429, 500, 502, 503, 504), connection
+failures, bounded exponential backoff and Retry-After rules apply. Backoff frees
+handle permits for other ready requests. Each item's timeout begins at admission
+and includes all attempts/backoff/redirects; queued items have not started their
+timeout. Redirect counts span retries. maxRedirects defaults to the minimum host
+HTTP/cURL ceiling; zero disables following. Enhanced HTTP redirect protections
+strip credentials on every hop and reject cross-origin body forwarding.
+Publication is a separate filesystem phase after response EOF; transfer timeouts
+do not include the final publication phase. Cancellation checks still apply.
+
+Malformed options/requests, destination conflicts, denied policy, cancellation and
+resource ceilings abort the whole call. They never become ordinary failed items.
+`failFast: true` also raises the first observed item failure and drops outstanding
+transfers; completed side effects are not rolled back.
+
+Downloads validate every destination before issuing requests: permissions, allowed
+roots, parents, existing names (including symlinks), and canonical-parent duplicate
+names. macOS/Windows conservatively reject case-folded name collisions. Native
+no-clobber publication also protects aliases/races the preflight cannot identify.
+Transfers and aggregate metadata/body budgeting finish before any destination is
+published. Files use the same temporary-file, sync, policy recheck and no-overwrite
+publication as `Http::download`. Cancellation/fatal limits before publication leave
+destinations unchanged. Publication failures become per-item errors; each file is
+atomic, and the batch is not a filesystem transaction. Earlier successfully
+published files can remain after a later publication failure or cancellation.
+
+`BatchConfig` provides host HTTP/filesystem settings, `max_items` (default 1024),
+and `max_total_bytes` (32 MiB). Neither script options nor per-item options can
+raise host HTTP/cURL ceilings. The aggregate result budget includes list/map/key
+slots, response headers/bodies, and buffered download bodies plus reserved error
+metadata. Queued request storage has a separate bound of the same host ceiling.
+The native driver's retained-transfer buffer ceiling also applies. These are
+logical limits, not a heap cap. This first version buffers bounded downloads;
+it is not an incremental streaming pool.
+
+Runnable examples: [batch requests](../examples/http-batch.scripta) and
+[batch downloads](../examples/http-download-batch.scripta).
 
 The Rust `curl` crate wraps native libcurl. The dependency build uses the platform
 libcurl where available, otherwise its bundled source; source builds may require

@@ -91,6 +91,9 @@ pub(crate) struct Request {
     pub method: String,
     pub body: Rc<[u8]>,
     pub nobody: bool,
+    pub capture_headers: bool,
+    pub strict_redirects: bool,
+    pub body_limit: usize,
 }
 impl Request {
     pub fn empty() -> Self {
@@ -106,6 +109,9 @@ impl Request {
             method: String::new(),
             body: Rc::from([]),
             nobody: false,
+            capture_headers: false,
+            strict_redirects: false,
+            body_limit: 0,
         }
     }
     pub fn new(host: &CurlOptions) -> Self {
@@ -114,6 +120,7 @@ impl Request {
             connect_timeout: host.timeout,
             redirects: host.max_redirects,
             method: "GET".into(),
+            body_limit: host.max_body_bytes,
             ..Self::empty()
         }
     }

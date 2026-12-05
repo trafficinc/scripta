@@ -467,6 +467,368 @@ fn registration_is_pure_and_constants_reject_duplicate_registration() {
 }
 
 #[test]
+fn batch_overlaps_bounds_admission_preserves_order_and_http_response_methods() {
+    let current = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active = current.clone();
+    let maximum = peak.clone();
+    let server = Server::new(move |request| {
+        let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+        maximum.fetch_max(count, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(25));
+        active.fetch_sub(1, Ordering::SeqCst);
+        if request.starts_with(b"GET /missing ") {
+            response(404, "X-Repeat: a\r\nX-Repeat: b\r\n", b"missing")
+        } else {
+            response(200, "Content-Type: application/json\r\n", b"{\"value\":42}")
+        }
+    });
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    let output = run(&mut runtime, r#"
+        $results=Http::batch([$url,$url.'/missing',$url,$url,$url],['concurrency'=>2]);
+        $first=$results[0]['response'];$json=$first->json();echo str($json['value']);
+        $status=$results[1]['response']->status;$ok=$results[1]['ok'];$httpOk=$results[1]['response']->ok();
+        $repeat=$results[1]['response']->headers['x-repeat'];$last=$results[4]['response']->text();
+    "#).unwrap();
+    assert_eq!(output, b"42");
+    assert_eq!(runtime.get_global("status"), Some(&Value::Int(404)));
+    assert_eq!(runtime.get_global("ok"), Some(&Value::Bool(true)));
+    assert_eq!(runtime.get_global("httpOk"), Some(&Value::Bool(false)));
+    assert_eq!(
+        runtime.get_global("repeat"),
+        Some(&Value::list(vec![
+            Value::String("a".into()),
+            Value::String("b".into())
+        ]))
+    );
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn batch_mixed_requests_errors_and_retry_policy_match_http() {
+    let retries = Arc::new(AtomicUsize::new(0));
+    let attempts = retries.clone();
+    let server = Server::new(move |request| {
+        if request.starts_with(b"GET /retry ") && attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            response(503, "Retry-After: 0\r\n", b"retry")
+        } else if request.starts_with(b"GET /binary ") {
+            response(200, "", b"\xff")
+        } else if request.starts_with(b"GET /disconnect ") {
+            vec![]
+        } else {
+            response(200, "", request)
+        }
+    });
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    run(&mut runtime, r#"
+        $results=Http::batch([
+            ['url'=>$url.'/retry','retry'=>['maxRetries'=>2,'backoffMs'=>0]],
+            ['url'=>$url.'/echo','method'=>'POST','body'=>'payload','headers'=>['X-Example'=>'yes']],
+            $url.'/disconnect',$url.'/binary',
+            ['url'=>$url.'/binary','responseType'=>'bytes']
+        ],['concurrency'=>2]);
+        $attempts=$results[0]['attempts'];$body=$results[1]['response']->text();
+        $connection=$results[2]['error']['kind'];$encoding=$results[3]['error']['kind'];
+        $binary=$results[4]['response']->bytes();
+    "#).unwrap();
+    assert_eq!(runtime.get_global("attempts"), Some(&Value::Int(2)));
+    let Some(Value::String(body)) = runtime.get_global("body") else {
+        panic!()
+    };
+    assert!(body.starts_with("POST /echo HTTP/1.1"));
+    assert!(body.ends_with("payload"));
+    assert!(body.contains("X-Example: yes"));
+    assert_eq!(
+        runtime.get_global("connection"),
+        Some(&Value::String("ConnectionError".into()))
+    );
+    assert_eq!(
+        runtime.get_global("encoding"),
+        Some(&Value::String("EncodingError".into()))
+    );
+    assert_eq!(
+        runtime.get_global("binary"),
+        Some(&Value::Bytes(Rc::from(&b"\xff"[..])))
+    );
+    let error = run(
+        &mut runtime,
+        "Http::batch([['url'=>$url,'method'=>'POST']],['retry'=>['maxRetries'=>1]]);",
+    )
+    .unwrap_err();
+    assert!(error.message.contains("positive retries"));
+}
+
+#[test]
+fn batch_timeouts_fail_fast_and_resource_limits_preserve_assignments() {
+    let server = Server::new(routes);
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    run(&mut runtime, "$results=Http::batch([$url.'/slow',$url],['timeoutMs'=>20]);$error=$results[0]['error']['kind'];$other=$results[1]['ok'];").unwrap();
+    assert_eq!(
+        runtime.get_global("error"),
+        Some(&Value::String("TimeoutError".into()))
+    );
+    assert_eq!(runtime.get_global("other"), Some(&Value::Bool(true)));
+    let error=run(&mut runtime,"$preserved='old';$preserved=Http::batch([$url.'/slow',$url],['timeoutMs'=>10,'failFast'=>true]);").unwrap_err();
+    assert!(error.message.contains("TimeoutError"));
+    assert_eq!(
+        runtime.get_global("preserved"),
+        Some(&Value::String("old".into()))
+    );
+    let error = run(
+        &mut runtime,
+        "Http::batch([$url.'/five'],['maxBodyBytes'=>4]);",
+    )
+    .unwrap_err();
+    assert!(error.message.contains("CurlLimitError"));
+    for source in [
+        "Http::batch([$url],['concurrency'=>0]);",
+        "Http::batch([$url],['retries'=>1]);",
+        "Http::batch([$url],['follow_redirects'=>true]);",
+        "Http::batch([$url,['url'=>'file:///bad']]);",
+    ] {
+        assert!(run(&mut runtime, source).is_err(), "{source}");
+    }
+    run(&mut runtime, "$empty=Http::batch([]);").unwrap();
+    assert_eq!(runtime.get_global("empty"), Some(&Value::list(vec![])));
+}
+
+#[test]
+fn batch_downloads_publish_binary_files_and_preflight_all_destinations() {
+    let server = Server::new(routes);
+    let directory = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    runtime
+        .set_global(
+            "directory",
+            Value::String(directory.path().to_str().unwrap().replace('\\', "/")),
+        )
+        .unwrap();
+    run(
+        &mut runtime,
+        r#"
+        $results=Http::downloadBatch([
+            ['url'=>$url.'/binary','destination'=>$directory.'/a.bin'],
+            ['url'=>$url.'/error','destination'=>$directory.'/bad.bin'],
+            ['url'=>$url.'/one','destination'=>$directory.'/b.bin']
+        ],['concurrency'=>2]);
+        $bytes=$results[0]['response']['bytesWritten'];$bad=$results[1]['error']['kind'];
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(directory.path().join("a.bin")).unwrap(),
+        b"\0\xff"
+    );
+    assert_eq!(
+        std::fs::read(directory.path().join("b.bin")).unwrap(),
+        b"one"
+    );
+    assert!(!directory.path().join("bad.bin").exists());
+    assert_eq!(runtime.get_global("bytes"), Some(&Value::Int(2)));
+    assert_eq!(
+        runtime.get_global("bad"),
+        Some(&Value::String("HttpStatusError".into()))
+    );
+    for jobs in [
+        "[['url'=>$url,'destination'=>$directory.'/new'],['url'=>$url,'destination'=>$directory.'/a.bin']]",
+        "[['url'=>$url,'destination'=>$directory.'/same'],['url'=>$url,'destination'=>$directory.'/./same']]",
+    ] {
+        assert!(run(&mut runtime, &format!("Http::downloadBatch({jobs});")).is_err());
+        assert!(!directory.path().join("new").exists());
+        assert!(!directory.path().join("same").exists());
+    }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn batch_download_policies_aggregate_limits_and_cancellation_leave_no_files() {
+    use scr_stdlib::FilesystemPolicy;
+    let server = Server::new(routes);
+    let directory = tempfile::tempdir().unwrap();
+    let options = RuntimeOptions {
+        context: scr_runtime::ContextOptions {
+            working_directory: directory.path().to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut runtime = Runtime::with_options(options.clone());
+    scr_ext_curl::register_with_batch_config(
+        &mut runtime,
+        CurlOptions::default(),
+        scr_ext_curl::BatchConfig {
+            filesystem: FilesystemPolicy {
+                roots: Some(vec![directory.path().to_owned()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    set_url(&mut runtime, &server.url);
+    assert!(
+        run(
+            &mut runtime,
+            "Http::downloadBatch([['url'=>$url,'destination'=>'../outside-batch.bin']]);"
+        )
+        .unwrap_err()
+        .message
+        .contains("PermissionError")
+    );
+    assert!(
+        run(
+            &mut runtime,
+            "Http::downloadBatch([['url'=>$url,'destination'=>'a.bin']],['maxTotalBytes'=>64]);"
+        )
+        .unwrap_err()
+        .message
+        .contains("HttpBatchLimitError")
+    );
+    assert!(run(&mut runtime,"Http::downloadBatch([['url'=>$url.'/five','destination'=>'a.bin']],['maxBodyBytes'=>4]);").is_err());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            directory.path().join("target"),
+            directory.path().join("link"),
+        )
+        .unwrap();
+        assert!(
+            run(
+                &mut runtime,
+                "Http::downloadBatch([['url'=>$url,'destination'=>'link']]);"
+            )
+            .is_err()
+        );
+        assert!(!directory.path().join("target").exists());
+        std::fs::remove_file(directory.path().join("link")).unwrap();
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut runtime = Runtime::with_options(RuntimeOptions {
+        interrupt_flag: Some(flag.clone()),
+        ..options
+    });
+    scr_ext_curl::register(&mut runtime).unwrap();
+    set_url(&mut runtime, &server.url);
+    let interrupt = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(40));
+        flag.store(true, Ordering::Relaxed);
+    });
+    assert!(run(&mut runtime,"Http::downloadBatch([['url'=>$url.'/slow','destination'=>'a.bin'],['url'=>$url,'destination'=>'b.bin']]);").unwrap_err().message.contains("interrupted"));
+    interrupt.join().unwrap();
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn batch_exact_result_budget_item_limit_and_native_permits_are_enforced() {
+    use scr_runtime::MapKey;
+    let server = Server::new(routes);
+    let mut runtime = runtime(CurlOptions {
+        max_handles: 1,
+        ..Default::default()
+    });
+    set_url(&mut runtime, &server.url);
+    let slot = std::mem::size_of::<Value>();
+    let key = MapKey::LOGICAL_BYTES;
+    let headers = slot + 2 * (key + 2 * slot) + "content-length".len() + 1 + "connection".len() + 5;
+    let envelope = slot + 4 * (key + slot) + "okresponseerrorattempts".len();
+    let exact = slot + envelope + headers + 4;
+    runtime
+        .set_global("exact", Value::Int(exact as i64))
+        .unwrap();
+    run(
+        &mut runtime,
+        "$results=Http::batch([$url.'/four'],['maxTotalBytes'=>$exact]);",
+    )
+    .unwrap();
+    let error = run(
+        &mut runtime,
+        "Http::batch([$url.'/four'],['maxTotalBytes'=>$exact-1]);",
+    )
+    .unwrap_err();
+    assert!(error.message.contains("HttpBatchLimitError"), "{error}");
+    run(&mut runtime,"$held=curl_init();$limited=false;try{Http::batch([$url]);}catch(CurlLimitError $e){$limited=true;}curl_close($held);$results=Http::batch([$url,$url,$url]);$count=len($results);").unwrap();
+    assert_eq!(runtime.get_global("limited"), Some(&Value::Bool(true)));
+    assert_eq!(runtime.get_global("count"), Some(&Value::Int(3)));
+    let mut runtime = Runtime::new();
+    scr_ext_curl::register_with_batch_config(
+        &mut runtime,
+        CurlOptions::default(),
+        scr_ext_curl::BatchConfig {
+            max_items: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    set_url(&mut runtime, &server.url);
+    run(&mut runtime, "$results=Http::batch([$url,$url]);").unwrap();
+    assert!(
+        run(&mut runtime, "Http::batch([$url,$url,$url]);")
+            .unwrap_err()
+            .message
+            .contains("HttpBatchLimitError")
+    );
+}
+
+#[test]
+fn batch_retries_share_deadlines_redirect_limits_and_respect_retry_after() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    let server = Server::new(move |request| {
+        if request.starts_with(b"GET /start ") {
+            response(302, "Location: /retry\r\n", b"")
+        } else if request.starts_with(b"GET /long ") {
+            requests.fetch_add(1, Ordering::SeqCst);
+            response(503, "Retry-After: 31\r\n", b"busy")
+        } else {
+            requests.fetch_add(1, Ordering::SeqCst);
+            response(503, "Retry-After: 1\r\n", b"busy")
+        }
+    });
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    run(&mut runtime,"$results=Http::batch([$url.'/start'],['maxRedirects'=>1,'retry'=>['maxRetries'=>2,'backoffMs'=>0],'timeoutMs'=>1500]);$kind=$results[0]['error']['kind'];$attempts=$results[0]['attempts'];").unwrap();
+    assert_eq!(
+        runtime.get_global("kind"),
+        Some(&Value::String("RedirectError".into()))
+    );
+    assert_eq!(runtime.get_global("attempts"), Some(&Value::Int(2)));
+    run(&mut runtime,"$results=Http::batch([$url.'/long'],['retry'=>['maxRetries'=>2,'backoffMs'=>0]]);$attempts=$results[0]['attempts'];$status=$results[0]['response']->status;").unwrap();
+    assert_eq!(runtime.get_global("attempts"), Some(&Value::Int(1)));
+    assert_eq!(runtime.get_global("status"), Some(&Value::Int(503)));
+}
+
+#[test]
+fn batch_download_race_preserves_existing_file_and_reports_publication_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("race.bin");
+    let target = destination.clone();
+    let server = Server::new(move |_| {
+        std::fs::write(&target, b"existing").unwrap();
+        response(200, "", b"new")
+    });
+    let mut runtime = runtime(CurlOptions::default());
+    set_url(&mut runtime, &server.url);
+    runtime
+        .set_global(
+            "destination",
+            Value::String(destination.to_str().unwrap().replace('\\', "/")),
+        )
+        .unwrap();
+    run(&mut runtime,"$results=Http::downloadBatch([['url'=>$url,'destination'=>$destination]]);$kind=$results[0]['error']['kind'];").unwrap();
+    assert_eq!(
+        runtime.get_global("kind"),
+        Some(&Value::String("AlreadyExistsError".into()))
+    );
+    assert_eq!(std::fs::read(destination).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn exact_header_request_and_logical_value_limits_include_payloads() {
     let empty = response(200, "", b"");
     let header_size = empty.len();

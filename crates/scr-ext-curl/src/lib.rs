@@ -1,7 +1,9 @@
 //! Optional, bounded PHP-style cURL easy and multi APIs.
 #![forbid(unsafe_code)]
 
+mod batch;
 mod options;
+pub use batch::BatchConfig;
 mod transfer;
 
 use options::Request;
@@ -18,7 +20,15 @@ use std::{
 use transfer::{Driver, Response};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CAPABILITIES: &[&str] = &["easy", "multi", "http", "https"];
+pub const CAPABILITIES: &[&str] = &[
+    "easy",
+    "multi",
+    "http",
+    "https",
+    "http.batch",
+    "http.downloadBatch",
+];
+pub const HTTP_FUNCTIONS: &[&str] = &["Http::batch", "Http::downloadBatch"];
 pub const FUNCTIONS: &[&str] = &[
     "curl_init",
     "curl_setopt",
@@ -71,6 +81,32 @@ struct Host {
     buffered: Rc<Cell<usize>>,
     handles: RefCell<Vec<Weak<Easy>>>,
     multis: RefCell<Vec<Weak<Multi>>>,
+}
+impl Host {
+    fn available_handles(&self) -> usize {
+        let mut handles = self.handles.borrow_mut();
+        handles.retain(|h| h.upgrade().is_some_and(|h| !h.closed.get()));
+        self.options.max_handles.saturating_sub(handles.len())
+    }
+    fn create_easy(
+        &self,
+        context: &RuntimeContext<'_>,
+        request: Request,
+    ) -> NativeResult<Rc<Easy>> {
+        if self.available_handles() == 0 {
+            return Err(limit("cURL easy handle limit exceeded"));
+        }
+        payload(context, request.bytes())?;
+        let handle = Rc::new(Easy {
+            owner: self.owner.clone(),
+            request: RefCell::new(request),
+            response: Rc::new(RefCell::new(Response::new(self.buffered.clone()))),
+            member: RefCell::new(Weak::new()),
+            closed: Cell::new(false),
+        });
+        self.handles.borrow_mut().push(Rc::downgrade(&handle));
+        Ok(handle)
+    }
 }
 struct Easy {
     owner: Rc<()>,
@@ -213,7 +249,16 @@ pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
 }
 /// Register host ceilings once; scripts cannot raise these limits.
 pub fn register_with_options(runtime: &mut Runtime, options: CurlOptions) -> NativeResult<()> {
+    register_with_batch_config(runtime, options, BatchConfig::default())
+}
+/// Hosts should pass the same HTTP ceilings and filesystem policy as their stdlib.
+pub fn register_with_batch_config(
+    runtime: &mut Runtime,
+    options: CurlOptions,
+    config: BatchConfig,
+) -> NativeResult<()> {
     options.validate()?;
+    let config = config.prepare()?;
     for name in OPTION_NAMES {
         runtime.register_constant(*name, Value::String((*name).into()))?;
     }
@@ -268,6 +313,7 @@ pub fn register_with_options(runtime: &mut Runtime, options: CurlOptions) -> Nat
             }),
         )?;
     }
+    batch::register(runtime, host, config)?;
     Ok(())
 }
 
@@ -305,24 +351,14 @@ fn dispatch(
 ) -> NativeResult {
     match name {
         "curl_init" => {
-            let mut handles = host.handles.borrow_mut();
-            handles.retain(|h| h.upgrade().is_some_and(|h| !h.closed.get()));
-            if handles.len() >= host.options.max_handles {
+            if host.available_handles() == 0 {
                 return Err(limit("cURL easy handle limit exceeded"));
             }
             let mut request = Request::new(&host.options);
             if let Some(Value::String(url)) = args.first() {
                 request.set("CURLOPT_URL", &Value::String(url.clone()), &host.options)?;
             }
-            payload(context, request.bytes())?;
-            let handle = Rc::new(Easy {
-                owner: host.owner.clone(),
-                request: RefCell::new(request),
-                response: Rc::new(RefCell::new(Response::new(host.buffered.clone()))),
-                member: RefCell::new(Weak::new()),
-                closed: Cell::new(false),
-            });
-            handles.push(Rc::downgrade(&handle));
+            let handle = host.create_easy(context, request)?;
             Ok(Value::NativeObject(Rc::new(EasyObject(handle))))
         }
         "curl_multi_init" => {

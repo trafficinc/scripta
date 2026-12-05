@@ -1,0 +1,13 @@
+$urls = Cli::args();
+if (len($urls) === 0) {
+    echo "Usage: scripta http-batch.scripta URL [URL ...]\n";
+    exit(2);
+}
+$results = Http::batch($urls, ["concurrency" => 5, "timeoutMs" => 10000, "responseType" => "bytes"]);
+foreach ($results as $result) {
+    if ($result["ok"]) {
+        echo str($result["response"]->status) . "\n";
+    } else {
+        echo $result["error"]["kind"] . ": " . $result["error"]["message"] . "\n";
+    }
+}

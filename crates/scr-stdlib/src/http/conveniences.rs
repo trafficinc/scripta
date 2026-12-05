@@ -1,12 +1,12 @@
 use super::*;
 #[derive(Clone)]
-pub(super) struct Retry {
+pub struct Retry {
     pub max: u32,
     backoff: Duration,
     maximum: Duration,
 }
 impl Retry {
-    pub(super) fn parse(value: &Value) -> NativeResult<Self> {
+    pub fn parse(value: &Value) -> NativeResult<Self> {
         let Value::Map(entries) = value else {
             return Err(NativeError::type_error("retry must be a map"));
         };
@@ -42,10 +42,20 @@ impl Retry {
         Ok(result)
     }
     fn delay(&self, attempt: u32, headers: &http::HeaderMap) -> Option<Duration> {
-        let exponential = self.backoff.saturating_mul(1 << attempt).min(self.maximum);
-        let retry_after = headers
-            .get(http::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
+        self.delay_for(
+            attempt,
+            headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+        )
+    }
+    /// Delay before retry number `attempt + 1`, honoring a bounded Retry-After.
+    pub fn delay_for(&self, attempt: u32, retry_after: Option<&str>) -> Option<Duration> {
+        let exponential = self
+            .backoff
+            .saturating_mul(1u32.checked_shl(attempt).unwrap_or(u32::MAX))
+            .min(self.maximum);
+        let retry_after = retry_after
             .and_then(|value| {
                 if value.bytes().all(|b| b.is_ascii_digit()) && !value.is_empty() {
                     // Overflow means an unhonorably long delay, never immediate retry.
@@ -61,12 +71,19 @@ impl Retry {
         let delay = exponential.max(retry_after);
         (delay <= self.maximum).then_some(delay)
     }
+    /// Retries must not replay methods with application-visible side effects.
+    pub fn validate_method(&self, method: &str) -> NativeResult<()> {
+        if self.max > 0 && !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+            return Err(NativeError::type_error(
+                "positive retries require GET, HEAD, or OPTIONS",
+            ));
+        }
+        Ok(())
+    }
 }
 pub(super) fn validate_method(method: &http::Method, retry: Option<&Retry>) -> NativeResult<()> {
-    if retry.is_some_and(|r| r.max > 0) && !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
-        return Err(NativeError::type_error(
-            "positive retries require GET, HEAD, or OPTIONS",
-        ));
+    if let Some(retry) = retry {
+        retry.validate_method(method.as_str())?;
     }
     Ok(())
 }

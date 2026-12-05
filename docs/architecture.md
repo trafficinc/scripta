@@ -90,6 +90,13 @@ execution. Transfer state remains runtime-local; native callbacks collect bounde
 bytes without executing script code. Explicit redirect validation, shared retained
 buffer accounting and execution cleanup live in `scr-ext-curl`, outside the runtime
 and existing standard-library HTTP backend. The default CLI graph excludes cURL.
+
+Its feature-gated `Http::batch` and `Http::downloadBatch` wrappers schedule directly
+on the same driver, release completed handle permits and keep results in input
+order. Standard-library HTTP helpers supply HttpResponse construction, retry rules
+and policy-aware download publication. Buffered downloads are published after
+transfer/result-budget checks; a batch is not a filesystem transaction. Custom
+embedding hosts explicitly pass matching HTTP/filesystem policy to both registrars.
 Discovery reads registered version/capability metadata without I/O. See
 [database connectors](database-connectors.md).
 

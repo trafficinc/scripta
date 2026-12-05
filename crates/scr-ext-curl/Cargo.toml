@@ -8,10 +8,11 @@ license.workspace = true
 [dependencies]
 curl = "=0.4.51"
 scr-runtime.workspace = true
+scr-stdlib.workspace = true
 url = "=2.5.9"
 
 [dev-dependencies]
-scr-stdlib.workspace = true
+tempfile = "3.15"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 

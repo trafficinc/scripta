@@ -20,10 +20,11 @@ pub(crate) struct Response {
     pub done: bool,
     pub code: u32,
     pub message: String,
-    status: u32,
+    pub status: u32,
     url: String,
-    elapsed: f64,
-    redirects: u32,
+    pub elapsed: f64,
+    pub headers: Vec<(String, String)>,
+    pub redirects: u32,
     location: Option<String>,
     header_bytes: usize,
     fatal: Option<NativeError>,
@@ -40,6 +41,7 @@ impl Response {
             status: 0,
             url: String::new(),
             elapsed: 0.0,
+            headers: vec![],
             redirects: 0,
             location: None,
             header_bytes: 0,
@@ -65,6 +67,7 @@ impl Response {
         self.elapsed = 0.0;
         self.header_bytes = 0;
         self.fatal = None;
+        self.headers.clear();
     }
     pub fn bytes(&self) -> usize {
         self.body
@@ -72,6 +75,17 @@ impl Response {
             .saturating_add(self.url.len())
             .saturating_add(self.message.len())
             .saturating_add(self.location.as_ref().map_or(0, String::len))
+            .saturating_add(
+                self.headers
+                    .iter()
+                    .map(|(n, v)| 2 * std::mem::size_of::<String>() + n.len() + v.len())
+                    .sum::<usize>(),
+            )
+    }
+    pub fn take_body(&mut self) -> Rc<[u8]> {
+        self.budget
+            .set(self.budget.get().saturating_sub(self.body.len()));
+        std::mem::take(&mut self.body).into()
     }
     pub fn info(&self, field: Option<&Value>, context: &RuntimeContext<'_>) -> NativeResult {
         let get = |key: &str| -> NativeResult {
@@ -136,6 +150,7 @@ struct Collector {
     max_body: usize,
     max_headers: usize,
     max_buffered: usize,
+    capture_headers: bool,
 }
 impl Collector {
     fn cancelled(&self) -> bool {
@@ -177,8 +192,37 @@ impl Handler for Collector {
         // Informational responses have their own header blocks.
         if data.starts_with(b"HTTP/") {
             response.location = None;
+            response.headers.clear();
         }
         if let Some(colon) = data.iter().position(|b| *b == b':') {
+            if self.capture_headers {
+                let pair = std::str::from_utf8(data)
+                    .ok()
+                    .and_then(|line| line.split_once(':'));
+                let Some((name, value)) = pair else {
+                    response.fatal = Some(NativeError::new(
+                        "EncodingError",
+                        "HTTP response header is not ASCII text",
+                    ));
+                    return false;
+                };
+                let value = value.trim();
+                if !name.bytes().all(crate::options::token) || !value.is_ascii() {
+                    response.fatal = Some(NativeError::new(
+                        "EncodingError",
+                        "invalid HTTP response header",
+                    ));
+                    return false;
+                }
+                let add = 2 * std::mem::size_of::<String>() + name.len() + value.len();
+                if response.bytes().saturating_add(add) > response.max_payload {
+                    response.fatal = Some(limit("cURL response header value limit exceeded"));
+                    return false;
+                }
+                response
+                    .headers
+                    .push((name.to_ascii_lowercase(), value.into()));
+            }
             if data[..colon].eq_ignore_ascii_case(b"location") {
                 let Ok(location) = std::str::from_utf8(&data[colon + 1..]) else {
                     response.fatal =
@@ -302,9 +346,10 @@ impl Driver {
         let mut easy = Easy2::new(Collector {
             response: entry.easy.response.clone(),
             cancellation: context.cancellation.clone(),
-            max_body: host.max_body_bytes,
+            max_body: entry.request.body_limit.min(host.max_body_bytes),
             max_headers: host.max_header_bytes,
             max_buffered: host.max_buffered_bytes,
+            capture_headers: entry.request.capture_headers,
         });
         easy.url(&entry.request.url).map_err(transport)?;
         easy.proxy("").map_err(transport)?;
@@ -486,6 +531,24 @@ impl Driver {
         let current = validate_url(&entry.request.url)?;
         let next = crate::options::redirect_url(&current, &location)?;
         let mut request = entry.request.clone();
+        if request.strict_redirects {
+            if current.origin() != next.origin()
+                && !request.body.is_empty()
+                && !(matches!(response.status, 301 | 302) && request.method == "POST")
+                && !(response.status == 303 && request.method != "HEAD")
+            {
+                return Err(NativeError::new(
+                    "RedirectError",
+                    "cross-origin body forwarding is not supported",
+                ));
+            }
+            request.headers.retain(|h| {
+                !h.split_once(':').is_some_and(|(name, _)| {
+                    name.eq_ignore_ascii_case("authorization")
+                        || name.eq_ignore_ascii_case("cookie")
+                })
+            });
+        }
         if current.origin() != next.origin() {
             request.headers.clear();
         }
@@ -496,8 +559,10 @@ impl Driver {
             request.body = Rc::from([]);
             request.nobody = false;
             request.headers.retain(|h| {
-                !h.split_once(':')
-                    .is_some_and(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+                !h.split_once(':').is_some_and(|(n, _)| {
+                    n.eq_ignore_ascii_case("content-type")
+                        || (request.strict_redirects && n.eq_ignore_ascii_case("content-encoding"))
+                })
             });
         }
         request.url = next.into();

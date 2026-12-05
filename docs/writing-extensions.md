@@ -126,6 +126,20 @@ The optional [cURL extension](curl.md) uses this mechanism for stable string-val
 `CURLOPT_*` options. It registers through `scr-ext-curl`, enabled in the CLI with
 `curl = ["dep:scr-ext-curl"]`, leaving default builds free of libcurl dependencies.
 
+For its batch wrappers, custom hosts call `scr_ext_curl::register_with_batch_config`
+and pass `BatchConfig.http` and `.filesystem` matching their `StdlibOptions`.
+`scr_stdlib::http::RetryPolicy` exposes `parse`, `validate_method` and `delay_for`
+for transport-independent retry rules; delays honor bounded Retry-After values.
+`scr_stdlib::http::response_value(context, status, headers, body, binary, duration_ms)`
+validates native response metadata and builds the standard HttpResponse object.
+Header maps contain string names and lists of ASCII string values.
+`scr_stdlib::http::DownloadDestination::prepare` uses a prepared FilesystemPolicy,
+does not create files, and exposes a canonical-parent `identity()` for preflight
+conflict checks. `publish_bytes` uses checked temporary-file/no-clobber publication.
+`payload_bytes()` reports retained path/policy bytes for native queue budgets.
+These public Rust helpers register no functions and grant no permissions themselves;
+each caller remains responsible for transfer/output bounds and cancellation.
+
 ## Enable the CLI feature
 
 Add to the existing sections in `crates/scr-cli/Cargo.toml`, preserving other

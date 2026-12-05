@@ -123,6 +123,7 @@ requests behind a reverse proxy.
 - **Optional cURL:** source builds with `--features curl` add PHP-style blocking
   and concurrent multi transfers with bare option constants. Default builds omit
   libcurl. See the [cURL extension](docs/curl.md).
+  The same feature adds `Http::batch` and `Http::downloadBatch` convenience APIs.
   Packages can declare [native API/capability requirements](docs/packages.md#native-extension-requirements)
   checked during installation and execution.
 

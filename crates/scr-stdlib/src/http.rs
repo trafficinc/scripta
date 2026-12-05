@@ -1,5 +1,9 @@
 //! Synchronous bounded HTTP with verified Rustls HTTPS and local response objects.
 mod conveniences;
+mod download;
+pub use conveniences::Retry as RetryPolicy;
+pub use download::DownloadDestination;
+use download::check_destination;
 mod cookies;
 mod multipart;
 use crate::{
@@ -126,6 +130,62 @@ impl NativeObject for Response {
             _ => return Err(format!("unknown HttpResponse property {name}")),
         })
     }
+}
+
+/// Construct the same response object used by Http::request for another native
+/// transport. Header names map to lists of ASCII string values.
+pub fn response_value(
+    context: &RuntimeContext<'_>,
+    status: u16,
+    headers: Value,
+    body: Rc<[u8]>,
+    binary: bool,
+    duration_ms: f64,
+) -> NativeResult {
+    if !(100..=999).contains(&status) || !duration_ms.is_finite() || duration_ms < 0.0 {
+        return Err(NativeError::type_error("invalid HTTP response metadata"));
+    }
+    let Value::Map(entries) = &headers else {
+        return Err(NativeError::type_error(
+            "HTTP response headers must be a map",
+        ));
+    };
+    let mut names = std::collections::HashSet::new();
+    for (key, values) in entries {
+        context.check_cancelled()?;
+        let (MapKey::String(name), Value::List(values)) = (key, values) else {
+            return Err(NativeError::type_error(
+                "HTTP response headers require string names and lists",
+            ));
+        };
+        HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| NativeError::type_error("invalid HTTP response header name"))?;
+        if !names.insert(name.to_ascii_lowercase())
+            || !values
+                .iter()
+                .all(|value| matches!(value, Value::String(s) if s.is_ascii() && HeaderValue::from_str(s).is_ok()))
+        {
+            return Err(NativeError::type_error(
+                "duplicate HTTP response header or non-ASCII value",
+            ));
+        }
+    }
+    budget(
+        context,
+        size_of::<Value>()
+            .saturating_add(header_bytes(&headers))
+            .saturating_add(body.len()),
+    )?;
+    if !binary {
+        decode(&body)?;
+    }
+    Ok(Value::NativeObject(Rc::new(Response {
+        status,
+        headers,
+        body,
+        binary,
+        duration_ms,
+    })))
 }
 pub(crate) fn failure(error: ureq::Error) -> NativeError {
     let kind = match &error {
@@ -452,16 +512,14 @@ pub(crate) fn register(
                     // or constructing the response object and script-visible values.
                     let duration_ms = crate::clock::milliseconds(started.elapsed());
                     context.check_cancelled()?;
-                    if !options.binary {
-                        decode(&bytes)?;
-                    }
-                    Ok(Value::NativeObject(Rc::new(Response {
+                    response_value(
+                        context,
                         status,
                         headers,
-                        body: bytes.into(),
-                        binary: options.binary,
+                        bytes.into(),
+                        options.binary,
                         duration_ms,
-                    })))
+                    )
                 },
             ),
         )?;
@@ -509,21 +567,6 @@ fn string(value: &Value) -> &str {
     value
 }
 
-fn check_destination(
-    context: &RuntimeContext<'_>,
-    policy: &FilesystemPolicy,
-    path: &Path,
-) -> NativeResult<()> {
-    policy.check(context, path, true)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Err(NativeError::new(
-            "AlreadyExistsError",
-            "download destination already exists",
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(NativeError::new("FilesystemError", e.to_string())),
-    }
-}
 fn download(
     context: &RuntimeContext<'_>,
     policy: &FilesystemPolicy,
@@ -535,10 +578,6 @@ fn download(
 ) -> NativeResult {
     let (limit, deadline) = limits;
     check_active(context, deadline)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| NativeError::new("PathError", "download destination needs a parent"))?;
-    policy.check(context, parent, true)?;
     // Preflight the complete metadata result before creating or publishing a file.
     let result_size = size_of::<Value>()
         + header_bytes(&headers)
@@ -548,11 +587,8 @@ fn download(
         + "headers".len()
         + "bytesWritten".len();
     budget(context, result_size)?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".scripta-download-")
-        .tempfile_in(parent)
-        .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;
-    let transfer: NativeResult<u64> = (|| {
+    let destination = DownloadDestination::from_path(context, policy, path)?;
+    let count = destination.publish(context, |temporary| {
         let mut reader = response.body_mut().with_config().limit(limit).reader();
         let mut buffer = [0; 64 * 1024];
         let mut count = 0u64;
@@ -569,25 +605,9 @@ fn download(
                 .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;
             count += size as u64;
         }
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(|e| NativeError::new("FilesystemError", e.to_string()))?;
         check_active(context, deadline)?;
-        check_destination(context, policy, path)?;
         Ok(count)
-    })();
-    let count = match transfer {
-        Ok(count) => count,
-        Err(mut error) => {
-            if let Err(cleanup) = temporary.close() {
-                error
-                    .message
-                    .push_str(&format!("; download cleanup failed: {cleanup}"));
-            }
-            return Err(error);
-        }
-    };
+    })?;
     let result = Value::map(vec![
         (
             MapKey::String("status".into()),
@@ -599,25 +619,6 @@ fn download(
             Value::Int(count as i64),
         ),
     ]);
-    temporary
-        .into_temp_path()
-        .persist_noclobber(path)
-        .map_err(|e| {
-            let mut error = NativeError::new(
-                if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-                    "AlreadyExistsError"
-                } else {
-                    "FilesystemError"
-                },
-                e.error.to_string(),
-            );
-            if let Err(cleanup) = e.path.close() {
-                error
-                    .message
-                    .push_str(&format!("; download cleanup failed: {cleanup}"));
-            }
-            error
-        })?;
     Ok(result)
 }
 
