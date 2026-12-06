@@ -561,15 +561,3 @@ Linux x86-64/ARM64, Windows x86-64 and the native macOS 15 baseline remain pendi
 No dist-profile/package inspection/extracted-package smoke certification was done
 for MySQL builds. Other MySQL/MariaDB versions remain unvalidated. Existing release
 assets and platform-support declarations were not changed.
-
-
-## Trusted connection bindings
-
-`Db::connectNamed(name)` resolves an immutable host registry entry and accepts no
-DSN, credentials or option overrides. `Db::connect` requires whole db authority;
-named connections require their exact db name. Both also require backend net
-and custom-CA read authority. MySQL currently requires whole net authority because
-its native resolver cannot be safely pinned by the reviewed adapter. PostgreSQL
-pins approved numeric peers while retaining the requested TLS server name. Handles
-and cooperative workers recheck authority, while close/drop releases owned
-resources after revocation. See [registry configuration and limitations](development.md#network-process-and-database-adapters).

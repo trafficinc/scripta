@@ -23,13 +23,7 @@ mod constants;
 mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
-mod database_bindings;
-mod permission_audit;
-pub use permission_audit::{PermissionAudit, PermissionAuditEvent, permission_audit_operation};
-mod permission_prompt;
-pub use permission_prompt::{PermissionPrompt, PermissionPromptChoice, PermissionPromptRequest};
 mod environment;
-pub use database_bindings::{DatabaseBinding, DatabaseOption};
 mod error;
 mod exceptions;
 mod field_read;
@@ -64,9 +58,7 @@ mod objects;
 pub use invocation::{
     ExecutionOutcome, InvocationArgument, InvocationContext, InvocationError, InvocationResult,
 };
-mod filesystem_access;
 mod native;
-pub use filesystem_access::{AuthorizedFile, FilesystemRootIdentity};
 mod numeric_call;
 mod numeric_call_loop;
 mod ops;
@@ -89,7 +81,6 @@ use scr_ast::{
     TypeAnnotation,
 };
 use scr_diagnostics::Span;
-pub use scr_permissions as permissions;
 use std::{
     borrow::Cow,
     io::Write,

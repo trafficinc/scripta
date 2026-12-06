@@ -18,8 +18,6 @@ use std::{
 };
 
 pub(crate) struct Worker {
-    authority: scr_db::DatabaseAuthority,
-    network: scr_stdlib::network::Lease,
     // The worker owns the connection. Dropping the last sender disconnects it;
     // Drop never joins a thread or performs blocking network I/O on the script.
     sender: Option<Sender<Message>>,
@@ -89,14 +87,13 @@ fn permit(count: &Arc<AtomicUsize>, max: usize) -> NativeResult<Permit> {
 fn wait<T>(
     context: &RuntimeContext<'_>,
     response: Receiver<T>,
-    deadline: Instant,
-    authority: &scr_db::DatabaseAuthority,
-    network: &scr_stdlib::network::Lease,
+    timeout: Duration,
 ) -> NativeResult<T> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| NativeError::type_error("PostgreSQL timeout is too large"))?;
     loop {
         context.check_cancelled()?;
-        authority.check()?;
-        network.check()?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(NativeError::new(
@@ -107,8 +104,6 @@ fn wait<T>(
         match response.recv_timeout(remaining.min(Duration::from_millis(10))) {
             Ok(result) => {
                 context.check_cancelled()?;
-                authority.check()?;
-                network.check()?;
                 if Instant::now() >= deadline {
                     return Err(NativeError::new(
                         "DbTimeoutError",
@@ -135,18 +130,14 @@ fn ca_snapshot(
     let Some(path) = &config.attributes.ca_path else {
         return Ok(None);
     };
-    let mut source = policy.filesystem.open_checked_read_path(context, path)?;
+    let mut source = policy.filesystem.open_read(context, path)?;
     let mut data = Vec::new();
     let mut buffer = [0; 8192];
     loop {
         context.check_cancelled()?;
-        let n = source.read(&mut buffer).map_err(|error| {
-            error
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<NativeError>())
-                .cloned()
-                .unwrap_or_else(|| NativeError::new("DbError", "cannot read PostgreSQL CA file"))
-        })?;
+        let n = source
+            .read(&mut buffer)
+            .map_err(|_| NativeError::new("DbError", "cannot read PostgreSQL CA file"))?;
         if n == 0 {
             break;
         }
@@ -171,17 +162,11 @@ fn ca_snapshot(
     Ok(Some(data))
 }
 impl Worker {
-    pub fn check_network_authority(&self, context: &RuntimeContext<'_>) -> NativeResult<()> {
-        context.permissions.require_host_switch("network.connect")?;
-        self.authority.check()?;
-        self.network.check()
-    }
     pub fn open(
         context: &RuntimeContext<'_>,
         config: Config,
         policy: Arc<PostgresOptions>,
         workers: &Arc<AtomicUsize>,
-        authority: scr_db::DatabaseAuthority,
     ) -> NativeResult<Self> {
         let retained_bytes = config.host.len()
             + config.database.len()
@@ -196,24 +181,11 @@ impl Worker {
                 "PostgreSQL connection payload exceeds value limit",
             ));
         }
-        let connect_deadline = Instant::now()
-            .checked_add(Duration::from_millis(config.attributes.connect_timeout_ms))
-            .ok_or_else(|| NativeError::type_error("PostgreSQL timeout is too large"))?;
-        let target = scr_stdlib::network::Target::new(&config.host, config.port)?;
-        let peers = target
-            .resolve(context, "network.connect", connect_deadline)
-            .map_err(|error| {
-                if error.kind == "TimeoutError" {
-                    NativeError::new("DbTimeoutError", "PostgreSQL resolution deadline exceeded")
-                } else {
-                    error
-                }
-            })?;
-        let network = scr_stdlib::network::Lease::new(context, target, peers, "network.connect")?;
         let snapshot = ca_snapshot(context, &config, &policy)?;
         context.check_cancelled()?;
         let permit = permit(workers, policy.max_workers)?;
         let attributes = config.attributes.clone();
+        let connect_timeout = Duration::from_millis(attributes.connect_timeout_ms);
         let io_timeout = Duration::from_millis(policy.max_operation_timeout_ms);
         let packet_bytes = policy
             .max_parameter_bytes
@@ -224,21 +196,14 @@ impl Worker {
         let worker_stop = stop.clone();
         let (sender, commands) = mpsc::channel::<Message>();
         let (ready, response) = mpsc::sync_channel(1);
-        let worker_authority = authority.clone();
-        let worker_network = network.clone();
         thread::Builder::new()
             .name("scripta-postgres".into())
             .spawn(move || {
                 let opened = protocol::Session::open(
                     config,
-                    worker_network,
-                    worker_authority,
                     snapshot.as_deref(),
                     packet_bytes,
-                    crate::wire::Timeouts {
-                        connect_deadline,
-                        io: io_timeout,
-                    },
+                    io_timeout,
                     worker_stop.clone(),
                 );
                 match opened {
@@ -262,7 +227,7 @@ impl Worker {
                 }
             })
             .map_err(|_| NativeError::new("DbError", "cannot start PostgreSQL worker"))?;
-        let mode = match wait(context, response, connect_deadline, &authority, &network) {
+        let mode = match wait(context, response, connect_timeout) {
             Ok(Ok(mode)) => mode,
             Ok(Err(error)) | Err(error) => {
                 stop.store(true, Ordering::Release);
@@ -270,8 +235,6 @@ impl Worker {
             }
         };
         Ok(Self {
-            network,
-            authority,
             sender: Some(sender),
             attributes,
             policy,
@@ -298,8 +261,6 @@ impl Worker {
         )
     }
     fn available(&self) -> NativeResult<()> {
-        self.authority.check()?;
-        self.network.check()?;
         if self.active.is_some() {
             return Err(NativeError::new(
                 "DbStateError",
@@ -315,8 +276,6 @@ impl Worker {
         Ok(())
     }
     fn rpc(&mut self, context: &RuntimeContext<'_>, request: Request) -> NativeResult<Reply> {
-        self.authority.check()?;
-        self.network.check()?;
         self.last_error_details = None;
         if let Err(error) = context.check_cancelled() {
             self.break_connection();
@@ -350,15 +309,7 @@ impl Worker {
                 "PostgreSQL worker disconnected",
             ));
         }
-        match wait(
-            context,
-            receiver,
-            Instant::now()
-                .checked_add(self.attributes.operation_timeout())
-                .ok_or_else(|| NativeError::type_error("PostgreSQL timeout is too large"))?,
-            &self.authority,
-            &self.network,
-        ) {
+        match wait(context, receiver, self.attributes.operation_timeout()) {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(failure)) => {
                 self.last_error_details = failure.details;
@@ -568,7 +519,7 @@ impl Worker {
         {
             return Err(NativeError::type_error("invalid PostgreSQL sequence name"));
         }
-        context.permissions.require_host_switch("network.connect")?;
+        context.permissions.require("network.connect")?;
         let Reply::InsertId(value) = self.rpc(context, Request::InsertId(sequence.into()))? else {
             self.break_connection();
             return Err(NativeError::new(

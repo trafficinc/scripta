@@ -18,7 +18,6 @@ fn parse(dsn: &str, options: Value, policy: &PostgresOptions) -> NativeResult<se
             user: "fixture-user",
             password: "private-fixture-password",
             options: &options,
-            database_name: None,
         },
         policy,
     )
@@ -389,7 +388,8 @@ fn denied_filesystem_capability_and_connection_payload_fail_before_worker_alloca
     runtime_options
         .context
         .permissions
-        .deny_legacy("filesystem.read");
+        .allowed
+        .remove("filesystem.read");
     let (mut runtime, count) = setup(PostgresOptions::default(), runtime_options);
     fails(
         &mut runtime,
@@ -423,71 +423,5 @@ fn refused_tcp_connections_report_safe_errors_and_release_worker_slots() {
     drop(listener);
     let (mut runtime, count) = setup(PostgresOptions::default(), RuntimeOptions::default());
     fails(&mut runtime, &dsn(port), Value::list(vec![]), "DbError");
-    drained(&count);
-}
-
-#[test]
-fn scoped_postgres_dials_only_approved_numeric_peer_and_still_requires_tls() {
-    use scr_runtime::{
-        PermissionConfig,
-        permissions::{Endpoint, Limits, Permission, PermissionManager, Policy, Rule, Scope},
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let peer = thread::spawn(move || {
-        use std::io::Read;
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut request = [0; 8];
-        socket.read_exact(&mut request).unwrap();
-        assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
-        socket.write_all(b"N").unwrap();
-    });
-    let mut runtime_options = RuntimeOptions::default();
-    runtime_options.context.permissions = PermissionConfig::from_manager(
-        PermissionManager::new(
-            Policy::restricted(
-                vec![
-                    Rule::new(Permission::Db, Scope::All).unwrap(),
-                    Rule::new(
-                        Permission::Net,
-                        Scope::Endpoint(Endpoint::new("127.0.0.1", Some(port)).unwrap()),
-                    )
-                    .unwrap(),
-                ],
-                vec![],
-                Limits::default(),
-            )
-            .unwrap(),
-            Policy::unrestricted(),
-        )
-        .unwrap(),
-    );
-    let (mut runtime, count) = setup(PostgresOptions::default(), runtime_options);
-    let denied = TcpListener::bind("127.0.0.1:0").unwrap();
-    denied.set_nonblocking(true).unwrap();
-    fails(
-        &mut runtime,
-        &format!(
-            "pgsql:host=127.0.0.1;port={};dbname=fixture",
-            denied.local_addr().unwrap().port()
-        ),
-        Value::list(vec![]),
-        "PermissionError",
-    );
-    assert_eq!(count.load(Ordering::Acquire), 0);
-    assert_eq!(
-        denied.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    fails(
-        &mut runtime,
-        &format!("pgsql:host=127.0.0.1;port={port};dbname=fixture"),
-        Value::list(vec![]),
-        "DbError",
-    );
-    peer.join().unwrap();
     drained(&count);
 }

@@ -1,6 +1,6 @@
 # Standard library
 
-Default CLI builds include [SQLite](sqlite.md): `Sqlite::open`, `Sqlite::openNamed`, `Sqlite::execute`,
+Default CLI builds include [SQLite](sqlite.md): `Sqlite::open`, `Sqlite::execute`,
 `Sqlite::query`, and `Sqlite::close`. No SQLite server, installed library, or
 separate download is needed. Source builds can omit it with `--no-default-features`.
 Embedders using `scr_stdlib::register` still register SQLite separately through
@@ -120,7 +120,7 @@ Detailed signatures, return types, errors, permissions and limitations follow.
 | Http | `Http::get`, `Http::post`, `Http::request`, `Http::download`, `Http::multipart`, `Http::cookieJar`, `Http::closeCookieJar` | [HTTP](#http) |
 | Url | `Url::encodeComponent`, `Url::decodeComponent`, `Url::buildQuery`, `Url::parseQuery`, `Url::parse`, `Url::serialize`, `Url::resolve`, `Url::isValid` | [URL and form encoding](#url-and-form-encoding) |
 | Form | `Form::encode`, `Form::decode` | [URL and form encoding](#url-and-form-encoding) |
-| Sqlite (CLI default) | `Sqlite::open`, `Sqlite::openNamed`, `Sqlite::execute`, `Sqlite::query`, `Sqlite::close` | [SQLite](sqlite.md) |
+| Sqlite (CLI default) | `Sqlite::open`, `Sqlite::execute`, `Sqlite::query`, `Sqlite::close` | [SQLite](sqlite.md) |
 
 `DirEntry`, `ProcessResult`, `ProcessHandle`, `MemoryUsage`, `DiskUsage`,
 `HttpResponse`, `HttpCookieJar`, `CsvReader`, `FileStream`, `ByteStream`, `DatagramSocket`, and `SocketListener` are read-only native objects whose properties
@@ -885,7 +885,6 @@ for PostgreSQL casts, RETURNING, sequence IDs and aborted transactions.
 
 | Shared API | Result |
 | --- | --- |
-| `Db::connectNamed(name: string)` | DbConnection from an immutable trusted host registry binding; requires its db name and backend net/read authority |
 | `Db::connect(dsn, user, password, options = [])` | DbConnection; verified TLS, string credentials and a string-keyed options map |
 | `Db::getAttribute(db, name)` | Supported typed attribute |
 | `Db::setAttribute(db, name, value)` | null; validates settings and host ceilings |
@@ -904,10 +903,6 @@ for PostgreSQL casts, RETURNING, sequence IDs and aborted transactions.
 | `Db::closeCursor(stmt)` | null; discards remaining rows, preserving the prepared statement |
 | `Db::closeStatement(stmt)` | null; idempotent final statement cleanup |
 | `Db::close(db)` | null; disconnects and invalidates dependent handles |
-
-After authority is revoked, owned cursor/statement cleanup may discard the entire
-backend and invalidate sibling handles instead of sending protocol messages.
-Cached error metadata is diagnostic state; it does not authorize further I/O.
 | `Db::errorInfo(handle)` | Last failure map or null; accepts owned connection/statement handles, including closed ones |
 
 Error maps contain operation, category, sqlState, driverCode and a sanitized message.
@@ -1018,49 +1013,10 @@ contains:
 | `max_value_bytes` | Optional host logical-value budget; file reads enforce it while buffering, and String helpers check result sizes before allocating output. |
 
 Capabilities are a cooperation interface for trusted Rust implementations, not a
-sandbox around arbitrary host code. `PermissionConfig::default()` currently
-selects the explicit `legacy_automation()` migration policy; shell remains opt-in.
-The mutable `allowed` field has been removed. Hosts use
-`allow_legacy("process.shell")?`, `deny_legacy("filesystem.read")`, `clear_legacy()`
-or `PermissionConfig::deny_all()` instead of inserting/removing/clearing strings
-or constructing an empty allowed set. Unknown native capability names are denied;
-attempting to enable one is a configuration error. Legacy switches are host setup
-settings, not an alternative source of scoped execution grants.
-
-`scr_runtime::permissions` re-exports the independent `scr-permissions` crate.
-`PermissionConfig::from_manager(manager)` attaches a restricted or unrestricted
-policy and immutable host ceiling; enabling a legacy switch never overrides that
-manager. `PermissionManager::new(policy, ceiling)` returns a Result and rejects
-startup rules exceeding the lower policy/host budgets before execution. An old `require("filesystem.read")` requires full read-category authority,
-so a scoped grant alone cannot authorize an operation that lacks a resource check.
-`require_resource(capability, resource)` checks the narrow host switch and current
-manager decision, consulting an optional trusted host service only when authority
-is absent. Without that service it fails closed. `allows_legacy`, `allows_resource`
-and `check_permission` are pure snapshot predicates and never prompt. A descriptor match does not bind an OS
-handle; trusted adapters must still enforce actual path/peer/executable identity.
-
-Manager clones share one execution's grants, monotonic revocations and generation.
-PermissionConfig clones share that manager but copy their host setup switches.
-Use `PermissionConfig::fork()` for a distinct execution snapshot; worker threads
-of one execution share the manager to observe revocation. Embedders supply their
-own worker transport. The CLI sends a bounded startup policy and an authenticated
-parent control descriptor through private pipes to test/web workers. Each
-case/request uses an independent execution snapshot and control lifetime.
-`clear_legacy()` disables all old named checks; it does not rewrite the manager's
-policy. Every facade check continues to consult those switches.
-
-The pure manager distinguishes allowed, absent authority (`PromptRequired`) and
-explicit denial; it never opens a terminal or grants script requests. The CLI supports explicit prefix flags and trusted policy TOML; see
-[permission configuration](development.md#permission-configuration). The five script permission functions and foreground CLI terminal prompts are
-available, including parent-owned worker prompts; restricted-default migration
-remains pending.
-Supported file, environment, outbound network and named database operations use
-scoped adapters; other operations fail closed for partial grants. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
-See also [network/process/database adapters](development.md#network-process-and-database-adapters),
-including unavailable scoped run, SQLite file VFS and MySQL peer-pinning support.
-`ContextOptions.database_bindings` supplies bounded immutable `DatabaseBinding`
-entries; `require_database(Some(name))` checks a name, and `None` requires whole db
-authority. Environment snapshots remain separate from the process environment.
+sandbox around arbitrary host code. Hosts grant capabilities by inserting names
+into `PermissionConfig.allowed`. Modules enforce them; registering additional
+OS APIs never requires changing the interpreter. Environment snapshots do not
+mutate the process environment.
 
 Callbacks return `NativeError::new("ExceptionName", message)` or use conversions:
 `std::io::Error` converts via `?` into `IoError`; a Rust `String` converts into
@@ -1083,75 +1039,6 @@ Hosts may opt into writable properties by implementing the setter. Script
 classes and interfaces are separate runtime types: a native object's `type_name`
 does not establish conformance to a script interface. See [objects](objects.md).
 
-
-## Permission inspection and requests
-
-These functions inspect this execution's policy. They do not add syntax or grant
-permission merely because a script asks. Defaults still retain legacy automation
-until the later restricted-default migration.
-
-| Function | Behavior |
-| --- | --- |
-| `permission_check(category: string, resource: string optional): bool` | Snapshot check without prompts, filesystem probes, DNS, registry lookup or protected I/O. Category-only true requires the whole category, with no exclusions. |
-| `permission_request(category: string, resource: string optional): bool` | Already allowed returns true; absent authority asks an installed trusted host service. Denied, unavailable or declined requests return false. No resource requests the category. |
-| `permission_revoke(category: string, resource: string optional): null` | Monotonically reduces this execution, including startup/unrestricted grants. It cannot erase denies or host ceilings. |
-| `permission_list(): map` | Bounded policy descriptors: mode, grants, denies and ceiling. Each descriptor has category, scope, resource and source. No credentials, DSNs, environment values or executable identity tokens. |
-| `permission_mode(): string` | restricted when no grants survive; selective for restricted authority with grants; unrestricted for the explicit unrestricted mode within host ceilings. |
-
-Categories are exactly read/write/net/env/run/db/sys/ffi. Unknown categories,
-wrong signatures, malformed resources and unsupported scoped run/sys/ffi inputs
-raise TypeError. Cancellation raises Interrupted. Resource/inspection output
-limits remain fatal ResourceLimitError failures. FFI check/request returns false;
-it cannot install a loader. Availability of a native feature, legacy host switch,
-filesystem adapter or named DB binding is separate from the policy descriptor.
-A true snapshot is never an authorization token: native operations recheck.
-
-Read/write resources resolve lexically against runtime cwd, require normalized
-absolute paths without `..`, and never call exists/canonicalize. A trailing
-separator explicitly requests/checks a directory tree; otherwise the scope is
-exact, even for a directory name. Net resources use IDNA-normalized host or
-host:port (bracket IPv6); URLs, credentials, queries, wildcards and ranges are
-invalid. Omitting a port asks about all ports. IP exclusions conservatively make
-a named endpoint check false because inspection cannot resolve DNS to prove a
-peer is outside an exclusion. Env resources are variable names; db resources are
-strict trusted registry names, never DSNs.
-
-`permission_list()` returns raw bounded descriptors with provenance: startup and
-execution grants, startup denies and revocations, plus the immutable ceiling's
-mode/grants/denies. Unrestricted startup authority is represented by implicit
-category grants. Intersect all layers; a retained grant record does not override
-an exclusion. This format is descriptive and cannot be passed back as authority.
-
-The CLI enables prompts only for foreground execution with interactive stdin and
-stderr plus a real terminal. --no-prompt alone retains the current legacy policy;
-select a policy or allow/deny rule to test absent authority. It reads a separate /dev/tty (Unix) or CONIN$ (Windows),
-never script stdin, pipes, request data or test output. `--no-prompt`, explicit
-denies, ceilings, EOF and cancellation prevent authorization. Choices y/a/n allow
-the requested scope, allow its category within the policy/host restrictions, or
-decline. Decisions last only for this execution. Repeated declines are debounced;
-at most 64 distinct declined scopes are retained, after which new prompts fail
-closed. Declining a category request preserves existing narrower grants. A later
-independent host grant can cover a declined request. Prompt text escapes controls,
-quotes/escapes resource text and never includes env values, DSNs or args. If the
-exact escaped resource cannot fit its 1024-character display, the CLI declines
-without presenting a truncated approval target.
-
-An optional trusted Rust `PermissionPrompt` service returns
-`PermissionPromptChoice::{Resource,Category,Deny}` from a `PermissionPromptRequest`.
-Install it with `PermissionConfig::with_prompt_service(service, cancellation)`;
-no service is installed by default in embedders. Clones share one execution's
-serialized service/declines, but fork/with_manager drop the service. Delayed
-approval is rejected across a generation change; manager locks are never held
-while waiting on host I/O. Unix file approvals pin new directory handles before
-grant publication and preserve existing pinned identities. Terminal reads use at
-most one host reader thread; cancellation promptly stops waiting/granting even
-if an OS read must remain until newline/EOF. Foreground CLI exit releases it.
-Test/web workers forward missing-authority requests to the parent over a separate
-authenticated channel and never open terminals. The parent rechecks its own policy;
-script stdin/stdout and HTTP data cannot approve a request. Dynamic grants last
-only for that case/request. Parent reductions are asynchronous: subsequent checks
-observe them after receipt, without undoing admitted I/O. Control failure invalidates
-the execution manager and signals interruption. See [host workflow](development.md#permission-prompt-workflow).
 
 ## Filesystem and paths
 
@@ -1183,7 +1070,7 @@ and does not affect other runtimes. Existing `DirEntry` snapshots keep their pat
 | `File::writeAtomic(path: string, contents: string): null` | Stages a complete UTF-8 file beside the destination, then atomically creates or replaces it. Parent directory must exist; final symlinks, nonregular files, and read-only destinations are rejected. |
 | `File::append(path, contents): null` | Creates a missing file or appends UTF-8 bytes to a regular file. |
 | `File::copy(source, destination): null` | Copies bytes, including binary files, to a new file. Refuses any existing destination, including symlinks and directories. Does not copy metadata/permissions. |
-| `File::move(source, destination): null` | Moves a regular file to a new name, refusing any existing destination. Uses exclusive hard-link creation followed by source removal; cross-device/unsupported-link errors fall back to exclusive copy then removal, which additionally requires read authority. |
+| `File::move(source, destination): null` | Moves a regular file to a new name, refusing any existing destination. Uses exclusive hard-link creation followed by source removal; cross-device/unsupported-link errors fall back to exclusive copy then removal. |
 | `File::delete(path): null` | Deletes one regular file. Missing paths raise an exception. Never deletes directories or symlinks. |
 | `File::size(path): int` | Regular-file size in bytes, checked against i64 range. |
 | `File::modified(path): int` | Modification time in whole Unix seconds (floored), checked against i64 range. |
@@ -1418,9 +1305,8 @@ counts sample log records with bounded per-line input and constant-size counters
 Filesystem operations require `filesystem.read` for observations (including
 `Dir::change`) or `filesystem.write` for mutations. Copy requires read permission
 on its source and write permission on its destination; move requires write on both.
-These capabilities are allowed by default; hosts can call
-`permissions.deny_legacy("filesystem.read")` or
-`permissions.deny_legacy("filesystem.write")` to deny access.
+These capabilities are allowed by default; hosts can remove them from
+`PermissionConfig.allowed` to deny access.
 
 Embedders can additionally restrict read/write access and allowed directory roots:
 
@@ -1947,9 +1833,8 @@ scripta run examples/process-interactive.scripta scripta tests/fixtures/process-
 
 `Process::shell(code, options = ...)` is a separately named operation requiring
 both `process.execute` and `process.shell`. The shell capability is disabled by
-default. Hosts call `permissions.allow_legacy("process.shell")?` explicitly
-to enable it. The permission manager must also allow run authority. On Unix
-the interpreter is `/bin/sh -c`;
+default. Hosts must explicitly insert `process.shell` into
+`PermissionConfig.allowed` to enable it. On Unix the interpreter is `/bin/sh -c`;
 on Windows it is `cmd.exe /D /S /C`, with code supplied as a raw shell command
 line rather than ordinary argv escaping. Code is intentionally shell-interpreted and
 must not be formed from untrusted input without shell-specific handling.
@@ -1981,11 +1866,11 @@ execute calls, and are inherited by later children. They never call process-wide
 | `Env::set(name, value): null` | Both arguments must be strings. Replaces/adds the runtime-local value. |
 | `Env::has(name): bool` | Whether the name is present, including empty values. |
 | `Env::remove(name): null` | Removes a name; an already absent name succeeds. |
-| `Env::all(): map` | Authorized UTF-8 string keys/values, deterministically sorted by name. |
+| `Env::all(): map` | UTF-8 string keys/values, deterministically sorted by name. |
 
 Names must be nonempty without `=` or NUL; values cannot contain NUL. Unix names
 are case-sensitive. Windows ASCII environment names are matched case-insensitively.
-Access to an authorized non-UTF-8 environment value raises `EncodingError`; Env::all rejects
+Access to a non-UTF-8 environment value raises `EncodingError`; Env::all rejects
 any unrepresentable entry. Children inherit native OS snapshot values without
 lossy replacement. Read/has/all require `environment.read`; set/remove require
 `environment.write`. Both capabilities are enabled by default.
@@ -3459,38 +3344,3 @@ validation. See the [one-connection echo server](../examples/socket-echo.scripta
 interface. They are not standard-library exports in ordinary script execution.
 See [testing](testing.md) for assertions, expected exceptions, skips, temporary
 directories, isolation, and reporting. No Python or testing dependency is required.
-
-
-## Scoped adapter behavior
-
-The [development adapter matrix](development.md#scoped-filesystem-and-environment-adapters)
-lists supported filesystem operations and explicit unavailable cases. Read/write
-scopes on Unix support regular-file text/bytes, line/CSV readers, file size and
-modified time, local includes and file logging. Open parents are pinned to host-selected
-directories; script path traversal/symlinks are rejected, and every chunk checks
-current authority. Buffered lines/CSV cannot expose cached data after revocation.
-Unsupported scoped operations fail with PermissionError before their ambient I/O;
-whole-category operations retain existing behavior and limitations.
-
-Env named operations now check name scopes; Env::all filters to authorized names
-and values. It returns an empty map when no names are granted, while a disabled
-native host switch still raises PermissionError. Unauthorized invalid-UTF-8 values
-are not decoded. Output accounting includes key bytes, value bytes and map slots.
-Windows scoped non-ASCII environment equivalence is unavailable. Mutation remains
-execution-local. Log stderr output requires its native host switch; file destinations
-add the applicable filesystem write check. Configured file logs use checked append
-handles and preserve redaction. Script permission functions/prompts remain absent.
-
-
-## Permission audit diagnostics
-
-The optional Rust PermissionAudit host service observes mediated native admissions
-and explicit permission requests/reductions. Install it through
-PermissionConfig::with_audit_service; without_audit_service removes it from that
-configuration. The pure manager and inspection predicates never perform audit I/O.
-PermissionAuditEvent contains fixed operation/source labels and opaque descriptor
-fingerprints; it contains no raw resources, credentials, environment values or
-arguments. A sink failure raises AuditError rather than PermissionError and grants
-no extra access. CLI auditing uses parent stderr or an exclusively created host
-file, never script output or HTTP responses; see
-[audit schema, bounds and migration](development.md#permission-audit-and-migration).

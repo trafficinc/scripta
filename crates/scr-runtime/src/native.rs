@@ -96,12 +96,6 @@ impl fmt::Display for NativeError {
 impl std::error::Error for NativeError {}
 impl From<std::io::Error> for NativeError {
     fn from(error: std::io::Error) -> Self {
-        if let Some(native) = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<NativeError>())
-        {
-            return native.clone();
-        }
         Self::new("IoError", error.to_string())
     }
 }
@@ -112,251 +106,46 @@ impl From<String> for NativeError {
 }
 pub type NativeResult<T = Value> = Result<T, NativeError>;
 
-/// Compatibility facade over execution authority and narrow legacy host switches.
-/// Default remains legacy automation until every native adapter is migrated.
-/// Clones share manager state; host configuration switches are copied.
-#[derive(Clone)]
+/// Named capabilities are enforced by native modules before performing effects.
+/// Defaults allow automation capabilities; explicit shell execution remains opt-in.
+#[derive(Debug, Clone)]
 pub struct PermissionConfig {
-    manager: scr_permissions::PermissionManager,
-    pub(crate) audit: Option<std::sync::Arc<dyn crate::PermissionAudit>>,
-    pub(crate) prompt: Option<std::sync::Arc<crate::permission_prompt::PromptState>>,
-    legacy: BTreeSet<&'static str>,
-    pub(crate) file_authority: crate::filesystem_access::FileAuthority,
+    pub allowed: BTreeSet<String>,
 }
-impl std::fmt::Debug for PermissionConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PermissionConfig")
-            .field("manager", &self.manager)
-            .field("legacy", &self.legacy)
-            .field("auditing", &self.audit.is_some())
-            .finish_non_exhaustive()
-    }
-}
-const LEGACY_AUTOMATION: &[&str] = &[
-    "sleep",
-    "filesystem.read",
-    "filesystem.write",
-    "environment.read",
-    "environment.write",
-    "process.execute",
-    "process.inspect",
-    "system.inspect",
-    "log.write",
-    "http.request",
-    "network.connect",
-    "network.datagram",
-    "network.bind",
-    "network.listen",
-    "cli.prompt",
-    "cli.read",
-];
 impl Default for PermissionConfig {
     fn default() -> Self {
-        Self::legacy_automation()
+        Self {
+            allowed: BTreeSet::from([
+                "sleep".into(),
+                "filesystem.read".into(),
+                "filesystem.write".into(),
+                "environment.read".into(),
+                "environment.write".into(),
+                "process.execute".into(),
+                "process.inspect".into(),
+                "system.inspect".into(),
+                "log.write".into(),
+                "http.request".into(),
+                "network.connect".into(),
+                "network.datagram".into(),
+                "network.bind".into(),
+                "network.listen".into(),
+                "cli.prompt".into(),
+                "cli.read".into(),
+            ]),
+        }
     }
 }
 impl PermissionConfig {
-    /// Temporary explicit migration path. This is permissive trusted automation,
-    /// not restricted-by-default execution or an OS sandbox. Shell stays opt-in.
-    pub fn legacy_automation() -> Self {
-        use scr_permissions::{Limits, Permission, PermissionManager, Policy, Rule};
-        let policy = Policy::restricted(
-            Permission::ALL
-                .into_iter()
-                .filter(|p| *p != Permission::Ffi)
-                .map(Rule::all),
-            [],
-            Limits::default(),
-        )
-        .expect("fixed legacy grants fit policy limits");
-        Self::from_manager(
-            PermissionManager::new(policy, Policy::unrestricted())
-                .expect("fixed legacy grants fit host limits"),
-        )
-    }
-    /// No public sensitive grants; ordinary legacy host input/sleep switches retain
-    /// their defaults. Existing unmediated resource operations fail closed.
-    pub fn from_manager(manager: scr_permissions::PermissionManager) -> Self {
-        Self {
-            file_authority: crate::filesystem_access::FileAuthority::prepare(&manager),
-            manager,
-            prompt: None,
-            audit: None,
-            legacy: LEGACY_AUTOMATION.iter().copied().collect(),
-        }
-    }
-    /// Deny legacy effects too, preserving the previous empty allowed-set behavior.
-    pub fn deny_all() -> Self {
-        Self {
-            manager: scr_permissions::PermissionManager::default(),
-            prompt: None,
-            audit: None,
-            legacy: BTreeSet::new(),
-            file_authority: Default::default(),
-        }
-    }
-    pub fn manager(&self) -> &scr_permissions::PermissionManager {
-        &self.manager
-    }
-    /// Trusted host startup: attach compiled authority while retaining narrow host
-    /// switches. The caller must preserve the immutable ceiling in the new manager.
-    pub fn with_manager(&self, manager: scr_permissions::PermissionManager) -> Self {
-        Self {
-            file_authority: crate::filesystem_access::FileAuthority::prepare(&manager),
-            manager,
-            prompt: None,
-            legacy: self.legacy.clone(),
-            audit: self.audit.clone(),
-        }
-    }
-    /// Separate execution with an inherited policy snapshot. Worker threads of one
-    /// execution should share the manager instead; do not fork to bypass revocation.
-    pub fn fork(&self) -> NativeResult<Self> {
-        Ok(Self {
-            manager: self.manager.fork()?,
-            prompt: None,
-            legacy: self.legacy.clone(),
-            audit: self.audit.clone(),
-            file_authority: self.file_authority.clone(),
-        })
-    }
-    /// Trusted host setup only. Enabling a switch never grants manager authority.
-    pub fn allow_legacy(&mut self, capability: &str) -> NativeResult<bool> {
-        let (name, _) = legacy_capability(capability)
-            .ok_or_else(|| NativeError::type_error("unknown native capability"))?;
-        Ok(self.legacy.insert(name))
-    }
-    pub fn deny_legacy(&mut self, capability: &str) -> bool {
-        self.legacy.remove(capability)
-    }
-    pub fn clear_legacy(&mut self) {
-        self.legacy.clear();
-    }
-    pub fn allows_legacy(&self, capability: &str) -> bool {
-        self.legacy_category(capability).is_ok_and(|category| {
-            category.is_none_or(|p| {
-                self.manager
-                    .authorize(scr_permissions::Operation::category(p))
-                    .is_allowed()
-            })
-        })
-    }
-    pub fn allows_resource(&self, capability: &str, resource: &scr_permissions::Resource) -> bool {
-        self.legacy_category(capability)
-            .ok()
-            .flatten()
-            .and_then(|p| scr_permissions::Operation::resource(p, resource).ok())
-            .is_some_and(|op| self.manager.authorize(op).is_allowed())
-    }
-    /// Legacy checks require whole-category authority. A scoped grant cannot make
-    /// an unmediated operation succeed without knowing its actual resource.
     pub fn require(&self, capability: &str) -> NativeResult<()> {
-        let category = self.require_category(capability)?;
-        if let Some(category) = category {
-            self.authorize_native(category, None, capability)?;
-        }
-        Ok(())
-    }
-    /// Database authority is independent of network/filesystem grants. Named
-    /// resources must come from a trusted host binding, never a script DSN label.
-    pub fn require_database(&self, name: Option<&str>) -> NativeResult<()> {
-        let resource = name.map(scr_permissions::Resource::database).transpose()?;
-        self.authorize_native(
-            scr_permissions::Permission::Db,
-            resource.as_ref(),
-            "database",
-        )
-    }
-    /// Resource adapters must still bind the decision to the actual OS identity.
-    /// Missing authority may consult the explicitly installed trusted host service.
-    /// Without one this fails closed; allows_resource is the non-prompting predicate.
-    pub fn require_resource(
-        &self,
-        capability: &str,
-        resource: &scr_permissions::Resource,
-    ) -> NativeResult<()> {
-        let category = self.require_category(capability)?.ok_or_else(|| {
-            NativeError::type_error("native capability does not accept a resource")
-        })?;
-        self.authorize_native(category, Some(resource), capability)
-    }
-    /// Check only the immutable native host switch before filtering a collection.
-    /// This does not authorize any resource; callers must also check every entry.
-    pub fn require_host_switch(&self, capability: &str) -> NativeResult<()> {
-        self.require_category(capability).map(|_| ())
-    }
-    fn require_category(
-        &self,
-        capability: &str,
-    ) -> NativeResult<Option<scr_permissions::Permission>> {
-        let result = self.legacy_category(capability);
-        if result.is_err() {
-            if let Some((_, Some(category))) = legacy_capability(capability) {
-                self.audit_decision(
-                    category,
-                    None,
-                    capability,
-                    scr_permissions::Decision::Denied(scr_permissions::DenialReason::HostCeiling),
-                    Some("host_switch"),
-                )?;
-            }
-        }
-        result
-    }
-    fn legacy_category(
-        &self,
-        capability: &str,
-    ) -> NativeResult<Option<scr_permissions::Permission>> {
-        let Some((name, category)) = legacy_capability(capability) else {
-            return Err(NativeError::new(
+        if self.allowed.contains(capability) {
+            Ok(())
+        } else {
+            Err(NativeError::new(
                 "PermissionError",
-                "unknown native capability",
-            ));
-        };
-        if !self.legacy.contains(name) {
-            return Err(NativeError::new(
-                "PermissionError",
-                format!("permission denied: {name}"),
-            ));
+                format!("permission denied: {capability}"),
+            ))
         }
-        Ok(category)
-    }
-}
-fn legacy_capability(
-    capability: &str,
-) -> Option<(&'static str, Option<scr_permissions::Permission>)> {
-    use scr_permissions::Permission::*;
-    Some(match capability {
-        "filesystem.read" => ("filesystem.read", Some(Read)),
-        "filesystem.write" => ("filesystem.write", Some(Write)),
-        "environment.read" => ("environment.read", Some(Env)),
-        "environment.write" => ("environment.write", Some(Env)),
-        "process.execute" => ("process.execute", Some(Run)),
-        "process.shell" => ("process.shell", Some(Run)),
-        "process.inspect" => ("process.inspect", Some(Sys)),
-        "system.inspect" => ("system.inspect", Some(Sys)),
-        "log.write" => ("log.write", Some(Write)),
-        "http.request" => ("http.request", Some(Net)),
-        "network.connect" => ("network.connect", Some(Net)),
-        "network.datagram" => ("network.datagram", Some(Net)),
-        "network.bind" => ("network.bind", Some(Net)),
-        "network.listen" => ("network.listen", Some(Net)),
-        "cli.prompt" => ("cli.prompt", None),
-        "cli.read" => ("cli.read", None),
-        "sleep" => ("sleep", None),
-        "web.session" => ("web.session", None),
-        _ => return None,
-    })
-}
-impl From<scr_permissions::Error> for NativeError {
-    fn from(error: scr_permissions::Error) -> Self {
-        use scr_permissions::Error;
-        let kind = match error {
-            Error::LimitExceeded => "ResourceLimitError",
-            Error::Unavailable => "PermissionError",
-            _ => "TypeError",
-        };
-        Self::new(kind, error.to_string())
     }
 }
 
@@ -368,7 +157,6 @@ pub struct ContextOptions {
     pub script_path: Option<PathBuf>,
     pub cli_arguments: Vec<OsString>,
     pub environment: BTreeMap<OsString, OsString>,
-    pub database_bindings: Vec<crate::DatabaseBinding>,
     pub permissions: PermissionConfig,
     /// Extra literal values removed from rendered runtime diagnostics.
     pub redacted_values: Vec<String>,
@@ -380,7 +168,6 @@ impl Default for ContextOptions {
             script_path: None,
             cli_arguments: Vec::new(),
             environment: std::env::vars_os().collect(),
-            database_bindings: Vec::new(),
             permissions: PermissionConfig::default(),
             redacted_values: Vec::new(),
         }
@@ -452,17 +239,8 @@ impl RuntimeContext<'_> {
         check_cancelled(self.cancellation.as_deref())
     }
     pub fn env(&self, name: impl AsRef<OsStr>) -> NativeResult<Option<&OsStr>> {
-        self.check_cancelled()?;
+        self.permissions.require("environment.read")?;
         let name = name.as_ref();
-        if !self.permissions.allows_legacy("environment.read") {
-            let text = name.to_str().ok_or_else(|| {
-                NativeError::new("EncodingError", "environment name is not UTF-8")
-            })?;
-            self.permissions.require_resource(
-                "environment.read",
-                &scr_permissions::Resource::environment(text)?,
-            )?;
-        }
         #[cfg(windows)]
         if let Some(name) = name.to_str() {
             return Ok(self

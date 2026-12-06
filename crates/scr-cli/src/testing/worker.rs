@@ -6,11 +6,11 @@ pub(super) fn launch(args: Vec<OsString>) -> ExitCode {
     let [request_path, source_path] = args.as_slice() else {
         return ExitCode::from(2);
     };
-    let directory = Path::new(request_path);
-    if !directory.is_dir() {
+    let request_path = Path::new(request_path);
+    let Some(directory) = request_path.parent() else {
         return ExitCode::from(2);
-    }
-    match run(Path::new(source_path), directory) {
+    };
+    match run(request_path, Path::new(source_path), directory) {
         Ok(result) => {
             let bytes = serde_json::to_vec(&result);
             match bytes {
@@ -30,21 +30,16 @@ pub(super) fn launch(args: Vec<OsString>) -> ExitCode {
     }
 }
 
-fn run(path: &Path, directory: &Path) -> Result<WorkerResult, String> {
-    let mut input = std::io::stdin().lock();
-    let mut size = [0; 4];
-    input
-        .read_exact(&mut size)
-        .map_err(|_| "missing private test startup")?;
-    let size = u32::from_be_bytes(size) as usize;
-    if size > crate::permissions::MAX_STARTUP_BYTES + 65_536 {
-        return Err("test startup exceeds limit".into());
+fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResult, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(request_path)
+        .map_err(|e| e.to_string())?
+        .take(65_537)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 65_536 {
+        return Err("test request exceeds 64 KiB".into());
     }
-    let mut bytes = vec![0; size];
-    input
-        .read_exact(&mut bytes)
-        .map_err(|_| "incomplete private test startup")?;
-    drop(input);
     let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if request.max_output_bytes > 64 * 1024 * 1024
         || request.name.len() > 4096
@@ -57,18 +52,14 @@ fn run(path: &Path, directory: &Path) -> Result<WorkerResult, String> {
         crate::entry::read_source(path, limits.max_source_bytes).map_err(|e| e.to_string())?;
     crate::packages::check_execution(path.parent().unwrap_or(directory))
         .map_err(|e| e.to_string())?;
-    let mut options = RuntimeOptions {
+    let mut runtime = Runtime::with_options(RuntimeOptions {
         context: ContextOptions {
             script_path: Some(path.to_owned()),
             ..Default::default()
         },
         max_output_bytes: Some(request.max_output_bytes),
         ..limits
-    };
-    request.permissions.apply(&mut options)?;
-    crate::permissions::control::install(&request.control, &mut options)
-        .map_err(|_| "invalid permission controller")?;
-    let mut runtime = Runtime::with_options(options);
+    });
     runtime.set_input_stream(std::io::empty());
     runtime.set_module_resolver(|base, name| {
         crate::packages::resolve(base, name)

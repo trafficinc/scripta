@@ -61,63 +61,24 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
             NativeFunction::new(
                 NativeSignature::new(params, returns),
                 move |context, args| {
-                    context.check_cancelled()?;
+                    context
+                        .permissions
+                        .require(if matches!(method, "set" | "remove") {
+                            "environment.write"
+                        } else {
+                            "environment.read"
+                        })?;
                     if method == "all" {
-                        context
-                            .permissions
-                            .require_host_switch("environment.read")?;
-                        let broad = context.permissions.allows_legacy("environment.read");
-                        let mut entries = Vec::new();
-                        let mut bytes = std::mem::size_of::<Value>();
-                        crate::bytes::budget(context, bytes)?;
-                        for (key, value) in context.environment.iter() {
-                            context.check_cancelled()?;
-                            let Some(name) = key.to_str() else {
-                                if broad {
-                                    return Err(NativeError::new(
-                                        "EncodingError",
-                                        "environment name is not UTF-8",
-                                    ));
-                                }
-                                continue;
-                            };
-                            let allowed = context.permissions.allows_legacy("environment.read")
-                                || scr_runtime::permissions::Resource::environment(name)
-                                    .ok()
-                                    .is_some_and(|resource| {
-                                        context
-                                            .permissions
-                                            .allows_resource("environment.read", &resource)
-                                    });
-                            if !allowed {
-                                continue;
-                            }
-                            let value = value.to_str().ok_or_else(|| {
-                                NativeError::new("EncodingError", "environment value is not UTF-8")
-                            })?;
-                            bytes = bytes
-                                .checked_add(name.len())
-                                .and_then(|n| n.checked_add(value.len()))
-                                .and_then(|n| {
-                                    n.checked_add(
-                                        MapKey::LOGICAL_BYTES + std::mem::size_of::<Value>(),
-                                    )
-                                })
-                                .ok_or_else(|| {
-                                    NativeError::new(
-                                        "ResourceLimitError",
-                                        "environment result size overflow",
-                                    )
-                                })?;
-                            if context.max_value_bytes.is_some_and(|limit| bytes > limit) {
-                                return Err(NativeError::new(
-                                    "ResourceLimitError",
-                                    "environment result exceeds value byte limit",
-                                ));
-                            }
-                            entries
-                                .push((MapKey::String(name.into()), Value::String(value.into())));
-                        }
+                        let mut entries = context
+                            .environment
+                            .iter()
+                            .map(|(key, value)| {
+                                Ok((
+                                    MapKey::String(text(key)?.into()),
+                                    Value::String(text(value)?),
+                                ))
+                            })
+                            .collect::<NativeResult<Vec<_>>>()?;
                         entries.sort_by(|left, right| match (&left.0, &right.0) {
                             (MapKey::String(a), MapKey::String(b)) => a.cmp(b),
                             _ => std::cmp::Ordering::Equal,
@@ -128,18 +89,6 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
                         return Err(NativeError::type_error("environment name must be a string"));
                     };
                     name(variable)?;
-                    let capability = if matches!(method, "set" | "remove") {
-                        "environment.write"
-                    } else {
-                        "environment.read"
-                    };
-                    if !context.permissions.allows_legacy(capability) {
-                        let resource =
-                            scr_runtime::permissions::Resource::environment(variable.as_str())?;
-                        context
-                            .permissions
-                            .require_resource(capability, &resource)?;
-                    }
                     let key = key(context.environment, variable);
                     match method {
                         "get" => context
@@ -171,17 +120,4 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
         )?;
     }
     Ok(())
-}
-
-/// OS-string snapshots retain legacy behavior only under whole-category authority.
-pub(crate) fn allowed(
-    permissions: &scr_runtime::PermissionConfig,
-    capability: &str,
-    name: &OsStr,
-) -> bool {
-    permissions.allows_legacy(capability)
-        || name
-            .to_str()
-            .and_then(|name| scr_runtime::permissions::Resource::environment(name).ok())
-            .is_some_and(|resource| permissions.allows_resource(capability, &resource))
 }

@@ -292,10 +292,9 @@ impl Write for Buffer {
 #[test]
 fn runtime_context_exposes_metadata_env_streams_and_call_location() {
     let mut permissions = PermissionConfig::default();
-    permissions.allow_legacy("environment.read").unwrap();
+    permissions.allowed.insert("environment.read".into());
     let mut runtime = Runtime::with_options(RuntimeOptions {
         context: ContextOptions {
-            database_bindings: Vec::new(),
             working_directory: PathBuf::from("/host/work"),
             script_path: Some(PathBuf::from("/host/script.scripta")),
             cli_arguments: vec![OsString::from("hello")],
@@ -344,7 +343,11 @@ fn runtime_context_exposes_metadata_env_streams_and_call_location() {
 #[test]
 fn permission_denial_stream_errors_and_cancellation_propagate() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("environment.read");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("environment.read");
     let mut runtime = Runtime::with_options(options);
     runtime
         .register(

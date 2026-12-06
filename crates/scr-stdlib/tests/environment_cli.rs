@@ -81,8 +81,8 @@ fn terminal_queries_validate_stream_names_types_and_arity() {
 #[test]
 fn terminal_queries_do_not_require_input_or_prompt_permissions() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("cli.read");
-    options.context.permissions.deny_legacy("cli.prompt");
+    options.context.permissions.allowed.remove("cli.read");
+    options.context.permissions.allowed.remove("cli.prompt");
     let mut rt = Runtime::with_options(options);
     scr_stdlib::register(&mut rt).unwrap();
     run(
@@ -136,8 +136,16 @@ fn environment_invalid_names_values_types_and_permissions() {
     error(&mut runtime, "Env::set(\"valid\", $nul);", "TypeError");
     error(&mut runtime, "Env::get($nul);", "TypeError");
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("environment.read");
-    options.context.permissions.deny_legacy("environment.write");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("environment.read");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("environment.write");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     for source in [
@@ -248,7 +256,7 @@ fn prompt_permissions_and_io_failures_are_exceptions() {
     rt.set_input_stream(Fail);
     error(&mut rt, r#"Cli::prompt("");"#, "IoError");
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("cli.prompt");
+    options.context.permissions.allowed.remove("cli.prompt");
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(&mut denied, r#"Cli::prompt("blocked");"#, "PermissionError");
@@ -363,7 +371,7 @@ fn read_line_value_budget_and_separate_permission() {
         }
     }
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("cli.read");
+    options.context.permissions.allowed.remove("cli.read");
     let mut rt = Runtime::with_options(options);
     scr_stdlib::register(&mut rt).unwrap();
     rt.set_input_stream(Cursor::new(b"ok\n".to_vec()));
@@ -371,7 +379,7 @@ fn read_line_value_budget_and_separate_permission() {
     run(&mut rt, "$x = Cli::prompt(\"\");", &mut Vec::new()).unwrap();
     assert_eq!(rt.get_global("x"), Some(&Value::String("ok".into())));
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("cli.prompt");
+    options.context.permissions.allowed.remove("cli.prompt");
     let mut rt = Runtime::with_options(options);
     scr_stdlib::register(&mut rt).unwrap();
     rt.set_input_stream(Cursor::new(b"ok\n".to_vec()));

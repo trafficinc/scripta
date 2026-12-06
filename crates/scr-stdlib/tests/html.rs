@@ -13,7 +13,7 @@ fn runtime(options: RuntimeOptions) -> Runtime {
 #[test]
 fn escapes_html_metacharacters_and_preserves_unicode_and_existing_input() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut runtime = runtime(options);
     for (input, expected) in [
         ("", ""),

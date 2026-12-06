@@ -377,7 +377,7 @@ fn resolver_respects_read_permission_and_entry_policy() {
         script_path: Some(temp.path().join("main.scripta")),
         ..Default::default()
     };
-    context.permissions.deny_legacy("filesystem.read");
+    context.permissions.allowed.remove("filesystem.read");
     let mut runtime = Runtime::with_options(RuntimeOptions {
         context,
         ..Default::default()
@@ -1113,44 +1113,4 @@ fn unqualified_owner_and_namespaced_packages_have_disjoint_storage() {
     assert_eq!(ok(&app, &["run", "main.scripta"]), "template");
     ok(&app, &["remove", "scripta/template"]);
     assert_eq!(ok(&app, &["list"]), "No dependencies\n");
-}
-
-#[test]
-fn package_rewrites_preserve_permission_tables_without_changing_lock_resolution() {
-    let temp = tempfile::tempdir().unwrap();
-    let app = temp.path().join("app");
-    fs::create_dir(&app).unwrap();
-    ok(&app, &["init"]);
-    package(
-        &temp.path().join("helpers"),
-        "helpers",
-        "1.0.0",
-        "echo 'loaded';",
-    );
-    let manifest = app.join("scripta.toml");
-    let text = fs::read_to_string(&manifest).unwrap();
-    fs::write(
-        &manifest,
-        format!("{text}\n[permissions]\nread=false\n[permissions.deny]\nenv=['PRIVATE_KEY']\n"),
-    )
-    .unwrap();
-    ok(&app, &["add", "helpers", "--path", "../helpers"]);
-    let before: toml::Value = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
-    assert_eq!(before["permissions"]["read"].as_bool(), Some(false));
-    assert_eq!(
-        before["permissions"]["deny"]["env"][0].as_str(),
-        Some("PRIVATE_KEY")
-    );
-    let lock = fs::read(app.join("scripta.lock")).unwrap();
-    // Permission changes are execution configuration, never dependency lock inputs.
-    let text = fs::read_to_string(&manifest)
-        .unwrap()
-        .replace("read = false", "read = true");
-    fs::write(&manifest, text).unwrap();
-    ok(&app, &["install", "--locked", "--offline"]);
-    assert_eq!(fs::read(app.join("scripta.lock")).unwrap(), lock);
-    ok(&app, &["remove", "helpers"]);
-    let after: toml::Value = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
-    assert_eq!(after["permissions"]["read"].as_bool(), Some(true));
-    assert_eq!(after["permissions"]["deny"], before["permissions"]["deny"]);
 }

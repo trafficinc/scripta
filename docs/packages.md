@@ -391,14 +391,3 @@ Write native Scripta tests in `tests/*_test.scripta` and run `scripta test` afte
 installing dependencies. Optional `[test]` settings configure discovery directories,
 per-case timeouts, and output limits; package commands preserve them. No testing
 package or Python installation is required. See [the testing guide](testing.md).
-
-## Permission tables and trust
-
-Manifests accept a strict optional `[permissions]` table and `[permissions.deny]`
-subtable, described in [permission configuration](development.md#permission-configuration).
-Parsing, installing or importing a package never activates its permission grants
-or `enabled=false`. Only an explicit interpreter `--policy=<file>` selection
-trusts those contents as execution authority. The permission table is preserved
-when package commands rewrite the manifest, and does not affect lock resolution.
-Unknown keys and invalid permission values fail configuration preflight even if
-the file has not been selected for authority. Manifest reads are bounded to 1 MiB.

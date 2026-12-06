@@ -518,7 +518,7 @@ fn enhanced_tls_still_verifies_certificates_and_pure_helpers_need_no_capabilitie
     );
     worker.join().unwrap();
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     run(

@@ -331,7 +331,7 @@ fn validation_failures_are_sanitized_and_preserve_assignments() {
 #[test]
 fn parsing_is_pure_shareable_and_does_not_change_http_policy() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     parse(&mut denied, "http://user:secret@127.0.0.1:1/");

@@ -32,7 +32,7 @@ fn assert_error(runtime: &mut Runtime, source: &str, kind: &str) {
 #[test]
 fn os_random_bytes_have_exact_requested_sizes_without_automation_permissions() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut runtime = runtime(RandomConfig::default(), options);
     for count in [0, 1, 32, 16383, 16384, 16385, 65536] {
         run(&mut runtime, &format!("$data=Random::bytes({count}); $kind=type($data); $equal=Bytes::timingSafeEqual($data,$data);")).unwrap();

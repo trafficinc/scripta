@@ -113,9 +113,7 @@ fn discard(
     limit: u64,
     deadline: Instant,
 ) -> NativeResult<()> {
-    let guard = crate::network::response_guard(response);
-    let reader = response.body_mut().with_config().limit(limit).reader();
-    let mut reader = crate::network::reader(reader, guard);
+    let mut reader = response.body_mut().with_config().limit(limit).reader();
     let mut buffer = [0; 16 * 1024];
     loop {
         remaining(context, deadline)?;
@@ -181,21 +179,17 @@ pub(super) fn send(
             let request = request
                 .body(body.as_ref())
                 .map_err(|_| NativeError::type_error("invalid enhanced HTTP request"))?;
-            let agent_config = ureq::Agent::config_builder()
+            let agent: ureq::Agent = ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .timeout_global(Some(remaining(context, deadline)?))
                 .max_redirects(0)
                 .https_only(url.scheme() == "https")
                 .allow_non_standard_methods(true)
                 .proxy(None)
-                .max_idle_connections(0)
-                .build();
-            let (agent, authority) = crate::network::http_agent(agent_config, context);
+                .build()
+                .into();
             context.check_cancelled()?;
-            let response = agent
-                .run(request)
-                .map_err(failure)
-                .and_then(|response| crate::network::protect(response, authority));
+            let response = agent.run(request).map_err(failure);
             remaining(context, deadline)?;
             let mut response = match response {
                 Ok(response) => response,

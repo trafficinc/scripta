@@ -16,7 +16,7 @@ use postgres_protocol::{
 };
 use std::{
     io::{Read, Write},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -37,13 +37,7 @@ pub(crate) struct Response {
     pub affected: u64,
     pub bytes: usize,
 }
-pub(crate) struct Timeouts {
-    pub connect_deadline: Instant,
-    pub io: Duration,
-}
 pub(crate) struct Session {
-    network: scr_stdlib::network::Lease,
-    authority: scr_db::DatabaseAuthority,
     stream: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     stop: Arc<AtomicBool>,
     packet_limit: usize,
@@ -65,37 +59,25 @@ fn io_error(error: std::io::Error) -> Failure {
         true,
     )
 }
-fn authority_failure(error: scr_runtime::NativeError) -> Failure {
-    Failure {
-        error,
-        fatal: true,
-        details: None,
-    }
-}
 fn protocol_error() -> Failure {
     failure("DbError", "invalid PostgreSQL protocol response", true)
 }
 impl Session {
     pub fn open(
         config: Config,
-        network: scr_stdlib::network::Lease,
-        authority: scr_db::DatabaseAuthority,
         ca: Option<&[u8]>,
         packet_limit: usize,
-        timeouts: Timeouts,
+        timeout: Duration,
         stop: Arc<AtomicBool>,
     ) -> Result<Self, Failure> {
-        let deadline = timeouts.connect_deadline;
-        let timeout = timeouts.io;
-        let connect_timeout = deadline.saturating_duration_since(Instant::now());
-        let host = network.target().hostname().to_owned();
-        authority.check().map_err(authority_failure)?;
-        network.check().map_err(authority_failure)?;
-        let addresses = network.peers().to_vec();
+        let connect_timeout = Duration::from_millis(config.attributes.connect_timeout_ms);
+        let deadline = Instant::now()
+            .checked_add(connect_timeout)
+            .ok_or_else(protocol_error)?;
+        let host = config.host.trim_start_matches('[').trim_end_matches(']');
+        let addresses = (host, config.port).to_socket_addrs().map_err(io_error)?;
         let mut tcp = None;
         for address in addresses {
-            authority.check().map_err(authority_failure)?;
-            network.check().map_err(authority_failure)?;
             if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
                 return Err(failure(
                     "DbTimeoutError",
@@ -119,12 +101,8 @@ impl Session {
             .map_err(io_error)?;
         let mut ssl = BytesMut::new();
         frontend::ssl_request(&mut ssl);
-        authority.check().map_err(authority_failure)?;
-        network.check().map_err(authority_failure)?;
         tcp.write_all(&ssl).map_err(io_error)?;
         let mut reply = [0];
-        authority.check().map_err(authority_failure)?;
-        network.check().map_err(authority_failure)?;
         tcp.read_exact(&mut reply).map_err(io_error)?;
         if reply[0] != b'S' {
             return Err(failure(
@@ -164,8 +142,6 @@ impl Session {
         let tls =
             rustls::ClientConnection::new(Arc::new(tls), name).map_err(|_| protocol_error())?;
         let mut session = Self {
-            network,
-            authority,
             stream: rustls::StreamOwned::new(tls, tcp),
             stop,
             packet_limit,
@@ -277,8 +253,6 @@ impl Session {
         self.deadline = deadline;
     }
     fn checkpoint(&self) -> Result<(), Failure> {
-        self.authority.check().map_err(authority_failure)?;
-        self.network.check().map_err(authority_failure)?;
         if self.stop.load(Ordering::Acquire) {
             return Err(failure(
                 "Interrupted",

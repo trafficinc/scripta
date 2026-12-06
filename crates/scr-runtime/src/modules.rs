@@ -126,102 +126,49 @@ impl Runtime {
         span: Span,
         output: &mut dyn ScriptOutput,
     ) -> Result<()> {
-        let (result, mut checked_file) =
-            (|| -> NativeResult<(PathBuf, Option<crate::AuthorizedFile>)> {
-                self.options
-                    .context
-                    .permissions
-                    .require_host_switch("filesystem.read")?;
-                let broad = self
-                    .options
-                    .context
-                    .permissions
-                    .allows_legacy("filesystem.read");
-                if value.is_empty() || value.contains('\0') || value.contains("://") {
-                    return Err(NativeError::new(
-                        "ModuleError",
-                        "require expects a nonempty local file path",
-                    ));
-                }
-                let path = Path::new(value);
-                let path = if path.is_absolute() {
-                    path.to_owned()
+        let result = (|| -> NativeResult<PathBuf> {
+            self.options
+                .context
+                .permissions
+                .require("filesystem.read")?;
+            if value.is_empty() || value.contains('\0') || value.contains("://") {
+                return Err(NativeError::new(
+                    "ModuleError",
+                    "require expects a nonempty local file path",
+                ));
+            }
+            let path = Path::new(value);
+            let path = if path.is_absolute() {
+                path.to_owned()
+            } else {
+                let base = self
+                    .source
+                    .as_ref()
+                    .map(|s| s.path.as_path())
+                    .or(self.options.context.script_path.as_deref())
+                    .and_then(Path::parent)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(&self.options.context.working_directory);
+                let local = base.join(path);
+                if local.is_file() {
+                    local
+                } else if let Some(resolver) = &self.module_resolver {
+                    resolver(base, value)?.unwrap_or(local)
                 } else {
-                    let base = self
-                        .source
-                        .as_ref()
-                        .map(|s| s.path.as_path())
-                        .or(self.options.context.script_path.as_deref())
-                        .and_then(Path::parent)
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(&self.options.context.working_directory);
-                    let local = base.join(path);
-                    // A scoped include must not probe a denied local name to
-                    // choose between that name and a package. Named resolution
-                    // remains whole-category-only until it has a safe resolver.
-                    if !broad || local.is_file() {
-                        local
-                    } else if let Some(resolver) = &self.module_resolver {
-                        resolver(base, value)?.unwrap_or(local)
-                    } else {
-                        local
-                    }
-                };
-                let path = if !broad && !path.is_absolute() {
-                    std::env::current_dir()?.join(path)
-                } else {
-                    path
-                };
-                if !broad {
-                    let resource = scr_permissions::Resource::Path(
-                        scr_permissions::PathResource::new(&path).map_err(|_| {
-                            NativeError::new("PermissionError", "unsupported scoped module path")
-                        })?,
-                    );
-                    self.options
-                        .context
-                        .permissions
-                        .require_filesystem_resource("filesystem.read", &resource)?;
+                    local
                 }
-                if let Some(policy) = &self.module_policy {
-                    policy(&path)?;
-                }
-                if broad {
-                    std::fs::canonicalize(&path)
-                        .map(|path| (path, None))
-                        .map_err(|error| {
-                            NativeError::new(
-                                "ModuleNotFoundError",
-                                format!(
-                                    "cannot resolve required file '{}': {error}",
-                                    path.display()
-                                ),
-                            )
-                        })
-                } else {
-                    let path = if path.is_absolute() {
-                        path
-                    } else {
-                        std::env::current_dir()?.join(path)
-                    };
-                    let file = self
-                        .options
-                        .context
-                        .permissions
-                        .open_scoped_file(&path, false, false)
-                        .map_err(|mut error| {
-                            if error.kind == "FileNotFoundError" {
-                                error.kind = "ModuleNotFoundError".into();
-                            }
-                            error
-                        })?;
-                    let scr_permissions::Resource::Path(identity) = file.resource() else {
-                        unreachable!()
-                    };
-                    Ok((identity.as_path().to_owned(), Some(file)))
-                }
-            })()
-            .map_err(|error| self.native_error(error, span))?;
+            };
+            if let Some(policy) = &self.module_policy {
+                policy(&path)?;
+            }
+            std::fs::canonicalize(&path).map_err(|error| {
+                NativeError::new(
+                    "ModuleNotFoundError",
+                    format!("cannot resolve required file '{}': {error}", path.display()),
+                )
+            })
+        })()
+        .map_err(|error| self.native_error(error, span))?;
         if let Some(alias) = alias {
             if self.environments.scope(0).functions.keys().any(|name| {
                 name.split_once("::")
@@ -298,47 +245,9 @@ impl Runtime {
         }
         let text = (|| -> NativeResult<String> {
             let mut bytes = Vec::new();
-            let scoped = checked_file.is_some();
-            let mut input: Box<dyn Read> = match checked_file.take() {
-                Some(file) => Box::new(file),
-                None => {
-                    self.options
-                        .context
-                        .permissions
-                        .require("filesystem.read")?;
-                    Box::new(std::fs::File::open(&result)?)
-                }
-            };
-            let mut buffer = [0; 64 * 1024];
-            loop {
-                if self
-                    .options
-                    .interrupt_flag
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-                {
-                    return Err(NativeError::new("Interrupted", "execution interrupted"));
-                }
-                let remaining = self
-                    .options
-                    .max_source_bytes
-                    .saturating_add(1)
-                    .saturating_sub(bytes.len());
-                if remaining == 0 {
-                    break;
-                }
-                if !scoped {
-                    self.options
-                        .context
-                        .permissions
-                        .require("filesystem.read")?;
-                }
-                let count = input.read(&mut buffer[..remaining.min(64 * 1024)])?;
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buffer[..count]);
-            }
+            std::fs::File::open(&result)?
+                .take((self.options.max_source_bytes as u64).saturating_add(1))
+                .read_to_end(&mut bytes)?;
             if bytes.len() > self.options.max_source_bytes {
                 return Err(NativeError::new(
                     "ModuleError",

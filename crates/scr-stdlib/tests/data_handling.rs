@@ -610,8 +610,16 @@ fn binary_http_reuses_limits_default_decoding_and_option_validation() {
 #[test]
 fn csv_and_download_require_filesystem_permissions_before_io() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.deny_legacy("filesystem.read");
-    options.context.permissions.deny_legacy("filesystem.write");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("filesystem.read");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("filesystem.write");
     let mut runtime = Runtime::with_options(options);
     scr_stdlib::register(&mut runtime).unwrap();
     error(&mut runtime, "Csv::open('missing.csv');", "PermissionError");

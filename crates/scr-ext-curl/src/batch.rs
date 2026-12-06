@@ -329,7 +329,7 @@ fn run(
     args: &[Value],
     download: bool,
 ) -> NativeResult {
-    context.permissions.require_host_switch("http.request")?;
+    context.permissions.require("http.request")?;
     context.check_cancelled()?;
     let Value::List(items) = &args[0] else {
         unreachable!()
@@ -494,7 +494,6 @@ fn run(
                 .ok_or_else(|| state_error("missing HTTP batch transfer"))?;
             driver.remove(&easy);
             let mut response = easy.response.borrow_mut();
-            response.check_authority()?;
             job.redirects = job.redirects.saturating_add(response.redirects);
             if let Some(delay) = retry_delay(job, &response) {
                 job.ready = Instant::now() + delay;

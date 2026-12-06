@@ -1,11 +1,12 @@
 //! Descriptor-based UTF-8 line reads with bounded working buffers.
-use super::{CheckedFile, FilesystemPolicy, failure, paths};
+use super::{FilesystemPolicy, failure, open_read, paths};
 use scr_runtime::{
     NativeError, NativeFunction, NativeObject, NativeResult, NativeSignature, NativeType, Runtime,
     RuntimeContext, Value,
 };
 use std::{
     cell::RefCell,
+    fs::File,
     io::{BufRead, BufReader},
     mem::size_of,
     path::PathBuf,
@@ -17,7 +18,7 @@ const BUFFER_BYTES: usize = 8 * 1024;
 
 #[derive(Debug)]
 struct FileStream {
-    reader: RefCell<Option<BufReader<CheckedFile>>>,
+    reader: RefCell<Option<BufReader<File>>>,
     path: PathBuf,
     max_line_bytes: usize,
     owner: Rc<()>,
@@ -150,10 +151,8 @@ pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> N
                     _ => unreachable!("validated int parameter"),
                 };
                 let path = paths::resolve(context, paths::string(&args[0])?)?;
-                let reader = BufReader::with_capacity(
-                    BUFFER_BYTES,
-                    policy.open_checked_read(context, &path)?,
-                );
+                policy.check(context, &path, false)?;
+                let reader = BufReader::with_capacity(BUFFER_BYTES, open_read(&path)?);
                 Ok(Value::NativeObject(Rc::new(FileStream {
                     reader: RefCell::new(Some(reader)),
                     path,
@@ -177,9 +176,7 @@ pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> N
                         "FileStream belongs to another registration",
                     ));
                 }
-                if let Some(reader) = stream.reader.borrow().as_ref() {
-                    reader.get_ref().check()?;
-                }
+                context.permissions.require("filesystem.read")?;
                 if !read_policy.read {
                     return Err(NativeError::new(
                         "PermissionError",
@@ -334,7 +331,6 @@ mod tests {
     #[test]
     fn runtime_teardown_and_explicit_close_release_descriptors() {
         use fs2::FileExt;
-        use std::fs::File;
         let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

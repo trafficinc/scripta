@@ -48,7 +48,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .to_str()
             .ok_or("invalid session secure flag")?
             .parse()?;
-        scr_web::run_worker_with_control(
+        scr_web::run_worker(
             arguments[0].clone().into(),
             output,
             crate::entry::limits()?,
@@ -81,12 +81,6 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                 });
                 Ok(())
             },
-            |bytes, options| {
-                crate::permissions::Prepared::decode(bytes)
-                    .and_then(|prepared| prepared.apply(options))
-                    .map_err(|error| scr_runtime::NativeError::new("PermissionError", error))
-            },
-            crate::permissions::control::install,
         )
     })();
     if let Err(error) = result {
@@ -99,17 +93,9 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
         ExitCode::SUCCESS
     }
 }
-struct Setup {
-    config: scr_web::Config,
-    mode: settings::Mode,
-    audit: Option<Arc<crate::permissions::audit::Sink>>,
-}
 fn config(
     arguments: Vec<OsString>,
-    permission_options: crate::permissions::Options,
-) -> Result<Setup, Box<dyn std::error::Error>> {
-    let cwd = std::env::current_dir()?;
-    let prepared = permission_options.prepare(&cwd)?;
+) -> Result<(scr_web::Config, settings::Mode), Box<dyn std::error::Error>> {
     let mut arguments = arguments.into_iter();
     let first = arguments.next().ok_or("serve requires one entry script")?;
     let path = if first == "--" {
@@ -131,13 +117,6 @@ fn config(
     let mode = options.mode;
     crate::packages::check_execution(path.parent().unwrap_or(&path))?;
     let mut config = scr_web::Config::new(path, source);
-    config.execution_control = Some(Arc::new(crate::permissions::control::Factory::new(
-        &prepared,
-        &config.path,
-        true,
-    )?));
-    config.worker_startup = prepared.encode()?;
-    config.worker_authority = prepared.filesystem_authority();
     options.apply(&mut config)?;
     if let Err(errors) = crate::pipeline::check(&config.source) {
         if config.watch {
@@ -153,23 +132,12 @@ fn config(
                 .into(),
         );
     }
-    Ok(Setup {
-        config,
-        mode,
-        audit: prepared.audit.clone(),
-    })
+    Ok((config, mode))
 }
 
-pub(crate) fn launch_configured(
-    arguments: Vec<OsString>,
-    permissions: crate::permissions::Options,
-) -> ExitCode {
+pub(crate) fn launch(arguments: Vec<OsString>) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let Setup {
-            config,
-            mode,
-            audit,
-        } = config(arguments, permissions)?;
+        let (config, mode) = config(arguments)?;
         match mode {
             settings::Mode::Check => {
                 println!("Server configuration is valid");
@@ -184,12 +152,7 @@ pub(crate) fn launch_configured(
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))?;
-        if let Some(audit) = &audit {
-            audit.cancel_on_failure(stop.clone())?;
-        }
-        scr_web::serve(config, stop)?;
-        crate::permissions::audit::finish(&audit)?;
-        Ok(())
+        scr_web::serve(config, stop)
     })();
     match result {
         Ok(()) => ExitCode::SUCCESS,

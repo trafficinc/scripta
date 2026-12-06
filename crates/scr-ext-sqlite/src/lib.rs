@@ -26,7 +26,6 @@ use std::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CAPABILITIES: &[&str] = &[
     "open",
-    "open.named",
     "execute",
     "query.assoc",
     "close",
@@ -68,7 +67,6 @@ struct Database {
     live: Rc<Cell<usize>>,
     file: bool,
     read_only: bool,
-    database_name: Option<String>,
 }
 impl NativeObject for Database {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -181,7 +179,6 @@ pub fn register_with_options(
     let live = Rc::new(Cell::new(0));
     let open_owner = owner.clone();
     let open_options = options.clone();
-    let raw_live = live.clone();
     runtime.register(
         "Sqlite::open",
         NativeFunction::new(
@@ -191,70 +188,83 @@ pub fn register_with_options(
             )
             .with_optional(vec![NativeType::Bool, NativeType::Int]),
             move |context, args| {
-                open_database(context, args, &open_owner, &open_options, &raw_live, None)
-            },
-        ),
-    )?;
-    scr_runtime::DatabaseBinding::validate_all(runtime.database_bindings())?;
-    let bindings: std::collections::BTreeMap<_, _> = runtime
-        .database_bindings()
-        .iter()
-        .map(|binding| (binding.name.clone(), binding.clone()))
-        .collect();
-    let named_owner = owner.clone();
-    let named_options = options.clone();
-    let named_live = live.clone();
-    runtime.register(
-        "Sqlite::openNamed",
-        NativeFunction::new(
-            NativeSignature::new(
-                vec![NativeType::String],
-                NativeType::Object("SqliteDatabase"),
-            ),
-            move |context, args| {
-                let Value::String(name) = &args[0] else {
+                context.check_cancelled()?;
+                let Value::String(path) = &args[0] else {
                     unreachable!()
                 };
-                context.permissions.require_database(Some(name))?;
-                let binding = bindings.get(name).ok_or_else(|| {
-                    error("RegistryError", "trusted SQLite binding is unavailable")
-                })?;
-                let path = binding
-                    .dsn
-                    .strip_prefix("sqlite:")
-                    .ok_or_else(|| error("RegistryError", "trusted binding is not SQLite"))?;
-                let mut read_only = false;
-                let mut timeout = 1000;
-                for (key, value) in &binding.options {
-                    match (key.as_str(), value) {
-                        ("readOnly", scr_runtime::DatabaseOption::Bool(v)) => read_only = *v,
-                        ("busyTimeoutMs", scr_runtime::DatabaseOption::Integer(v)) => timeout = *v,
-                        _ => {
-                            return Err(error(
-                                "RegistryError",
-                                "unsupported trusted SQLite option",
-                            ));
-                        }
-                    }
-                }
-                if path != ":memory:" && context.permissions.require_database(None).is_err() {
+                let read_only = matches!(args.get(1), Some(Value::Bool(true)));
+                let timeout = match args.get(2) {
+                    Some(Value::Int(n)) => *n,
+                    _ => 1000,
+                };
+                if !(0..=5000).contains(&timeout) {
                     return Err(error(
-                        "PermissionError",
-                        "scoped SQLite files require a reviewed native VFS",
+                        "RangeError",
+                        "busyTimeoutMs must be between 0 and 5000",
                     ));
                 }
-                open_database(
-                    context,
-                    &[
-                        Value::String(path.into()),
-                        Value::Bool(read_only),
-                        Value::Int(timeout),
-                    ],
-                    &named_owner,
-                    &named_options,
-                    &named_live,
-                    Some(name.clone()),
-                )
+                if path.is_empty()
+                    || path.contains('\0')
+                    || path.starts_with("file:")
+                    || path.contains("://")
+                {
+                    return Err(error(
+                        "SqliteError",
+                        "expected a local database path or :memory:; SQLite URIs are disabled",
+                    ));
+                }
+                if live.get() >= open_options.max_connections {
+                    return Err(limit("SQLite open connection limit exceeded"));
+                }
+                let file = path != ":memory:";
+                let connection = if file {
+                    context.permissions.require("filesystem.read")?;
+                    if !read_only {
+                        context.permissions.require("filesystem.write")?;
+                    }
+                    let path = resolve_path(context, path, open_options.roots.as_deref())?;
+                    let flags = if read_only {
+                        OpenFlags::SQLITE_OPEN_READ_ONLY
+                    } else {
+                        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+                    };
+                    Connection::open_with_flags(
+                        path,
+                        flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                    )
+                    .map_err(plain_error)?
+                } else {
+                    Connection::open_in_memory().map_err(plain_error)?
+                };
+                connection
+                    .busy_timeout(Duration::from_millis(timeout as u64))
+                    .map_err(plain_error)?;
+                connection
+                    .pragma_update(None, "foreign_keys", true)
+                    .map_err(plain_error)?;
+                connection
+                    .pragma_update(None, "temp_store", "MEMORY")
+                    .map_err(plain_error)?;
+                for (kind, value) in [
+                    (Limit::SQLITE_LIMIT_LENGTH, MAX_CELL_BYTES as i32),
+                    (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES as i32),
+                    (Limit::SQLITE_LIMIT_COLUMN, 256),
+                    (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
+                    (Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
+                    (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 32),
+                    (Limit::SQLITE_LIMIT_ATTACHED, 0),
+                    (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
+                ] {
+                    connection.set_limit(kind, value).map_err(plain_error)?;
+                }
+                live.set(live.get() + 1);
+                Ok(Value::NativeObject(Rc::new(Database {
+                    connection: RefCell::new(Some(connection)),
+                    owner: open_owner.clone(),
+                    live: live.clone(),
+                    file,
+                    read_only,
+                })))
             },
         ),
     )?;
@@ -312,93 +322,6 @@ pub fn register_with_options(
     Ok(())
 }
 
-fn open_database(
-    context: &mut RuntimeContext<'_>,
-    args: &[Value],
-    open_owner: &Rc<()>,
-    open_options: &Rc<SqliteOptions>,
-    live: &Rc<Cell<usize>>,
-    database_name: Option<String>,
-) -> NativeResult {
-    context.check_cancelled()?;
-    context
-        .permissions
-        .require_database(database_name.as_deref())?;
-    let Value::String(path) = &args[0] else {
-        unreachable!()
-    };
-    let read_only = matches!(args.get(1), Some(Value::Bool(true)));
-    let timeout = match args.get(2) {
-        Some(Value::Int(n)) => *n,
-        _ => 1000,
-    };
-    if !(0..=5000).contains(&timeout) {
-        return Err(error(
-            "RangeError",
-            "busyTimeoutMs must be between 0 and 5000",
-        ));
-    }
-    if path.is_empty() || path.contains('\0') || path.starts_with("file:") || path.contains("://") {
-        return Err(error(
-            "SqliteError",
-            "expected a local database path or :memory:; SQLite URIs are disabled",
-        ));
-    }
-    if live.get() >= open_options.max_connections {
-        return Err(limit("SQLite open connection limit exceeded"));
-    }
-    let file = path != ":memory:";
-    let connection = if file {
-        context.permissions.require("filesystem.read")?;
-        if !read_only {
-            context.permissions.require("filesystem.write")?;
-        }
-        let path = resolve_path(context, path, open_options.roots.as_deref())?;
-        let flags = if read_only {
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
-        };
-        Connection::open_with_flags(
-            path,
-            flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(plain_error)?
-    } else {
-        Connection::open_in_memory().map_err(plain_error)?
-    };
-    connection
-        .busy_timeout(Duration::from_millis(timeout as u64))
-        .map_err(plain_error)?;
-    connection
-        .pragma_update(None, "foreign_keys", true)
-        .map_err(plain_error)?;
-    connection
-        .pragma_update(None, "temp_store", "MEMORY")
-        .map_err(plain_error)?;
-    for (kind, value) in [
-        (Limit::SQLITE_LIMIT_LENGTH, MAX_CELL_BYTES as i32),
-        (Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES as i32),
-        (Limit::SQLITE_LIMIT_COLUMN, 256),
-        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
-        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
-        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 32),
-        (Limit::SQLITE_LIMIT_ATTACHED, 0),
-        (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
-    ] {
-        connection.set_limit(kind, value).map_err(plain_error)?;
-    }
-    live.set(live.get() + 1);
-    Ok(Value::NativeObject(Rc::new(Database {
-        connection: RefCell::new(Some(connection)),
-        owner: open_owner.clone(),
-        live: live.clone(),
-        file,
-        read_only,
-        database_name,
-    })))
-}
-
 fn resolve_path(
     context: &RuntimeContext<'_>,
     value: &str,
@@ -436,23 +359,10 @@ fn install_hooks(
     let state = Arc::new(AtomicU8::new(0));
     let denied = state.clone();
     let writing =
-        !db.read_only && (!db.file || context.permissions.allows_legacy("filesystem.write"));
-    let permissions = context.permissions.clone();
-    let database_name = db.database_name.clone();
-    let file = db.file;
-    let writes = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let auth_writes = writes.clone();
+        !db.read_only && (!db.file || context.permissions.allowed.contains("filesystem.write"));
     connection
         .authorizer(Some(move |auth: AuthContext<'_>| {
             use AuthAction::*;
-            if permissions
-                .require_database(database_name.as_deref())
-                .is_err()
-                || file && !permissions.allows_legacy("filesystem.read")
-            {
-                denied.store(4, Ordering::Relaxed);
-                return Authorization::Deny;
-            }
             let allowed = match auth.action {
                 // Files other than the checked main database must never be opened by SQL.
                 Attach { .. }
@@ -472,10 +382,7 @@ fn install_hooks(
                 | Transaction { .. }
                 | Savepoint { .. }
                 | Recursive => true,
-                _ => {
-                    auth_writes.store(true, Ordering::Relaxed);
-                    writing && (!file || permissions.allows_legacy("filesystem.write"))
-                }
+                _ => writing,
             };
             if allowed {
                 Authorization::Allow
@@ -485,8 +392,6 @@ fn install_hooks(
             }
         }))
         .map_err(plain_error)?;
-    let permissions = context.permissions.clone();
-    let database_name = db.database_name.clone();
     let cancellation = context.cancellation.clone();
     let progress = state.clone();
     let started = Instant::now();
@@ -501,15 +406,6 @@ fn install_hooks(
                     .is_some_and(|flag| flag.load(Ordering::Relaxed))
                 {
                     1
-                } else if permissions
-                    .require_database(database_name.as_deref())
-                    .is_err()
-                    || file && !permissions.allows_legacy("filesystem.read")
-                    || file
-                        && writes.load(Ordering::Relaxed)
-                        && !permissions.allows_legacy("filesystem.write")
-                {
-                    4
                 } else if started.elapsed() >= timeout {
                     3
                 } else if remaining < PROGRESS_INTERVAL {
@@ -537,9 +433,6 @@ fn operation(
     options: &SqliteOptions,
 ) -> NativeResult<Value> {
     context.check_cancelled()?;
-    context
-        .permissions
-        .require_database(db.database_name.as_deref())?;
     if db.file {
         context.permissions.require("filesystem.read")?;
     }
@@ -623,9 +516,6 @@ fn operation(
         let mut result = Vec::new();
         while let Some(row) = rows.next().map_err(|e| sql_error(e, &state))? {
             context.check_cancelled()?;
-            context
-                .permissions
-                .require_database(db.database_name.as_deref())?;
             if result.len() >= options.max_rows {
                 return Err(limit("SQLite query row limit exceeded"));
             }

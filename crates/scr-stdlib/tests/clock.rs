@@ -28,7 +28,7 @@ fn timestamp(runtime: &mut Runtime) -> f64 {
 #[test]
 fn clock_is_nondecreasing_and_uses_one_origin_across_runtimes_without_permissions() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut first = runtime(options);
     let start = timestamp(&mut first);
     let mut previous = start;

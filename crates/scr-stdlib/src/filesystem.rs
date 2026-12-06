@@ -1,8 +1,5 @@
 //! Filesystem modules with native path handling and host policy checks.
 use crate::paths;
-#[path = "checked_file.rs"]
-mod checked_file;
-pub use checked_file::CheckedFile;
 #[path = "archives.rs"]
 mod archives;
 #[path = "atomic_writes.rs"]
@@ -144,12 +141,6 @@ fn canonical_candidate(path: &Path) -> NativeResult<PathBuf> {
     }
 }
 fn failure(operation: &str, path: &Path, error: io::Error) -> NativeError {
-    if let Some(native) = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<NativeError>())
-    {
-        return native.clone();
-    }
     let kind = match error.kind() {
         io::ErrorKind::NotFound => "FileNotFoundError",
         io::ErrorKind::AlreadyExists => "AlreadyExistsError",
@@ -266,13 +257,8 @@ fn open_write(path: &Path, append: bool) -> NativeResult<File> {
         Err(error) => Err(failure("create file", path, error)),
     }
 }
-fn read_file(
-    context: &RuntimeContext<'_>,
-    path: &Path,
-    binary: bool,
-    policy: &FilesystemPolicy,
-) -> NativeResult<Value> {
-    let mut file = policy.open_checked_read(context, path)?;
+fn read_file(context: &RuntimeContext<'_>, path: &Path, binary: bool) -> NativeResult<Value> {
+    let mut file = open_read(path)?;
     let mut bytes = Vec::new();
     let mut buffer = [0; 64 * 1024];
     loop {
@@ -311,8 +297,6 @@ fn read_file(
     })
 }
 fn copy(context: &RuntimeContext<'_>, source: &Path, destination: &Path) -> NativeResult<()> {
-    context.permissions.require("filesystem.read")?;
-    context.permissions.require("filesystem.write")?;
     let mut input = open_read(source)?;
     let mut output = OpenOptions::new()
         .write(true)
@@ -323,15 +307,12 @@ fn copy(context: &RuntimeContext<'_>, source: &Path, destination: &Path) -> Nati
         let mut buffer = [0; 64 * 1024];
         loop {
             context.check_cancelled()?;
-            context.permissions.require("filesystem.read")?;
-            context.permissions.require("filesystem.write")?;
             let count = input
                 .read(&mut buffer)
                 .map_err(|error| failure("read copy source", source, error))?;
             if count == 0 {
                 break;
             }
-            context.permissions.require("filesystem.write")?;
             output
                 .write_all(&buffer[..count])
                 .map_err(|error| failure("write copy destination", destination, error))?;
@@ -385,7 +366,6 @@ fn entries(context: &RuntimeContext<'_>, path: &Path, directories: bool) -> Nati
     let mut entries = Vec::new();
     for entry in fs::read_dir(path).map_err(|error| failure("list directory", path, error))? {
         context.check_cancelled()?;
-        context.permissions.require("filesystem.read")?;
         let entry = entry.map_err(|error| failure("read directory entry", path, error))?;
         let entry_path = entry.path();
         let info = fs::symlink_metadata(&entry_path)
@@ -434,7 +414,6 @@ fn all_entries(context: &RuntimeContext<'_>, path: &Path) -> NativeResult<Value>
     let mut rows = Vec::new();
     for entry in fs::read_dir(path).map_err(|error| failure("list directory", path, error))? {
         context.check_cancelled()?;
-        context.permissions.require("filesystem.read")?;
         let entry = entry.map_err(|error| failure("read directory entry", path, error))?;
         let target = entry.path();
         let info = fs::symlink_metadata(&target)
@@ -470,7 +449,6 @@ fn all_entries(context: &RuntimeContext<'_>, path: &Path) -> NativeResult<Value>
     })?;
     for (name, path, directory, file, link) in rows {
         context.check_cancelled()?;
-        context.permissions.require("filesystem.read")?;
         let values = [
             Value::String(name),
             Value::String(path),
@@ -561,10 +539,11 @@ pub fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult
                 NativeSignature::new(vec![Text, NativeType::Bytes], Null),
                 move |context, args| {
                     let path = paths::resolve(context, paths::string(&args[0])?)?;
+                    policy.check(context, &path, true)?;
                     let Value::Bytes(bytes) = &args[1] else {
                         unreachable!()
                     };
-                    let mut file = policy.open_checked_write(context, &path, append)?;
+                    let mut file = open_write(&path, append)?;
                     for chunk in bytes.chunks(64 * 1024) {
                         context.check_cancelled()?;
                         file.write_all(chunk)
@@ -583,7 +562,8 @@ pub fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult
             NativeSignature::new(vec![Text], NativeType::Bytes),
             move |context, args| {
                 let path = paths::resolve(context, paths::string(&args[0])?)?;
-                read_file(context, &path, true, &read_policy)
+                read_policy.check(context, &path, false)?;
+                read_file(context, &path, true)
             },
         ),
     )?;
@@ -618,11 +598,7 @@ fn perform(
         operation,
         Write | WriteAtomic | Append | Move | Delete | Create | CreateAll | Remove
     );
-    // Other operations retain a whole-category gate until their complete native
-    // traversal/publication primitives are available. Never fall back for scopes.
-    if !matches!(operation, Read | Write | Append | Size | Modified) {
-        policy.check(context, &path, writing)?;
-    }
+    policy.check(context, &path, writing)?;
     match operation {
         Exists | DirExists => {
             let exists = match nofollow_metadata(&path) {
@@ -638,7 +614,7 @@ fn perform(
             };
             Ok(Value::Bool(exists))
         }
-        Read => read_file(context, &path, false, policy),
+        Read => read_file(context, &path, false),
         WriteAtomic => {
             atomic_writes::write(context, &path, paths::string(&args[1])?, policy)?;
             Ok(Value::Null)
@@ -647,8 +623,7 @@ fn perform(
             let contents = args
                 .get(1)
                 .ok_or_else(|| NativeError::type_error("file contents are required"))?;
-            let mut file =
-                policy.open_checked_write(context, &path, matches!(operation, Append))?;
+            let mut file = open_write(&path, matches!(operation, Append))?;
             for chunk in paths::string(contents)?.as_bytes().chunks(64 * 1024) {
                 context.check_cancelled()?;
                 file.write_all(chunk)
@@ -706,19 +681,8 @@ fn perform(
             fs::remove_file(&path).map_err(|error| failure("delete file", &path, error))?;
             Ok(Value::Null)
         }
-        Size | Modified => {
-            let info = if context.permissions.allows_legacy("filesystem.read") {
-                policy.check(context, &path, false)?;
-                metadata(&path, false)?
-            } else {
-                policy.open_checked_read(context, &path)?.metadata()?
-            };
-            if matches!(operation, Size) {
-                int_size(&info)
-            } else {
-                modified(&info, &path)
-            }
-        }
+        Size => int_size(&metadata(&path, false)?),
+        Modified => modified(&metadata(&path, false)?, &path),
         Create => {
             fs::create_dir(&path).map_err(|error| failure("create directory", &path, error))?;
             Ok(Value::Null)

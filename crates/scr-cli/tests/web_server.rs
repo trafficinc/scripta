@@ -24,15 +24,6 @@ impl Server {
         options: &[&str],
         files: &[(&str, &str)],
     ) -> Self {
-        Self::start_with_permissions(source, config, options, files, &[])
-    }
-    fn start_with_permissions(
-        source: &str,
-        config: Option<&str>,
-        options: &[&str],
-        files: &[(&str, &str)],
-        permissions: &[&str],
-    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("app.scripta");
         fs::write(&path, source).unwrap();
@@ -52,7 +43,6 @@ impl Server {
         };
         let child = Command::new(env!("CARGO_BIN_EXE_scripta"))
             .arg("serve")
-            .args(permissions)
             .arg(path)
             .args(["--port", "0"])
             .args(worker_count)
@@ -3120,105 +3110,4 @@ try { $s=Db::prepare($db,"SELECT ?::bigint AS n"); Db::execute($s,[42]); echo st
         assert_eq!(status, 200);
         assert_eq!(body, b"42");
     }
-}
-
-#[test]
-fn permission_startup_reaches_web_workers_and_preserves_host_process_ban() {
-    let server = Server::start_with_permissions(
-        "try { File::read('data'); echo 'unexpected'; } catch (PermissionError $e) { echo 'denied'; }",
-        None,
-        &[],
-        &[("data", "secret")],
-        &["--deny-read"],
-    );
-    assert_eq!(server.request("GET", "/", &[], "text/plain").2, b"denied");
-    let server = Server::start_with_permissions(
-        "try { Process::run('never-launch-this-command'); echo 'unexpected'; } catch (PermissionError $e) { echo 'host-denied'; }",
-        None,
-        &[],
-        &[],
-        &["-A"],
-    );
-    assert_eq!(
-        server.request("GET", "/", &[], "text/plain").2,
-        b"host-denied"
-    );
-}
-
-#[test]
-fn selected_permission_authority_survives_worker_recycle_and_source_watch() {
-    let source = "echo str(permission_check('env','ORIGINAL'));echo str(permission_check('env','INJECTED'));echo str(permission_request('run'));";
-    let server = Server::start_with_permissions(
-        source,
-        None,
-        &[
-            "--watch",
-            "--watch-debounce-ms",
-            "100",
-            "--worker-max-requests",
-            "1",
-            "--log-format",
-            "json",
-        ],
-        &[("policy.toml", "[permissions]\nenv=['ORIGINAL']\n")],
-        &["--policy=policy.toml", "--no-prompt"],
-    );
-    assert_eq!(
-        server.request("GET", "/", b"", "text/plain").2,
-        b"truefalsefalse"
-    );
-    fs::write(
-        server.directory.path().join("policy.toml"),
-        "[permissions]\nenabled=false\n",
-    )
-    .unwrap();
-    // Recycling after every completed request must retain the selected authority.
-    assert_eq!(
-        server.request("GET", "/", b"", "text/plain").2,
-        b"truefalsefalse"
-    );
-    fs::write(
-        server.directory.path().join("app.scripta"),
-        format!("echo 'new-';{source}"),
-    )
-    .unwrap();
-    wait_event(&server, |event| event["event"] == "reload_ready");
-    assert_eq!(
-        server.request("GET", "/", b"", "text/plain").2,
-        b"new-truefalsefalse"
-    );
-}
-
-#[test]
-fn worker_audit_is_parent_owned_and_never_enters_http_responses() {
-    let server = Server::start_with_permissions(
-        "echo str(permission_request('env','PRIVATE_WEB_NAME'));permission_revoke('env','PRIVATE_WEB_NAME');echo str(permission_request('env','PRIVATE_WEB_NAME'));",
-        None,
-        &["--log-format", "json"],
-        &[],
-        &[
-            "--audit-permissions=json",
-            "--allow-env=PRIVATE_WEB_NAME",
-            "--no-prompt",
-        ],
-    );
-    for _ in 0..2 {
-        assert_eq!(
-            server.request("GET", "/", b"", "text/plain").2,
-            b"truefalse"
-        );
-    }
-    let records: Vec<_> = json_events(&server)
-        .into_iter()
-        .filter(|event| event["event"] == "permission")
-        .collect();
-    assert_eq!(records.len(), 6);
-    assert_ne!(records[0]["execution"], records[3]["execution"]);
-    assert_eq!(records[0]["sequence"], 1);
-    assert_eq!(records[5]["sequence"], 6);
-    assert!(
-        records
-            .iter()
-            .all(|record| !record.to_string().contains("PRIVATE_WEB_NAME"))
-    );
 }

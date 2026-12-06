@@ -186,7 +186,7 @@ fn permissions_and_roots_apply_to_file_databases_not_memory() {
         working_directory: dir.path().into(),
         ..Default::default()
     };
-    context.permissions.deny_legacy("filesystem.write");
+    context.permissions.allowed.remove("filesystem.write");
     let mut rt = Runtime::with_options(RuntimeOptions {
         context: context.clone(),
         ..Default::default()
@@ -199,7 +199,7 @@ fn permissions_and_roots_apply_to_file_databases_not_memory() {
         "$db = Sqlite::open('test.db', true); Sqlite::query($db, 'SELECT * FROM t');",
     )
     .unwrap();
-    context.permissions.deny_legacy("filesystem.read");
+    context.permissions.allowed.remove("filesystem.read");
     let mut rt = Runtime::with_options(RuntimeOptions {
         context,
         ..Default::default()
@@ -434,52 +434,4 @@ fn handles_cannot_cross_registrations_even_for_close() {
         "1"
     );
     assert_eq!(register(&mut first).unwrap_err().kind, "RegistryError");
-}
-
-#[test]
-fn named_memory_database_is_immutable_and_rechecks_revocation() {
-    use scr_runtime::{
-        DatabaseBinding, PermissionConfig,
-        permissions::{Limits, Permission, PermissionManager, Policy, Rule, Scope},
-    };
-    let grant = Rule::new(
-        Permission::Db,
-        Scope::Exact(scr_runtime::permissions::Resource::database("inventory").unwrap()),
-    )
-    .unwrap();
-    let manager = PermissionManager::new(
-        Policy::restricted(vec![grant.clone()], vec![], Limits::default()).unwrap(),
-        Policy::unrestricted(),
-    )
-    .unwrap();
-    let mut options = RuntimeOptions::default();
-    options.context.permissions = PermissionConfig::from_manager(manager.clone());
-    options.context.database_bindings.push(DatabaseBinding {
-        name: "inventory".into(),
-        dsn: "sqlite::memory:".into(),
-        user: String::new(),
-        password: String::new(),
-        options: Default::default(),
-    });
-    let mut rt = Runtime::with_options(options);
-    register(&mut rt).unwrap();
-    fails(&mut rt, "Sqlite::open(':memory:');", "PermissionError");
-    run(
-        &mut rt,
-        "$db=Sqlite::openNamed('inventory'); Sqlite::execute($db,'CREATE TABLE t (id INTEGER)');",
-    )
-    .unwrap();
-    fails(&mut rt, "Sqlite::openNamed('other');", "PermissionError");
-    fails(
-        &mut rt,
-        "Sqlite::openNamed('inventory', ['path'=>'other']);",
-        "TypeError",
-    );
-    manager.revoke(grant).unwrap();
-    fails(
-        &mut rt,
-        "Sqlite::query($db,'SELECT * FROM t');",
-        "PermissionError",
-    );
-    run(&mut rt, "Sqlite::close($db);").unwrap();
 }

@@ -1,5 +1,4 @@
 //! Native script tests: deterministic discovery, isolated workers, bounded reports.
-use std::io::Write;
 mod assertions;
 mod discovery;
 mod worker;
@@ -18,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const HELP: &str = "Usage: scripta test [permissions] [paths...] [--filter <substring>] [--list] [--fail-fast] [--format text|json] [--show-output]\nPermission flags must precede test options/paths; see scripta help.\nDiscover tests/**/*_test.scripta and invoke top-level test_* functions without arguments.\nEach case initializes its file in a fresh process/runtime. Configure [test] in scripta.toml.\nTests use installed packages; no dependencies are fetched. Exit codes: 0 success, 1 failed tests, 2 configuration/discovery error or no matches, 130 interrupted.";
+pub(crate) const HELP: &str = "Usage: scripta test [paths...] [--filter <substring>] [--list] [--fail-fast] [--format text|json] [--show-output]\nDiscover tests/**/*_test.scripta and invoke top-level test_* functions without arguments.\nEach case initializes its file in a fresh process/runtime. Configure [test] in scripta.toml.\nTests use installed packages; no dependencies are fetched. Exit codes: 0 success, 1 failed tests, 2 configuration/discovery error or no matches, 130 interrupted.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -121,8 +120,6 @@ struct Case {
 struct WorkerRequest {
     name: String,
     max_output_bytes: usize,
-    permissions: crate::permissions::Prepared,
-    control: Vec<u8>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,34 +238,29 @@ fn run_case(
     root: &Path,
     config: &TestConfig,
     interrupted: &AtomicBool,
-    permissions: &crate::permissions::Prepared,
 ) -> Result<CaseResult, String> {
     let start = Instant::now();
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let request_path = directory.path().join("request.json");
     std::fs::create_dir(directory.path().join("tmp")).map_err(|e| e.to_string())?;
-    let factory = crate::permissions::control::Factory::new(permissions, &case.path, false)?;
-    let control = factory
-        .begin_for(&case.path)
-        .map_err(|_| "cannot start permission controller")?;
-    let request = serde_json::to_vec(&WorkerRequest {
-        name: case.name.clone(),
-        max_output_bytes: config.max_output_bytes,
-        permissions: permissions.clone(),
-        control: control.startup.clone(),
-    })
-    .map_err(|_| "cannot encode test startup")?;
-    if request.len() > crate::permissions::MAX_STARTUP_BYTES + 65_536 {
-        return Err("test startup exceeds limit".into());
-    }
+    std::fs::write(
+        &request_path,
+        serde_json::to_vec(&WorkerRequest {
+            name: case.name.clone(),
+            max_output_bytes: config.max_output_bytes,
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     let capture = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut reader = capture.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     command
         .arg("__test-worker")
-        .arg(directory.path())
+        .arg(&request_path)
         .arg(&case.path)
         .current_dir(root)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::from(capture.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(capture));
     let mut command = StdCommandWrap::from(command);
@@ -282,19 +274,6 @@ fn run_case(
             .spawn()
             .map_err(|e| format!("cannot start test worker: {e}"))?,
     );
-    {
-        let mut input = child
-            .0
-            .inner_mut()
-            .stdin
-            .take()
-            .ok_or("missing private test startup pipe")?;
-        input
-            .write_all(&(request.len() as u32).to_be_bytes())
-            .and_then(|()| input.write_all(&request))
-            .map_err(|_| "cannot send private test startup")?;
-    }
-    let _control = control;
     let mut forced = None;
     let exit = loop {
         if interrupted.load(Ordering::Relaxed) {
@@ -367,15 +346,12 @@ fn run_case(
     })
 }
 
-pub(crate) fn launch_configured(
-    args: Vec<OsString>,
-    permissions: crate::permissions::Options,
-) -> ExitCode {
+pub(crate) fn launch(args: Vec<OsString>) -> ExitCode {
     // Preserve JSON framing even for option/discovery errors.
     let wants_json = args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json");
-    match run(args, permissions) {
+    match run(args) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             let error = redact(&error);
@@ -392,11 +368,9 @@ pub(crate) fn launch_configured(
     }
 }
 
-fn run(args: Vec<OsString>, permission_options: crate::permissions::Options) -> Result<u8, String> {
+fn run(args: Vec<OsString>) -> Result<u8, String> {
     let options = Options::parse(args)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let permissions = permission_options.prepare(&cwd)?;
-    permissions.encode()?;
     let (root, config) = crate::packages::test_configuration(&cwd).map_err(|e| e.to_string())?;
     config.validate()?;
     let limits = crate::entry::limits()?;
@@ -425,7 +399,7 @@ fn run(args: Vec<OsString>, permission_options: crate::permissions::Options) -> 
         if interrupted.load(Ordering::Relaxed) {
             break;
         }
-        let mut result = run_case(&case, &root, &config, &interrupted, &permissions)?;
+        let mut result = run_case(&case, &root, &config, &interrupted)?;
         if result.status != Status::Failed && !options.show_output {
             result.output.clear();
         }
@@ -471,10 +445,6 @@ fn run(args: Vec<OsString>, permission_options: crate::permissions::Options) -> 
             summary.failed,
             summary.skipped
         );
-    }
-    if let Err(error) = crate::permissions::audit::finish(&permissions.audit) {
-        eprintln!("{error}");
-        return Ok(if cancelled { 130 } else { 1 });
     }
     Ok(if cancelled {
         130

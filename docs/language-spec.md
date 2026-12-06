@@ -600,38 +600,6 @@ into success: any parser diagnostic makes validation fail. Recoverable errors
 inside blocks are collected while preserving the enclosing control-flow context.
 Lexing stops at its first error; parser errors may be collected in one pass.
 
-## Native capability policy foundation
-
-Capabilities do not add language syntax. Native denials remain catchable
-`PermissionError` exceptions with original source spans and traces; failed
-assignments retain their prior values. The Rust host may attach a shared
-execution permission manager with deny precedence and an immutable host ceiling.
-Scoped regular-file, environment, outbound network and named database adapters bind supported decisions to
-native resources and recheck ongoing work. Unported operations require whole-category
-authority. See [file adapters](development.md#scoped-filesystem-and-environment-adapters) and
-[network/process/database limitations](development.md#network-process-and-database-adapters). Inspection never performs the protected
-operation. Foreign loading grants remain unsupported.
-
-Current runtime and CLI defaults still use permissive legacy automation, with
-shell opt-in. Explicit CLI permission options and selected policy files install
-an execution policy before evaluation; see [permission configuration](development.md#permission-configuration).
-The five [permission functions](standard-library.md#permission-inspection-and-requests)
-use normal native registration with strict signatures. Inspection never performs
-protected I/O; requests can succeed only with existing or external host authority,
-and revocations only reduce access. CLI prompts require a real trusted terminal owned by the parent host, including
-requests from test/web workers. Separate executions never inherit dynamic grants.
-Parent reductions take effect at worker authorization checkpoints after receipt;
-control failure invalidates worker authority and interrupts execution. Default
-cutover remains later work. Native file protection covers only the supported scoped
-operations described in the adapter matrix. It is not an OS sandbox
-for arbitrary trusted Rust extensions or child processes. See
-[host configuration](standard-library.md#runtime-context-and-errors).
-
-Optional host permission audit records reached native checks and explicit requests
-without changing authority. Inspection remains free of audit I/O. AuditError reports
-a failed diagnostic sink; the CLI also exits unsuccessfully after audit failure.
-See [audit and migration](development.md#permission-audit-and-migration).
-
 ## Runtime values, scopes, and execution
 
 Top-level function declarations are registered before any other top-level

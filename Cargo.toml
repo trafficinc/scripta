@@ -9,7 +9,6 @@ rust-version = "1.85"
 license = "MIT"
 
 [workspace.dependencies]
-scr-permissions = { path = "crates/scr-permissions" }
 scr-ast = { path = "crates/scr-ast" }
 scr-diagnostics = { path = "crates/scr-diagnostics" }
 scr-lexer = { path = "crates/scr-lexer" }

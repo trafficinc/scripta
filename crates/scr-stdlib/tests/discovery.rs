@@ -297,7 +297,7 @@ fn runtime_capabilities_deny_discovery_but_allow_pure_matching() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = RuntimeOptions::default();
     options.context.working_directory = dir.path().to_owned();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut rt = Runtime::with_options(options);
     scr_stdlib::register(&mut rt).unwrap();
     failure(&mut rt, "Dir::walk('.');", "PermissionError");

@@ -400,7 +400,9 @@ fn denied_network_blocks_connect_and_cancellation_drops_unpublished_connections(
     // A runtime with denied network access must never reach the driver.
     let mut denied = Runtime::with_options(RuntimeOptions {
         context: scr_runtime::ContextOptions {
-            permissions: scr_runtime::PermissionConfig::deny_all(),
+            permissions: scr_runtime::PermissionConfig {
+                allowed: BTreeSet::new(),
+            },
             ..Default::default()
         },
         ..Default::default()
@@ -783,85 +785,4 @@ fn error_info_output_limits_preserve_destination_and_shared_snapshots_are_counte
         "Db::execute($s);$info=Db::errorInfo($s);Db::close($db);",
     );
     assert_eq!(runtime.get_global("info"), Some(&Value::Null));
-}
-
-#[test]
-fn named_database_uses_only_trusted_binding_and_revocation_stops_backend_calls() {
-    use scr_runtime::{
-        DatabaseBinding, PermissionConfig,
-        permissions::{Limits, Permission, PermissionManager, Policy, Resource, Rule, Scope},
-    };
-    #[derive(Debug)]
-    struct NamedDriver(Rc<Observed>);
-    impl Driver for NamedDriver {
-        fn info(&self) -> DriverInfo {
-            DriverInfo {
-                name: "mysql",
-                version: "fixture",
-                capabilities: &[],
-            }
-        }
-        fn connect(
-            &self,
-            _: &mut RuntimeContext<'_>,
-            request: ConnectRequest<'_>,
-        ) -> NativeResult<Box<dyn Connection>> {
-            assert_eq!(request.database_name, Some("inventory"));
-            assert_eq!(request.dsn, "mysql:host=trusted;dbname=inventory");
-            assert_eq!(request.user, "host-user");
-            assert_eq!(request.password, "host-password");
-            self.0.connects.set(self.0.connects.get() + 1);
-            Ok(Box::new(TestConnection(self.0.clone())))
-        }
-    }
-    let grant = Rule::new(
-        Permission::Db,
-        Scope::Exact(Resource::database("inventory").unwrap()),
-    )
-    .unwrap();
-    let manager = PermissionManager::new(
-        Policy::restricted(
-            vec![
-                grant.clone(),
-                Rule::new(Permission::Net, Scope::All).unwrap(),
-            ],
-            vec![],
-            Limits::default(),
-        )
-        .unwrap(),
-        Policy::unrestricted(),
-    )
-    .unwrap();
-    let mut options = RuntimeOptions::default();
-    options.context.permissions = PermissionConfig::from_manager(manager.clone());
-    options.context.database_bindings.push(DatabaseBinding {
-        name: "inventory".into(),
-        dsn: "mysql:host=trusted;dbname=inventory".into(),
-        user: "host-user".into(),
-        password: "host-password".into(),
-        options: Default::default(),
-    });
-    let mut rt = Runtime::with_options(options);
-    let observed = Rc::new(Observed::default());
-    register(&mut rt, vec![Rc::new(NamedDriver(observed.clone()))]).unwrap();
-    rt.execute_source("$db=Db::connectNamed('inventory');", &mut Vec::new())
-        .unwrap();
-    assert_eq!(observed.connects.get(), 1);
-    let denied = rt
-        .execute_source(
-            "Db::connect('mysql:host=other;dbname=other','script','script');",
-            &mut Vec::new(),
-        )
-        .unwrap_err();
-    assert!(denied.message.starts_with("PermissionError:"));
-    assert_eq!(observed.connects.get(), 1);
-    manager.revoke(grant).unwrap();
-    let denied = rt
-        .execute_source("Db::exec($db,'UPDATE t SET n=1');", &mut Vec::new())
-        .unwrap_err();
-    assert!(denied.message.starts_with("PermissionError:"));
-    assert_eq!(observed.execs.get(), 0);
-    rt.execute_source("Db::close($db);", &mut Vec::new())
-        .unwrap();
-    assert_eq!(observed.drops.get(), 1);
 }

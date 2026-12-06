@@ -13,7 +13,7 @@ reports `extensions: none`. Adding `--features mysql` enables the optional MySQL
 connector; with defaults it reports `extensions: sqlite, mysql`. Verbose output
 also lists each compiled extension's API version and capabilities. Minimal builds
 are not separate release downloads.
-SQLite registers five native functions;
+SQLite registers four native functions;
 script packages and `require` do not enable it. The
 [runnable example](../examples/sqlite.scripta) uses an in-memory database and prints:
 
@@ -33,7 +33,6 @@ Check platform-specific native toolchains before producing a release.
 | Function | Behavior |
 | --- | --- |
 | `Sqlite::open(path: string, readOnly: bool optional, busyTimeoutMs: int optional): SqliteDatabase` | Opens a file database, creating it if needed in writable mode, or opens a private `:memory:` database. Defaults: `readOnly = false`, `busyTimeoutMs = 1000`. The busy timeout must be between 0 and 5000 ms. |
-| `Sqlite::openNamed(name: string): SqliteDatabase` | Opens an immutable trusted registry binding with a `sqlite:` DSN; only readOnly and busyTimeoutMs options are accepted. Requires the named db grant. |
 | `Sqlite::execute(db: SqliteDatabase, sql: string, params: list optional): int` | Executes one statement that returns no columns. Returns the directly affected row count for DML, excluding trigger changes; DDL and transaction statements return zero. Parameters default to `[]`. |
 | `Sqlite::query(db: SqliteDatabase, sql: string, params: list optional): list` | Executes one read-only statement returning columns. Returns a list of maps keyed by column name, including `[]` for no rows. Parameters default to `[]`. |
 | `Sqlite::close(db: SqliteDatabase): null` | Closes the connection and releases locks. Repeated closes succeed. Subsequent execute/query calls fail. |
@@ -232,15 +231,3 @@ Windows Cargo commands need an explicit `--target x86_64-pc-windows-msvc` to
 retain static-CRT settings. Official downloads include SQLite; custom minimal
 source builds use `--no-default-features`. No separately installed SQLite
 library is required by the downloaded executable.
-
-
-## Capability enforcement
-
-Raw `Sqlite::open` requires whole db authority. A trusted host/selected policy can
-bind `sqlite::memory:` to a name for `Sqlite::openNamed`; scripts cannot replace
-its path/options. Every execute/query checks current db authority; SQLite's
-progress/authorizer callbacks also recheck authority. Revoked connections can
-still be closed. File databases require whole db/read and, when writable, write
-authority. Scoped SQLite file access is unavailable until a native VFS mediates
-journal/WAL and internal file opens; a partial grant never falls back to ambient
-SQLite access. See [trusted registry configuration](development.md#network-process-and-database-adapters).

@@ -136,7 +136,7 @@ fn socket_capabilities_quotas_conflicts_and_foreign_handles_fail_without_consumi
             .contains("handle limit")
     );
     let mut denied = RuntimeOptions::default();
-    denied.context.permissions.deny_legacy("network.listen");
+    denied.context.permissions.allowed.remove("network.listen");
     let mut denied_runtime = super_runtime(denied);
     assert!(
         run(&mut denied_runtime, "Socket::listen(\"127.0.0.1\",0);")

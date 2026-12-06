@@ -332,9 +332,7 @@ pub(super) fn register(
                         "listen" => "network.listen",
                         _ => "network.datagram",
                     };
-                    let network_lease = if op == "connect" {
-                        Some(crate::network::Lease::new(context, crate::network::Target::new(&address.ip().to_string(), address.port())?, vec![address], cap)?)
-                    } else { context.permissions.require(cap)?; None };
+                    context.permissions.require(cap)?;
                     if op == "bindDatagram" {
                         context.permissions.require("network.bind")?;
                     }
@@ -394,7 +392,6 @@ pub(super) fn register(
                     );
                     result.blocking.set(opts.blocking);
                     let mut result = result;
-                    result.network_lease = network_lease;
                     if op == "bindDatagram" {
                         result.network_scope = "network.bind";
                     }

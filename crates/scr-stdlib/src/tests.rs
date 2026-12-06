@@ -201,7 +201,9 @@ fn sleep_validates_duration_permissions_and_cancellation() {
         "Interrupted"
     );
     flag.store(false, Ordering::Relaxed);
-    let denied = scr_runtime::PermissionConfig::deny_all();
+    let denied = scr_runtime::PermissionConfig {
+        allowed: Default::default(),
+    };
     context.permissions = &denied;
     assert_eq!(
         sleep_value(&mut context, &[Value::Int(0)])

@@ -344,7 +344,7 @@ fn permission_policies_restrict_operations_roots_and_traversal() {
     // Global runtime capabilities also apply, independently of the root policy.
     let mut options = RuntimeOptions::default();
     options.context.working_directory = temp.0.clone();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut denied = Runtime::with_options(options);
     scr_stdlib::register(&mut denied).unwrap();
     error(&mut denied, "Dir::current();", "PermissionError");

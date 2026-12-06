@@ -653,7 +653,6 @@ fn extract_with(
                 }
                 for chunk in data.chunks(CHUNK) {
                     checkpoint()?;
-                    context.permissions.require("filesystem.write")?;
                     file.write_all(chunk)
                         .map_err(|e| failure("write extracted file", &path, e))?;
                 }

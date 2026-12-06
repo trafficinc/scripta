@@ -144,7 +144,6 @@ struct Resource {
     timeout: Cell<Duration>,
     blocking: Cell<bool>,
     network_scope: &'static str,
-    network_lease: Option<crate::network::Lease>,
     kind: Kind,
     deadline: Option<Instant>,
     cap_read: &'static str,
@@ -226,17 +225,10 @@ impl Resource {
         } else {
             self.cap_read
         };
-        if let Some(lease) = &self.network_lease {
-            lease.check()?;
-            if self.cap_read == "network.datagram" {
-                lease.check_capability(self.network_scope)?;
-            }
-        } else if capability == "http.request" {
-            context.permissions.require_host_switch(capability)?;
-        } else if capability != "web.input" {
+        if capability != "web.input" {
             context.permissions.require(capability)?;
         }
-        if self.cap_read == "network.datagram" && self.network_lease.is_none() {
+        if self.cap_read == "network.datagram" {
             context.permissions.require(self.network_scope)?;
         }
         if self.deadline.is_some_and(|d| Instant::now() >= d) {
@@ -524,7 +516,6 @@ fn new_handle(
         timeout: Cell::new(options.timeout),
         blocking: Cell::new(true),
         network_scope: "network.connect",
-        network_lease: None,
         kind,
         deadline: None,
         cap_read: cap,
@@ -708,11 +699,8 @@ pub(crate) fn register(
                                 ));
                             }
                         }
+                        context.permissions.require("network.connect")?;
                         let address = endpoint(uri)?;
-                        let target = crate::network::Target::new(&address.ip().to_string(), address.port())?;
-                        let cap = if uri.starts_with("tcp://") { "network.connect" } else { "network.datagram" };
-                        let network_lease = crate::network::Lease::new(context, target, vec![address], cap)?;
-                        network_lease.check_capability("network.connect")?;
                         let (backend, cap) = if uri.starts_with("tcp://") {
                             let connected = TcpStream::connect_timeout(&address, opts.timeout);
                             context.check_cancelled()?;
@@ -720,6 +708,7 @@ pub(crate) fn register(
                             socket.set_nonblocking(true).map_err(io_error)?;
                             (Backend::Tcp(socket), "network.connect")
                         } else {
+                            context.permissions.require("network.datagram")?;
                             let socket = UdpSocket::bind(if address.is_ipv4() {
                                 "0.0.0.0:0"
                             } else {
@@ -731,9 +720,15 @@ pub(crate) fn register(
                             (Backend::Udp(socket), "network.datagram")
                         };
                         context.check_cancelled()?;
-                        let mut result = new_handle(owner.clone(), lease, config.clone(), opts, backend, (true,true), cap);
-                        result.network_lease = Some(network_lease);
-                        result
+                        new_handle(
+                            owner.clone(),
+                            lease,
+                            config.clone(),
+                            opts,
+                            backend,
+                            (true, true),
+                            cap,
+                        )
                     } else {
                         if uri.contains("://") && !uri.starts_with("file://") {
                             return Err(error("unsupported stream wrapper"));

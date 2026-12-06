@@ -49,7 +49,7 @@ fn boolean(runtime: &mut Runtime, expression: &str) -> bool {
 #[test]
 fn default_policy_uses_random_salts_and_roundtrips_without_automation_permissions() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut runtime = runtime(PasswordConfig::default(), options);
     run(
         &mut runtime,
@@ -207,7 +207,7 @@ fn untrusted_costs_are_rejected_before_work_and_failures_keep_the_destination() 
 #[test]
 fn password_and_hash_length_boundaries_and_result_budgets_are_exact() {
     let mut options = RuntimeOptions::default();
-    options.context.permissions.clear_legacy();
+    options.context.permissions.allowed.clear();
     let mut runtime = runtime(
         PasswordConfig {
             max_password_bytes: 4,

@@ -190,7 +190,9 @@ fn opening_obeys_capabilities_roots_and_regular_file_rules() {
     let mut denied = Runtime::with_options(RuntimeOptions {
         context: ContextOptions {
             working_directory: dir.path().to_owned(),
-            permissions: scr_runtime::PermissionConfig::deny_all(),
+            permissions: scr_runtime::PermissionConfig {
+                allowed: Default::default(),
+            },
             ..Default::default()
         },
         ..Default::default()

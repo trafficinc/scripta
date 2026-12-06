@@ -334,7 +334,11 @@ fn cached_aliases_still_require_permissions_and_host_policy_and_scopes_are_budge
     assert_eq!(run(&mut rt, "echo Lib::value();").unwrap(), "ok");
     let mut options = RuntimeOptions::default();
     options.context.script_path = Some(dir.path().join("main.scripta"));
-    options.context.permissions.deny_legacy("filesystem.read");
+    options
+        .context
+        .permissions
+        .allowed
+        .remove("filesystem.read");
     let mut denied = Runtime::with_options(options.clone());
     assert!(
         run(&mut denied, "require_once 'lib.scripta' as Lib;")
@@ -345,8 +349,8 @@ fn cached_aliases_still_require_permissions_and_host_policy_and_scopes_are_budge
     options
         .context
         .permissions
-        .allow_legacy("filesystem.read")
-        .unwrap();
+        .allowed
+        .insert("filesystem.read".into());
     options.max_scopes = Some(1);
     let mut limited = Runtime::with_options(options);
     assert!(
