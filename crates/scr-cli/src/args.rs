@@ -25,12 +25,15 @@ Usage: scripta version
        scripta outdated [--offline]
        scripta search [query] [--index <source>] [--offline]
 
+Global prefix: --config=<scripta.ini> (before the command; optional)
+Inspect machine settings: scripta config
 Options: --help, -h, --version
 Use scripta run -- <file> for paths starting with a dash or matching command names.
 Arguments after the script path belong to the script; -- ends script option queries.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    Config,
     Test {
         arguments: Vec<OsString>,
     },
@@ -82,6 +85,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     let Some(first) = args.first() else {
         return Err(UsageError("expected a command or source file".into()));
     };
+    if first == "config" && args.len() == 1 {
+        return Ok(Command::Config);
+    }
     if first == "__test-worker" {
         return Ok(Command::TestWorker {
             arguments: args[1..].to_vec(),
@@ -106,6 +112,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     };
     if let Some(topic) = topic {
         let help = match topic {
+            "config" => Some(
+                "Usage: scripta [--config=<scripta.ini>] config\nInspect sanitized effective machine settings without sending email. See docs/configuration.md.",
+            ),
             "test" => Some(crate::testing::HELP),
             "run" => Some(
                 "Usage: scripta run <file|-> [arguments...]\nExecute a file, or read UTF-8 source from stdin through EOF with -.\nSource from stdin uses the working directory for relative includes.\nArguments after the source path belong to the script.\nUse -- before a literal dash-prefixed filename.",

@@ -12,3 +12,5 @@ mod validation;
 pub mod entry;
 
 mod web;
+
+pub(crate) mod global_config;

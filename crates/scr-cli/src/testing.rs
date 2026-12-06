@@ -120,6 +120,7 @@ struct Case {
 struct WorkerRequest {
     name: String,
     max_output_bytes: usize,
+    mail: scr_stdlib::mail::MailConfig,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +239,7 @@ fn run_case(
     root: &Path,
     config: &TestConfig,
     interrupted: &AtomicBool,
+    mail: &scr_stdlib::mail::MailConfig,
 ) -> Result<CaseResult, String> {
     let start = Instant::now();
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -248,6 +250,7 @@ fn run_case(
         serde_json::to_vec(&WorkerRequest {
             name: case.name.clone(),
             max_output_bytes: config.max_output_bytes,
+            mail: mail.clone(),
         })
         .map_err(|e| e.to_string())?,
     )
@@ -346,12 +349,12 @@ fn run_case(
     })
 }
 
-pub(crate) fn launch(args: Vec<OsString>) -> ExitCode {
+pub(crate) fn launch(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> ExitCode {
     // Preserve JSON framing even for option/discovery errors.
     let wants_json = args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json");
-    match run(args) {
+    match run(args, mail) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             let error = redact(&error);
@@ -368,7 +371,7 @@ pub(crate) fn launch(args: Vec<OsString>) -> ExitCode {
     }
 }
 
-fn run(args: Vec<OsString>) -> Result<u8, String> {
+fn run(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> Result<u8, String> {
     let options = Options::parse(args)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let (root, config) = crate::packages::test_configuration(&cwd).map_err(|e| e.to_string())?;
@@ -399,7 +402,7 @@ fn run(args: Vec<OsString>) -> Result<u8, String> {
         if interrupted.load(Ordering::Relaxed) {
             break;
         }
-        let mut result = run_case(&case, &root, &config, &interrupted)?;
+        let mut result = run_case(&case, &root, &config, &interrupted, &mail)?;
         if result.status != Status::Failed && !options.show_output {
             result.output.clear();
         }

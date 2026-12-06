@@ -1014,6 +1014,62 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
     Ok(())
 }
 
+/// Mail reuses owned process groups/jobs, bounded captures and joined monitors.
+/// Executable/argv have already been selected by the host mail configuration.
+pub(crate) fn submit_mail(
+    context: &mut RuntimeContext<'_>,
+    executable: &std::path::Path,
+    arguments: &[String],
+    input: &[u8],
+    timeout: Duration,
+    output_limit: usize,
+    config: &ProcessConfig,
+) -> NativeResult<()> {
+    if input.len() > config.max_input_bytes {
+        return Err(crate::mail::error("MAIL_LIMIT"));
+    }
+    let options = Options {
+        cwd: context.working_directory.clone(),
+        environment: context.environment.clone(),
+        timeout: Some(
+            config
+                .default_timeout
+                .map_or(timeout, |ceiling| timeout.min(ceiling)),
+        ),
+        limit: output_limit.min(config.max_output_bytes),
+        stdout: Stream::Capture,
+        stderr: Stream::Capture,
+        stdin_inherit: false,
+        input_limit: config.max_input_bytes,
+        output_type: OutputType::Bytes,
+        value_limit: context.max_value_bytes,
+        interactive: false,
+    };
+    let executable = executable
+        .to_str()
+        .ok_or_else(|| crate::mail::error("MAIL_CONFIG"))?;
+    let result = (|| {
+        let child = launch(context, executable, arguments, options, Some(input), false)?;
+        let result = child.wait(context)?;
+        let Value::NativeObject(result) = result else {
+            return Err(crate::mail::error("MAIL_TRANSPORT"));
+        };
+        if result.get_property("success").ok() == Some(Value::Bool(true)) {
+            Ok(())
+        } else {
+            Err(crate::mail::error("MAIL_REJECTED"))
+        }
+    })();
+    result.map_err(|e| match e.kind.as_str() {
+        "Interrupted" | "ResourceLimitError" | "MailError" => e,
+        "PermissionError" => NativeError::new("PermissionError", "mail transport access denied"),
+        "TimeoutError" => crate::mail::error("MAIL_UNCERTAIN"),
+        "OutputLimitError" => crate::mail::error("MAIL_OUTPUT_LIMIT"),
+        "CommandNotFoundError" => crate::mail::error("MAIL_TRANSPORT"),
+        _ => crate::mail::error("MAIL_UNCERTAIN"),
+    })
+}
+
 #[cfg(test)]
 mod setup_tests {
     use super::*;

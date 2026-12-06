@@ -1,0 +1,9 @@
+// Preview by default. --send explicitly submits through the host's mail service.
+$message = ["to" => "recipient@example.invalid", "subject" => "Scripta mail example — café", "text" => "Hello from Scripta.\n.\nThis dot line is ordinary message text.\n", "html" => "<p>Hello from <strong>Scripta</strong>.</p>", "attachments" => [["data" => Bytes::encodeUtf8("Example attachment\n"), "filename" => "résumé.txt", "contentType" => "text/plain"]]];
+if (!Cli::has("send")) {
+    echo "To: " . $message["to"] . "\nSubject: " . $message["subject"] . "\n";
+    echo "Preview only. Add --send after the script path to submit through your configured mail service.\n";
+    exit(0);
+}
+$result = Mail::send($message, ["timeoutMs" => 10000]);
+echo Json::encode($result) . "\n";

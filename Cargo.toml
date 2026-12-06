@@ -17,6 +17,7 @@ scr-runtime = { path = "crates/scr-runtime" }
 scr-stdlib = { path = "crates/scr-stdlib" }
 
 [workspace.lints.rust]
+# scr-extension-ffi has a local, reviewed exception for the native ABI boundary.
 unsafe_code = "forbid"
 
 # Retain unwinding for process/resource cleanup and checked host arithmetic.

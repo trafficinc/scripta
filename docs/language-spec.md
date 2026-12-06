@@ -1056,3 +1056,16 @@ Instances compare by identity, use strict lexical class annotations, and are
 traced with their fields and captured method scopes. See
 [the object and class guide](objects.md) for grammar forms,
 bounds, construction, ownership, resource accounting, and current exclusions.
+
+### Mail and machine configuration
+
+Mail::send is a registered native standard-library API, not language syntax. It
+returns a small map after the next mail service accepts a submission. Operational
+MailError codes are catchable; standard native signature checks, PermissionError,
+spans/traces, failed-assignment and fatal cancellation/limit behavior remain.
+Acceptance is not delivery and cannot be rolled back by script errors. Uncertain
+submissions are never automatically retried. See the [Mail reference](standard-library.md#mail-submission).
+
+The optional machine [scripta.ini](configuration.md) is external host configuration,
+not a project manifest or source directive. Ordinary scripts need none. It neither
+changes dependency requirements nor grants permissions or loads executable code.

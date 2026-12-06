@@ -34,11 +34,11 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
     let mut bytes = Vec::new();
     std::fs::File::open(request_path)
         .map_err(|e| e.to_string())?
-        .take(65_537)
+        .take(crate::global_config::MAX_SNAPSHOT + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 65_536 {
-        return Err("test request exceeds 64 KiB".into());
+    if bytes.len() as u64 > crate::global_config::MAX_SNAPSHOT {
+        return Err("test request exceeds 2 MiB".into());
     }
     let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if request.max_output_bytes > 64 * 1024 * 1024
@@ -65,7 +65,14 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
         crate::packages::resolve(base, name)
             .map_err(|e| scr_runtime::NativeError::new("PackageError", e.to_string()))
     });
-    scr_stdlib::register(&mut runtime).map_err(|e| e.to_string())?;
+    scr_stdlib::register_with_options(
+        &mut runtime,
+        scr_stdlib::StdlibOptions {
+            mail: request.mail,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     crate::extensions::register(&mut runtime).map_err(|e| e.to_string())?;
     runtime.add_module_policy(|path| {
         crate::packages::check_execution(path.parent().unwrap_or(path))

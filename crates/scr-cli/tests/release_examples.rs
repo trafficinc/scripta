@@ -642,6 +642,7 @@ fn health_example_runs_locally_and_reference_lists_all_exports() {
         ("Toml", "parse"),
         ("Yaml", "parse"),
         ("Ini", "parse"),
+        ("Mail", "send"),
         ("Html", "escape"),
         ("Password", "hash verify needsRehash"),
         (
@@ -703,7 +704,7 @@ fn health_example_runs_locally_and_reference_lists_all_exports() {
             count += 1;
         }
     }
-    assert_eq!(count, 256);
+    assert_eq!(count, 257);
     for name in [
         "start",
         "id",

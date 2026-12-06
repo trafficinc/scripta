@@ -7,7 +7,30 @@ use crate::args::{self, Command};
 use crate::{formatter, pipeline};
 
 pub fn main() -> ExitCode {
-    let command = match args::parse(env::args_os().skip(1)) {
+    let raw: Vec<_> = env::args_os().skip(1).collect();
+    let internal = raw
+        .first()
+        .is_some_and(|a| a == "__test-worker" || a == "__web-worker");
+    let (selected, raw) = match crate::global_config::prefix(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let global = if internal {
+        None
+    } else {
+        match crate::global_config::load(selected) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let mail = global.as_ref().map(|c| c.mail.clone()).unwrap_or_default();
+    let command = match args::parse(raw) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("error[E0001]: {error}\n\n{}", args::HELP);
@@ -15,9 +38,13 @@ pub fn main() -> ExitCode {
         }
     };
     let (path, check_only, format_only, arguments, source_stdin) = match command {
-        Command::Test { arguments } => return crate::testing::launch(arguments),
+        Command::Config => {
+            print!("{}", global.as_ref().unwrap().inspect());
+            return ExitCode::SUCCESS;
+        }
+        Command::Test { arguments } => return crate::testing::launch(arguments, mail),
         Command::TestWorker { arguments } => return crate::testing::worker(arguments),
-        Command::Serve { arguments } => return crate::web::launch(arguments),
+        Command::Serve { arguments } => return crate::web::launch(arguments, mail),
         Command::WebWorker { arguments } => return crate::web::worker(arguments),
         Command::Playground { arguments } => return crate::playground::launch(arguments),
         Command::Package(arguments) => {
@@ -150,9 +177,27 @@ pub fn main() -> ExitCode {
     } else {
         let mut output = io::stdout().lock();
         let result = if source_stdin {
-            pipeline::run_with_input(&source, &mut output, options, io::empty())
+            pipeline::run_with_native_settings(
+                &source,
+                &mut output,
+                options,
+                Some(Box::new(io::empty())),
+                scr_stdlib::StdlibOptions {
+                    mail,
+                    ..Default::default()
+                },
+            )
         } else {
-            pipeline::run_with_options(&source, &mut output, options)
+            pipeline::run_with_native_settings(
+                &source,
+                &mut output,
+                options,
+                None,
+                scr_stdlib::StdlibOptions {
+                    mail,
+                    ..Default::default()
+                },
+            )
         };
         result.map_err(|error| vec![error.render(&path, &source)])
     };

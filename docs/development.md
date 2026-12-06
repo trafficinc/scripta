@@ -1,5 +1,12 @@
 # Development
 
+The experimental [native extension ABI](native-extensions.md) has one scoped
+unsafe exception in `scr-extension-ffi`. Its tests compile a separate Rust cdylib
+using rustc and exercise it through the runtime. Run
+`cargo test -p scr-extension-ffi --locked --target TARGET` on the native host with
+the macOS deployment setting below where applicable. This does not establish
+native release support or enable CLI extension loading.
+
 Use the pinned toolchain selected in `rust-toolchain.toml`. All crates inherit
 edition 2024 and a minimum Rust version of 1.85. From the workspace root:
 
@@ -493,3 +500,46 @@ Saved-build publishing revalidates the records and archive contents before creat
 a release. Manual promotion additionally needs `--validation PATH` pointing to the
 retained local validation directory for the source candidate. Missing/expired
 records require a new validated build; checksums alone cannot replace native checks.
+
+## Mail and global configuration checks
+
+Machine settings are optional; ordinary scripts and existing project/package
+semantics require no scripta.ini. Use `scripta config` or a leading
+`--config=/absolute/path/scripta.ini config` to inspect sanitized settings without
+email/network submission. See the [schema and platform paths](configuration.md).
+Do not place credentials in config examples, fixtures or diagnostics.
+
+Focused checks use an executable local Python sendmail fixture and disposable
+loopback SMTP/TLS servers, with independent MIME parsing. They never send real
+email. Native process/socket fixtures may require sandbox approval. Use your native
+TARGET and MACOSX_DEPLOYMENT_TARGET=15.0 on macOS:
+
+```sh
+cargo test -p scr-stdlib --lib mail --locked --target TARGET
+cargo test -p scr-stdlib --test mail_smtp --test configuration --locked --target TARGET
+cargo test -p scr-cli --test global_config --locked --target TARGET
+cargo test -p scr-cli --test web_server mail_snapshot --locked --target TARGET
+```
+
+Keep name filters separate from other integration targets: a `mail` name filter
+can select zero tests in configuration/mail_smtp. For cross-crate/dependency work,
+follow with full default and all-feature workspace tests sequentially, formatting
+and all-target/all-feature Clippy. Check Rust 1.85 too: dependency metadata alone
+has not reliably rejected newer syntax in upstream SMTP releases.
+
+mail-builder 0.4.4 and mail-send 0.5.0 are pinned to preserve Rust 1.85. The latter's
+smtp-proto dependency is explicitly constrained to 0.1.6 for the same reason;
+newer SMTP releases use let chains/new library APIs. Authentication, DKIM, pooling
+and builder features on mail-send are disabled. mail-builder writes incrementally
+through std::io::Write, allowing actual encoding cancellation and bounds. TLS uses
+existing Rustls/ring plus Tokio-Rustls, PEM parsing and WebPKI roots. Hickory provides
+cancellable DNS rather than a detached blocking resolver; email_address validates
+bare addresses. mailparse is test-only independent MIME verification. Existing
+third-party pins are retained. Future upgrades must rerun SMTP correctness, TLS,
+uncertain-submission/no-retry, cancellation and MSRV checks.
+
+The mail example is preview-only without `--send`. Normal example validation must
+never activate a real relay. For submission checks, use only the fake sendmail
+program or a disposable loopback relay and a selected temporary INI. A successful
+submission is service acceptance, not durable queue or inbox-delivery evidence.
+Native Windows/Linux validation remains separate from tests on macOS.

@@ -20,8 +20,10 @@ pub mod filesystem;
 mod hash;
 mod html;
 pub mod http;
+pub mod ini;
 mod json;
 pub mod log;
+pub mod mail;
 mod math;
 mod output;
 pub mod password;
@@ -44,6 +46,7 @@ pub struct StdlibOptions {
     pub password: password::PasswordConfig,
     pub random: random::RandomConfig,
     pub streams: streams::StreamConfig,
+    pub mail: mail::MailConfig,
 }
 
 pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
@@ -147,8 +150,14 @@ pub fn register_with_options(runtime: &mut Runtime, options: StdlibOptions) -> N
     date::register(runtime)?;
     date_operations::register(runtime)?;
     clock::register(runtime)?;
-    log::register(runtime, options.log, options.filesystem)?;
+    log::register(runtime, options.log, options.filesystem.clone())?;
     paths::register(runtime)?;
+    mail::register(
+        runtime,
+        options.mail,
+        options.filesystem.clone(),
+        options.process.clone(),
+    )?;
     process::register(runtime, options.process)?;
     environment::register(runtime)?;
     cli::register(runtime)?;

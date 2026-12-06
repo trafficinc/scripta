@@ -1,0 +1,20 @@
+[package]
+name = "scr-extension-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading = "0.8.9"
+scr-runtime.workspace = true
+
+[dev-dependencies]
+scr-lexer.workspace = true
+scr-parser.workspace = true
+tempfile = "3.15"
+
+# This is the sole Rust FFI boundary. All other workspace crates retain forbid.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"

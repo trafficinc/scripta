@@ -164,61 +164,26 @@ fn ini_parse(budget: &mut Budget<'_, '_>, text: &str) -> NativeResult<Value> {
     budget.key("")?;
     budget.value(1, 0)?;
     let mut sections = vec![(MapKey::String(String::new().into()), Value::map(Vec::new()))];
-    let mut section_names = BTreeSet::new();
-    let mut keys = BTreeSet::new();
-    for (index, raw) in text.split_inclusive('\n').enumerate() {
+    crate::ini::visit(text, |event| {
         budget.context.check_cancelled()?;
-        let raw = if let Some(raw) = raw.strip_suffix('\n') {
-            raw.strip_suffix('\r').unwrap_or(raw)
-        } else {
-            raw
-        };
-        if let Some((column, _)) = raw
-            .chars()
-            .enumerate()
-            .find(|(_, c)| c.is_control() && *c != '\t')
-        {
-            return Err(located(
-                "Ini",
-                index + 1,
-                column + 1,
-                "invalid control character",
-            ));
-        }
-        let line = raw.trim_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('[') {
-            let name = name
-                .strip_suffix(']')
-                .map(|s| s.trim_matches([' ', '\t']))
-                .filter(|s| !s.is_empty() && !s.contains(['[', ']']))
-                .ok_or_else(|| located("Ini", index + 1, 1, "invalid section"))?;
-            if !section_names.insert(name) {
-                return Err(located("Ini", index + 1, 1, "duplicate section"));
+        match event {
+            crate::ini::Event::Line => {}
+            crate::ini::Event::Section(name) => {
+                budget.key(name)?;
+                budget.value(1, 0)?;
+                sections.push((MapKey::String(name.into()), Value::map(Vec::new())));
             }
-            budget.key(name)?;
-            budget.value(1, 0)?;
-            sections.push((MapKey::String(name.into()), Value::map(Vec::new())));
-            keys.clear();
-        } else {
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| located("Ini", index + 1, 1, "expected key=value"))?;
-            let key = key.trim_matches([' ', '\t']);
-            if key.is_empty() || !keys.insert(key) {
-                return Err(located("Ini", index + 1, 1, "empty or duplicate key"));
+            crate::ini::Event::Entry(key, value) => {
+                budget.key(key)?;
+                budget.value(2, value.len())?;
+                let Value::Map(items) = &mut sections.last_mut().unwrap().1 else {
+                    unreachable!()
+                };
+                items.push((MapKey::String(key.into()), Value::String(value.into())));
             }
-            let value = value.trim_matches([' ', '\t']);
-            budget.key(key)?;
-            budget.value(2, value.len())?;
-            let Value::Map(items) = &mut sections.last_mut().unwrap().1 else {
-                unreachable!()
-            };
-            items.push((MapKey::String(key.into()), Value::String(value.into())));
         }
-    }
+        Ok(())
+    })?;
     Ok(Value::map(sections))
 }
 fn parse(

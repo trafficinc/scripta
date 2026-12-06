@@ -24,6 +24,15 @@ impl Server {
         options: &[&str],
         files: &[(&str, &str)],
     ) -> Self {
+        Self::start_files_global(source, config, options, files, None)
+    }
+    fn start_files_global(
+        source: &str,
+        config: Option<&str>,
+        options: &[&str],
+        files: &[(&str, &str)],
+        global: Option<&str>,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("app.scripta");
         fs::write(&path, source).unwrap();
@@ -42,6 +51,11 @@ impl Server {
             vec!["--workers", "1"]
         };
         let child = Command::new(env!("CARGO_BIN_EXE_scripta"))
+            .args(
+                global
+                    .map(|path| vec![format!("--config={path}")])
+                    .unwrap_or_default(),
+            )
             .arg("serve")
             .arg(path)
             .args(["--port", "0"])
@@ -3109,5 +3123,31 @@ try { $s=Db::prepare($db,"SELECT ?::bigint AS n"); Db::execute($s,[42]); echo st
         let (status, _, body) = server.request("GET", "/", b"", "text/plain");
         assert_eq!(status, 200);
         assert_eq!(body, b"42");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn mail_snapshot_survives_config_deletion_worker_recycling_and_watch_without_changing_host_bans() {
+    let ini = "[scripta]\nschema_version=1\n[extension.mail]\ntransport=sendmail\nsendmail_executable=/bin/false\ndefault_sender=sender@example.test\n";
+    let source = "try{Mail::send(['to'=>'to@example.test','text'=>'local fixture']);echo 'unexpected';}catch(PermissionError $e){echo 'host-blocked';}";
+    let server = Server::start_files_global(
+        source,
+        None,
+        &[
+            "--worker-max-requests",
+            "1",
+            "--watch",
+            "--watch-debounce-ms",
+            "50",
+        ],
+        &[("native.ini", ini)],
+        Some("native.ini"),
+    );
+    fs::remove_file(server.directory.path().join("native.ini")).unwrap();
+    for _ in 0..3 {
+        let (status, _, body) = server.request("GET", "/", b"", "text/plain");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"host-blocked");
     }
 }

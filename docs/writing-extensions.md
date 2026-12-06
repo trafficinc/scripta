@@ -1,5 +1,9 @@
 # Writing built-in extensions
 
+For the separate experimental in-process loader and independently compiled Rust
+library example, see [native extension ABI prototype](native-extensions.md).
+That prototype does not yet enable extension loading through the CLI.
+
 Extensions are Rust crates compiled into `scripta` or an embedding host. Register
 functions and constants through `scr-runtime`; no interpreter changes or dynamic
 loader are needed. Scripts call registered functions directly, without `require`.
@@ -261,3 +265,29 @@ native Rust extensions. Packages can declare
 [native API/capability requirements](packages.md#native-extension-requirements).
 Crates may live here or in another repository; pin dependencies in Cargo.lock.
 There is no stable shared-library ABI.
+
+## Immutable machine settings
+
+Embedders pass `StdlibOptions { mail: MailConfig { ... }, ..Default::default() }`
+to `scr_stdlib::register_with_options`; no embedding API discovers machine files.
+MailConfig::default disables submission while registering the public Mail::send
+signature. Configuration validation does not grant permissions: attachments reuse
+FilesystemPolicy and native filesystem.read, sendmail requires process.execute,
+and SMTP requires network.connect. Existing process ceilings also intersect mail
+submission. Do not add mail transport code to scr-runtime.
+
+The CLI's optional versioned [scripta.ini](configuration.md) separates machine
+settings from project dependency and extension declarations. `[extension.mail]`
+is the first namespace, not a dynamic loader. An added compiled native consumer
+must define typed immutable settings, strict bounded schema validation and sanitized
+inspection, and propagate the parent's settings through test/web worker snapshots.
+Unknown namespaces remain errors until implemented. Do not rediscover configuration
+or follow environment references inside a worker; do not give settings a permission
+or executable-loading role. Mail CA bytes are captured by the host, not re-read by
+request workers. Preserve each host's independent runtime and native policies.
+
+Mail::send is synchronous and buffered. SMTP called from an active Tokio runtime
+raises MAIL_ASYNC_CONTEXT instead of spawning detached work or blocking an executor.
+Run a synchronous interpreter on your application's owned blocking interpreter
+thread; cancellation checks, deadlines and teardown still need to be driven by
+that host. The CLI test/web worker processes already provide that context.

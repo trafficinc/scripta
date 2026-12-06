@@ -61,6 +61,7 @@ pub struct Config {
     pub drain_timeout: Duration,
     pub uploads: crate::UploadConfig,
     pub sessions: scr_stdlib::web::session::Config,
+    pub mail: scr_stdlib::mail::MailConfig,
     pub trusted_proxies: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub log_format: crate::LogFormat,
@@ -91,6 +92,7 @@ impl Config {
             drain_timeout: Duration::from_secs(11),
             uploads: crate::UploadConfig::default(),
             sessions: scr_stdlib::web::session::Config::new(PathBuf::new()),
+            mail: Default::default(),
             trusted_proxies: vec![],
             allowed_hosts: vec![],
             log_format: crate::LogFormat::Text,
@@ -99,6 +101,9 @@ impl Config {
     }
     /// Validate limits and storage paths without creating directories or binding sockets.
     pub fn validate(&self) -> io::Result<()> {
+        self.mail
+            .validate()
+            .map_err(|_| io::Error::other("invalid native mail settings"))?;
         crate::proxy::Policy::new(&self.trusted_proxies, &self.allowed_hosts)?;
         if let Some(address) = self.health_address {
             if !address.ip().is_loopback() {
@@ -244,6 +249,10 @@ async fn read_frame(input: &mut ChildStdout, limit: usize) -> io::Result<Vec<u8>
 }
 impl Worker {
     async fn start(config: &Config, observer: &Arc<Observer>) -> io::Result<Self> {
+        // Private, parent-owned snapshot. Keep it alive until worker Ready below.
+        let mut native_snapshot = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(native_snapshot.as_file_mut(), &config.mail)
+            .map_err(io::Error::other)?;
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("__web-worker")
@@ -256,6 +265,7 @@ impl Worker {
             .arg(config.sessions.secure.to_string())
             .arg(&config.uploads.directory)
             .arg(&config.original_entry)
+            .arg(native_snapshot.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

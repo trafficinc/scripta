@@ -213,3 +213,19 @@ Open a new terminal to use the updated PATH. For a Cargo installation, use
 service for automation or `scripta serve`, stop and remove that configuration
 through its scheduler or service manager. See
 [service management](web-servers.md#deployment-and-service-management).
+
+## Optional machine configuration and mail
+
+No configuration file is needed to run ordinary scripts. A separate optional
+scripta.ini can configure native machine services, beginning with Mail::send.
+It is not project scripta.toml and is never auto-discovered beside a script or
+executable. See [configuration](configuration.md) for exact Linux/macOS/Windows
+paths, selection precedence, schema and sanitized `scripta config` inspection.
+
+Unix email submission requires an existing configured sendmail-compatible program;
+Scripta neither installs nor operates an MTA. Windows email submission requires an
+existing SMTP relay. Direct SMTP has no authentication/OAuth in this version;
+use an appropriately configured local relay when authentication is required.
+Remote relays require verified TLS; plaintext is limited to explicit loopback
+relay configuration. Queuing/retries depend on the chosen service. No new daemon,
+background mail queue, credential store or separate Scripta runtime is installed.

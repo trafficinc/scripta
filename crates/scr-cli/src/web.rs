@@ -11,18 +11,27 @@ use std::{
     time::Duration,
 };
 
-fn register(runtime: &mut scr_runtime::Runtime) -> scr_runtime::NativeResult<()> {
+fn register(
+    runtime: &mut scr_runtime::Runtime,
+    mail: scr_stdlib::mail::MailConfig,
+) -> scr_runtime::NativeResult<()> {
     runtime.set_module_resolver(|base, name| {
         crate::packages::resolve(base, name)
             .map_err(|e| scr_runtime::NativeError::new("PackageError", e.to_string()))
     });
-    scr_stdlib::register(runtime)?;
+    scr_stdlib::register_with_options(
+        runtime,
+        scr_stdlib::StdlibOptions {
+            mail,
+            ..Default::default()
+        },
+    )?;
     crate::extensions::register(runtime)?;
     Ok(())
 }
 pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        if !matches!(arguments.len(), 9 | 10) {
+        if !matches!(arguments.len(), 10 | 11) {
             return Err("invalid internal worker arguments".into());
         }
         let output = arguments[1]
@@ -48,6 +57,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .to_str()
             .ok_or("invalid session secure flag")?
             .parse()?;
+        let mail = crate::global_config::snapshot(std::path::Path::new(&arguments[9]))?;
         scr_web::run_worker(
             arguments[0].clone().into(),
             output,
@@ -59,8 +69,8 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                 crate::packages::check_execution(original.parent().unwrap_or(&original)).map_err(
                     |error| scr_runtime::NativeError::new("PackageError", error.to_string()),
                 )?;
-                register(runtime)?;
-                if let Some(root) = arguments.get(9) {
+                register(runtime, mail.clone())?;
+                if let Some(root) = arguments.get(10) {
                     let root = std::fs::canonicalize(root)?;
                     runtime.add_module_policy(move |path| {
                         let path = std::fs::canonicalize(path)?;
@@ -135,9 +145,10 @@ fn config(
     Ok((config, mode))
 }
 
-pub(crate) fn launch(arguments: Vec<OsString>) -> ExitCode {
+pub(crate) fn launch(arguments: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let (config, mode) = config(arguments)?;
+        let (mut config, mode) = config(arguments)?;
+        config.mail = mail;
         match mode {
             settings::Mode::Check => {
                 println!("Server configuration is valid");

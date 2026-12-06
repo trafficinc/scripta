@@ -34,7 +34,13 @@ pub fn run_with_options(
     output: &mut impl Write,
     options: scr_runtime::RuntimeOptions,
 ) -> Result<u8, scr_runtime::RuntimeError> {
-    run_configured(source, output, options, None)
+    run_with_native_settings(
+        source,
+        output,
+        options,
+        None,
+        scr_stdlib::StdlibOptions::default(),
+    )
 }
 
 /// Execute with an injected buffered input stream instead of process stdin.
@@ -44,14 +50,22 @@ pub fn run_with_input(
     options: scr_runtime::RuntimeOptions,
     input: impl std::io::BufRead + 'static,
 ) -> Result<u8, scr_runtime::RuntimeError> {
-    run_configured(source, output, options, Some(Box::new(input)))
+    run_with_native_settings(
+        source,
+        output,
+        options,
+        Some(Box::new(input)),
+        scr_stdlib::StdlibOptions::default(),
+    )
 }
 
-fn run_configured(
+/// Execute with immutable native host settings, without global discovery.
+pub fn run_with_native_settings(
     source: &str,
     output: &mut impl Write,
     options: scr_runtime::RuntimeOptions,
     input: Option<Box<dyn std::io::BufRead>>,
+    native: scr_stdlib::StdlibOptions,
 ) -> Result<u8, scr_runtime::RuntimeError> {
     let start = options
         .context
@@ -71,7 +85,7 @@ fn run_configured(
     runtime.set_module_resolver(move |base, name| {
         crate::packages::resolve_for_runtime(base, name, &resolve_cancellation)
     });
-    scr_stdlib::register(&mut runtime)
+    scr_stdlib::register_with_options(&mut runtime, native)
         .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
     crate::extensions::register(&mut runtime)
         .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;

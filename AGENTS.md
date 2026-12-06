@@ -4,7 +4,10 @@
 
 Scripta is a standalone scripting language implemented in Rust. Work from the
 workspace root using `rust-toolchain.toml`; preserve the declared minimum Rust
-version and `unsafe_code = "forbid"` policy.
+version and `unsafe_code = "forbid"` policy. The sole exception is
+`scr-extension-ffi`, which may use documented unsafe operations for trusted
+in-process native extension loading and its ABI fixtures. It denies
+`unsafe_op_in_unsafe_fn`; other crates must retain the workspace prohibition.
 
 Read relevant implementation and tests before changing behavior. Keep affected
 references aligned: `docs/language-spec.md` (semantics), `docs/standard-library.md`

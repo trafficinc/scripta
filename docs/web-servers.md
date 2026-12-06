@@ -870,3 +870,12 @@ Whole-file responses do not advertise resumable ranges. See
 Request workers retain outgoing socket capabilities but remove `network.listen`
 and `network.bind`; inbound socket servers run in explicitly hosted CLI/embedding
 contexts rather than inside a per-request worker.
+
+Global native settings use a separate leading prefix:
+`scripta --config=machine.ini serve app.scripta --config server.toml`.
+The INI file configures the machine; the existing TOML file configures supervision.
+Global mail/CA settings are captured once by the supervisor and propagated to each
+request worker, recycled worker and watch generation. Restart to apply changes.
+They never relax worker host bans: sendmail still requires process.execute, which
+web workers deny. Explicit SMTP relay configurations retain network.connect checks.
+See [machine configuration](configuration.md).

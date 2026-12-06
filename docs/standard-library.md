@@ -3344,3 +3344,78 @@ validation. See the [one-connection echo server](../examples/socket-echo.scripta
 interface. They are not standard-library exports in ordinary script execution.
 See [testing](testing.md) for assertions, expected exceptions, skips, temporary
 directories, isolation, and reporting. No Python or testing dependency is required.
+
+## Mail submission
+
+`Mail::send(message: map, options: map optional): map` submits one bounded MIME
+message through immutable host settings. No configuration is required for ordinary
+scripts; an unconfigured mail service raises MailError MAIL_NOT_CONFIGURED.
+See [machine configuration and transports](configuration.md) for the versioned
+scripta.ini schema, exact per-user paths and Unix/Windows setup. This global file
+is independent of project scripta.toml and never grants permissions.
+
+| Message field | Type / behavior |
+| --- | --- |
+| from | One bare ASCII email address; optional only with a configured default sender |
+| to, cc, bcc | One bare address or a list of bare addresses; at least one envelope recipient across these fields |
+| replyTo | One bare address or a list; optional reply header, not envelope recipients |
+| subject | UTF-8 string, default empty; Unicode is MIME encoded |
+| text, html | UTF-8 strings; at least one must be present; both create multipart/alternative |
+| attachments | List of maps with required filename and contentType strings, and exactly one path string or data bytes |
+
+Addresses, subjects, filenames and content types reject control characters and
+header injection. Display-name address syntax and arbitrary raw headers are not
+supported. Filenames must be nonempty basenames without slash/backslash. Content
+types must parse as leaf MIME types. Nested multipart/* and message/* attachments
+are rejected in this version; attach such files as application/octet-stream instead. File attachments use FilesystemPolicy's regular-file,
+root, symlink and existing read-capability checks. Explicit bytes avoid file access.
+Unknown fields and unsupported streaming objects fail explicitly. Bcc recipients
+appear only in the delivery envelope, never in serialized headers. The maintained
+MIME builder supplies Date, Message-ID, Unicode header/filename encoding, transfer
+encoding and multipart structure. Attachments are bounded before copying/reading
+where possible; base64 expansion is preflighted and every encoding write checks
+cancellation, deadline and the final byte ceiling. Logical value limits are not a
+heap cap. Generated part-header overhead is also bounded by attachment count and
+the final message ceiling; max_header_bytes covers supplied metadata and the encoded
+top-level header block.
+
+The sole script option is `timeoutMs: int`, positive and no larger than the host
+mail timeout. Scripts cannot change native transport settings or raise ceilings.
+Sendmail requires existing process.execute; SMTP requires network.connect. Web
+workers retain their existing process ban, so configuring sendmail does not enable
+it inside a web request. This API adds no permission category or grant mechanism.
+
+Success is `["messageId" => "<...@scripta.invalid>", "transport" => "sendmail" or
+"smtp", "accepted" => true]`. Acceptance means the **next service accepted the
+submission**, not inbox delivery, durable queuing or eventual delivery. Scripta
+never automatically retries mail. Already accepted submissions cannot be rolled
+back by a subsequent cancellation or script error.
+
+Operational failures are catchable MailError with stable codes at the beginning
+of the exception message. Existing arity/top-level native type checks remain
+TypeError; host permission denials remain PermissionError, and fatal runtime
+limits/cancellation preserve their existing kinds, spans and traces.
+
+| Code | Meaning |
+| --- | --- |
+| MAIL_NOT_CONFIGURED | Mail transport disabled |
+| MAIL_CONFIG | Invalid embedding host settings |
+| MAIL_INVALID_MESSAGE / MAIL_INVALID_ADDRESS / MAIL_INVALID_OPTIONS | Invalid fields, addresses or script options |
+| MAIL_ATTACHMENT | A local attachment could not be read as a permitted regular file |
+| MAIL_LIMIT / MAIL_OUTPUT_LIMIT | Mail payload/metadata or process output ceiling exceeded |
+| MAIL_ENCODING | MIME or Message-ID construction failed |
+| MAIL_TRANSPORT / MAIL_TLS | Submission setup/protocol or verified TLS failed before data submission |
+| MAIL_TIMEOUT | Deadline expired before submission data |
+| MAIL_REJECTED | Sendmail nonzero status or explicit SMTP rejection |
+| MAIL_UNCERTAIN | A timeout/connection loss after data started or an unavailable process result; service acceptance may have happened |
+| MAIL_ASYNC_CONTEXT | Synchronous SMTP invoked inside an active Tokio runtime; use an interpreter thread |
+
+Process output-limit failures can also occur after service acceptance; a limit
+is not a confirmed rejection. Do not retry blindly.
+
+Messages contain no attachment data, bodies, credentials, raw transport responses
+or sensitive config values. Interruption can also leave an uncertain outcome;
+never retry an interrupted submission blindly. Use application identifiers and
+relay delivery logs to investigate. The [mail example](../examples/mail.scripta)
+previews by default; tests use a fake sendmail program and disposable local TLS
+servers, never public services.

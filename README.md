@@ -726,3 +726,8 @@ and [platform compatibility](docs/compatibility.md).
 
 Scripta is distributed under the [MIT license](LICENSE). Packaged candidates
 include dependency licenses and notices.
+
+Machine settings remain optional: ordinary scripts need no config file.
+For PHP-style email submission, see [Mail::send](docs/standard-library.md#mail-submission)
+and the separate [scripta.ini configuration](docs/configuration.md).
+The [mail example](examples/mail.scripta) previews without sending by default.
