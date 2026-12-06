@@ -229,6 +229,21 @@ impl PermissionConfig {
         }
         Ok(())
     }
+    /// Database authority is independent of network/filesystem grants. Named
+    /// resources must come from a trusted host binding, never a script DSN label.
+    pub fn require_database(&self, name: Option<&str>) -> NativeResult<()> {
+        let resource = name.map(scr_permissions::Resource::database).transpose()?;
+        let operation = match &resource {
+            Some(resource) => {
+                scr_permissions::Operation::resource(scr_permissions::Permission::Db, resource)?
+            }
+            None => scr_permissions::Operation::category(scr_permissions::Permission::Db),
+        };
+        self.require_decision(
+            scr_permissions::Permission::Db,
+            self.manager.authorize(operation),
+        )
+    }
     /// Resource adapters must still bind the decision to the actual OS identity.
     /// This API performs no I/O and never prompts.
     pub fn require_resource(
@@ -326,6 +341,7 @@ pub struct ContextOptions {
     pub script_path: Option<PathBuf>,
     pub cli_arguments: Vec<OsString>,
     pub environment: BTreeMap<OsString, OsString>,
+    pub database_bindings: Vec<crate::DatabaseBinding>,
     pub permissions: PermissionConfig,
     /// Extra literal values removed from rendered runtime diagnostics.
     pub redacted_values: Vec<String>,
@@ -337,6 +353,7 @@ impl Default for ContextOptions {
             script_path: None,
             cli_arguments: Vec::new(),
             environment: std::env::vars_os().collect(),
+            database_bindings: Vec::new(),
             permissions: PermissionConfig::default(),
             redacted_values: Vec::new(),
         }

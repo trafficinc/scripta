@@ -1,6 +1,6 @@
 # Standard library
 
-Default CLI builds include [SQLite](sqlite.md): `Sqlite::open`, `Sqlite::execute`,
+Default CLI builds include [SQLite](sqlite.md): `Sqlite::open`, `Sqlite::openNamed`, `Sqlite::execute`,
 `Sqlite::query`, and `Sqlite::close`. No SQLite server, installed library, or
 separate download is needed. Source builds can omit it with `--no-default-features`.
 Embedders using `scr_stdlib::register` still register SQLite separately through
@@ -120,7 +120,7 @@ Detailed signatures, return types, errors, permissions and limitations follow.
 | Http | `Http::get`, `Http::post`, `Http::request`, `Http::download`, `Http::multipart`, `Http::cookieJar`, `Http::closeCookieJar` | [HTTP](#http) |
 | Url | `Url::encodeComponent`, `Url::decodeComponent`, `Url::buildQuery`, `Url::parseQuery`, `Url::parse`, `Url::serialize`, `Url::resolve`, `Url::isValid` | [URL and form encoding](#url-and-form-encoding) |
 | Form | `Form::encode`, `Form::decode` | [URL and form encoding](#url-and-form-encoding) |
-| Sqlite (CLI default) | `Sqlite::open`, `Sqlite::execute`, `Sqlite::query`, `Sqlite::close` | [SQLite](sqlite.md) |
+| Sqlite (CLI default) | `Sqlite::open`, `Sqlite::openNamed`, `Sqlite::execute`, `Sqlite::query`, `Sqlite::close` | [SQLite](sqlite.md) |
 
 `DirEntry`, `ProcessResult`, `ProcessHandle`, `MemoryUsage`, `DiskUsage`,
 `HttpResponse`, `HttpCookieJar`, `CsvReader`, `FileStream`, `ByteStream`, `DatagramSocket`, and `SocketListener` are read-only native objects whose properties
@@ -885,6 +885,7 @@ for PostgreSQL casts, RETURNING, sequence IDs and aborted transactions.
 
 | Shared API | Result |
 | --- | --- |
+| `Db::connectNamed(name: string)` | DbConnection from an immutable trusted host registry binding; requires its db name and backend net/read authority |
 | `Db::connect(dsn, user, password, options = [])` | DbConnection; verified TLS, string credentials and a string-keyed options map |
 | `Db::getAttribute(db, name)` | Supported typed attribute |
 | `Db::setAttribute(db, name, value)` | null; validates settings and host ceilings |
@@ -903,6 +904,10 @@ for PostgreSQL casts, RETURNING, sequence IDs and aborted transactions.
 | `Db::closeCursor(stmt)` | null; discards remaining rows, preserving the prepared statement |
 | `Db::closeStatement(stmt)` | null; idempotent final statement cleanup |
 | `Db::close(db)` | null; disconnects and invalidates dependent handles |
+
+After authority is revoked, owned cursor/statement cleanup may discard the entire
+backend and invalidate sibling handles instead of sending protocol messages.
+Cached error metadata is diagnostic state; it does not authorize further I/O.
 | `Db::errorInfo(handle)` | Last failure map or null; accepts owned connection/statement handles, including closed ones |
 
 Error maps contain operation, category, sqlState, driverCode and a sanitized message.
@@ -1043,11 +1048,14 @@ policy. Every facade check continues to consult those switches.
 The pure manager distinguishes allowed, absent authority (`PromptRequired`) and
 explicit denial; it never opens a terminal or grants script requests. The CLI supports explicit prefix flags and trusted policy TOML; see
 [permission configuration](development.md#permission-configuration). Script permission
-functions, prompts, secure filesystem/network/process adapters and the
-restricted-default migration are still pending. Supported regular-file and environment operations use scoped adapters, while
-other native modules still need migration; this interim runtime must not be treated
-as securely restricted execution. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
-Environment snapshots remain separate from the process environment.
+functions, prompts and the restricted-default migration are still pending.
+Supported file, environment, outbound network and named database operations use
+scoped adapters; other operations fail closed for partial grants. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
+See also [network/process/database adapters](development.md#network-process-and-database-adapters),
+including unavailable scoped run, SQLite file VFS and MySQL peer-pinning support.
+`ContextOptions.database_bindings` supplies bounded immutable `DatabaseBinding`
+entries; `require_database(Some(name))` checks a name, and `None` requires whole db
+authority. Environment snapshots remain separate from the process environment.
 
 Callbacks return `NativeError::new("ExceptionName", message)` or use conversions:
 `std::io::Error` converts via `?` into `IoError`; a Rust `String` converts into

@@ -537,8 +537,8 @@ Check, format and package commands are host operations and reject these flags.
 Read/write/net/env/run/db accept comma-separated lists with `=`, while sys/ffi
 accept no list. Empty elements, unknown categories and duplicate singleton options
 are errors. FFI grants are unsupported. Scoped run rules require a reviewed launch
-identity adapter and scoped db rules require a trusted connection registry;
-selecting either currently fails before evaluation. Broad run also explicitly
+identity adapter and fail before evaluation. Named db grants require a matching
+trusted connection registry binding in the selected policy. Broad run also explicitly
 opts into shell execution. Child programs retain OS authority; these flags do not
 provide an OS sandbox. Web worker process and listener bans remain effective even
 under `-A`.
@@ -586,9 +586,8 @@ scopes currently fail closed pending native adapters. Network descriptors reuse
 URL/IDNA normalization without making DNS queries or opening connections.
 Scoped Unix regular-file operations and named environment access use the adapters
 described below. Other resource-free checks require whole-category authority and
-fail closed for partial grants. Some sensitive surfaces still lack category mediation,
-including database operations; selecting a restrictive policy is not a security
-completion claim.
+fail closed for partial grants. The network, process and database adapter
+limitations below remain part of the effective policy contract.
 
 Test cases and web requests receive compiled, bounded startup data before script
 initialization. Policy files are not reopened for authority by workers. Each
@@ -636,8 +635,8 @@ before copying, and never decodes unauthorized values. A disabled legacy environ
 host switch still rejects enumeration. Existing broad native environment access
 retains its original OS-string behavior. Scoped Windows names currently support
 ASCII case equivalence; non-ASCII equivalence fails closed. Environment mutations
-remain local to the runtime snapshot. Process environment inheritance/overrides
-are part of the subsequent process adapter phase, not completed by named checks.
+remain local to the runtime snapshot. Child inheritance filters this snapshot by
+current env-name grants; per-call overrides also require that name grant.
 
 Checked files recheck shared manager authority at each chunk. File/Csv buffered
 readers check before exposing cached bytes; close/drop only releases ownership.
@@ -651,3 +650,73 @@ back to the package resolver. Bare dependency-name resolution requires whole-cat
 read authority until a safe scoped resolver exists; explicit local paths retain
 the checked include path. This prevents denied filename existence from influencing
 package-resolution diagnostics. Missing authorized local files retain ModuleNotFoundError.
+
+
+### Network, process and database adapters
+
+Outbound HTTP (including streaming, retries, cookies and optional cURL), connected
+TCP and connected UDP check the requested endpoint and actual selected numeric
+peer. Names use URL/IDNA normalization; a name grant does not bypass explicit IP
+denies. A hostname must be authorized before DNS; an IP-only grant does not allow
+arbitrary name resolution. Intent checks conservatively use the unspecified
+IPv4 peer: denying 0.0.0.0 also rejects hostname lookup. DNS is a host resolver operation, not an independent
+script-visible DNS API. DNS waits consume the operation deadline and check
+cancellation/reductions. At most eight host resolver threads may remain active;
+a timed-out libc lookup retains its slot until it finishes, then releases it.
+Resolver results are limited to sixteen peers. Each redirect is checked before
+the next connection.
+HTTP keeps the original Host/TLS server name, disables proxies and pooling, and
+checks authority while transmitting, reading and exposing buffered bodies. Custom
+Host overrides are unavailable with partial net authority. cURL pins numeric
+connections and retries only connection failures against remaining approved peers
+within the original deadline. PostgreSQL similarly uses approved numeric sockets
+and the original normalized TLS name. This is endpoint authority, not URL-path
+access control or a substitute for verified TLS. Existing limits remain in force.
+
+Scoped bind/listen/accept and unconnected/bound UDP operations remain unavailable;
+they require whole net authority. Connected handles recheck at use; owned close is
+allowed after revocation. Scoped executable launch remains unavailable pending a
+reviewed native executable-identity primitive. Broad run permits trusted commands;
+it does not confine their own filesystem/network effects. Child environments
+include only granted names; ungranted names and unauthorized overrides do not
+reach the child. Windows additionally forwards SystemRoot/WINDIR for native
+bootstrap. Bare-program lookup can use the host PATH internally without exporting
+PATH to a child lacking its env grant. Shell execution retains its separate host
+opt-in. Owned process cleanup can kill/reap after revocation. Handle polling uses
+run; unrelated PID inspection (including `Process::exists` for a non-self PID)
+requires sys. Self PID and platform/architecture constants remain harmless.
+
+Trusted selected policies may define immutable connections:
+
+```toml
+[permissions]
+db = ["inventory"]
+[permissions.connections.inventory]
+dsn = "sqlite::memory:"
+# user = "..."
+# password = "..."
+[permissions.connections.inventory.options]
+busyTimeoutMs = 1000
+```
+
+Only an explicitly selected policy supplies this registry. Discovered project or
+package metadata never binds names. Names are strict lowercase identifiers under
+the DB resource grammar. The registry is bounded and credentials are redacted
+from Debug/diagnostics. Relative SQLite paths and tlsCaFile options are resolved
+against the selected file's parent before worker startup. Embedders provide
+`ContextOptions.database_bindings`; their paths resolve against runtime cwd.
+`Sqlite::openNamed(name)` and `Db::connectNamed(name)` take only a name: scripts
+cannot replace the DSN, credentials or connection options. Raw open/connect needs
+whole db authority. Network databases additionally require net, and custom CA
+files additionally require checked read authority. Revocation is checked on
+connection/statement use and during cooperative worker/progress checkpoints.
+
+Named in-memory SQLite works without filesystem/net grants. File SQLite needs
+whole db/read (and write when writable) authority: scoped file databases are
+rejected before opening until a native VFS can mediate journals/WAL and every
+SQLite open. No SQL parser infers table/statement roles. MySQL's opaque client
+resolver currently requires whole net authority; partial net grants fail before
+its native connection. PostgreSQL supports scoped net through its wire adapter.
+Owned close/drop still releases database resources after revocation. Already
+admitted kernel/native operations may finish; checks cannot undo sent packets or
+committed SQL. Live cross-process revocation propagation remains later work.

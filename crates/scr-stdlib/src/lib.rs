@@ -23,6 +23,7 @@ pub mod http;
 mod json;
 pub mod log;
 mod math;
+pub mod network;
 mod output;
 pub mod password;
 mod paths;

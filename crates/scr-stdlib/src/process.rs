@@ -65,6 +65,8 @@ struct Options {
     output_type: OutputType,
     value_limit: Option<usize>,
     interactive: bool,
+    permissions: scr_runtime::PermissionConfig,
+    overrides: Vec<OsString>,
 }
 fn type_error(message: &str) -> NativeError {
     NativeError::type_error(message)
@@ -99,7 +101,12 @@ fn options<'a>(
 ) -> NativeResult<(Options, Option<&'a [u8]>)> {
     let mut result = Options {
         cwd: paths::resolve(context, ".")?,
-        environment: context.environment.clone(),
+        environment: context
+            .environment
+            .iter()
+            .filter(|(name, _)| environment::allowed(context.permissions, "environment.read", name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
         timeout: config.default_timeout,
         limit: config.max_output_bytes,
         stdout: Stream::Capture,
@@ -109,6 +116,8 @@ fn options<'a>(
         output_type: OutputType::Text,
         value_limit: context.max_value_bytes,
         interactive: false,
+        permissions: context.permissions.clone(),
+        overrides: Vec::new(),
     };
     let mut input = None;
     let mut explicit_stdin = false;
@@ -189,7 +198,18 @@ fn options<'a>(
                             return Err(type_error("environment override names must be strings"));
                         };
                         environment::name(name)?;
+                        if !environment::allowed(
+                            context.permissions,
+                            "environment.write",
+                            std::ffi::OsStr::new(name.as_str()),
+                        ) {
+                            return Err(NativeError::new(
+                                "PermissionError",
+                                "environment override is not authorized",
+                            ));
+                        }
                         let key = environment::key(&result.environment, name);
+                        result.overrides.push(key.clone());
                         match value {
                             Value::Null => {
                                 result.environment.remove(&key);
@@ -548,7 +568,10 @@ impl ProcessHandle {
             .lock()
             .map_err(|_| NativeError::new("ProcessError", "process monitor lock poisoned"))?;
         loop {
-            if let Err(error) = context.check_cancelled() {
+            if let Err(error) = context
+                .check_cancelled()
+                .and_then(|_| context.permissions.require("process.execute"))
+            {
                 drop(slot);
                 self.shared.kill.store(true, Ordering::Relaxed);
                 self.join()?;
@@ -626,6 +649,7 @@ fn monitor(
 ) -> NativeResult<Arc<Outcome>> {
     let result = (|| {
         loop {
+            options.permissions.require("process.execute")?;
             if cancellation.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(NativeError::new("Interrupted", "execution interrupted"));
             }
@@ -695,7 +719,7 @@ fn launch(
     context: &mut RuntimeContext<'_>,
     command: &str,
     args: &[String],
-    options: Options,
+    mut options: Options,
     input: Option<&[u8]>,
     shell: bool,
 ) -> NativeResult<ProcessHandle> {
@@ -758,6 +782,48 @@ fn launch(
     } else {
         Stdio::null()
     };
+    // Resolve bare names using the host snapshot without forwarding PATH to a
+    // child that has no environment grant. Broad run remains external-code trust;
+    // scoped launch has no reviewed portable identity adapter and stays denied.
+    let executable = if executable.components().count() == 1
+        && context.permissions.require("environment.read").is_err()
+    {
+        let path = context
+            .environment
+            .get(&environment::key(context.environment, "PATH"));
+        path.and_then(|path| {
+            std::env::split_paths(path)
+                .map(|entry| options.cwd.join(entry).join(&executable))
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or(executable)
+    } else {
+        executable
+    };
+    options.environment.retain(|name, _| {
+        environment::allowed(
+            context.permissions,
+            if options.overrides.contains(name) {
+                "environment.write"
+            } else {
+                "environment.read"
+            },
+            name,
+        )
+    });
+    #[cfg(windows)]
+    for name in ["SystemRoot", "WINDIR"] {
+        if let Some(value) = context
+            .environment
+            .get(&environment::key(context.environment, name))
+        {
+            options
+                .environment
+                .entry(name.into())
+                .or_insert_with(|| value.clone());
+        }
+    }
+    context.permissions.require("process.execute")?;
     let mut builder = Command::new(executable);
     #[cfg(windows)]
     if shell {
@@ -952,7 +1018,7 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
         NativeFunction::new(
             NativeSignature::new(vec![NativeType::Int], NativeType::Bool),
             |context, args| {
-                context.permissions.require("process.inspect")?;
+                context.permissions.require_host_switch("process.inspect")?;
                 let [Value::Int(pid)] = args else {
                     return Err(type_error("pid must be an int"));
                 };
@@ -964,6 +1030,10 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
                 if pid > i32::MAX as u32 {
                     return Err(type_error("pid exceeds the native signed PID range"));
                 }
+                if pid == std::process::id() {
+                    return Ok(Value::Bool(true));
+                }
+                context.permissions.require("process.inspect")?;
                 let mut system = sysinfo::System::new();
                 let pid = sysinfo::Pid::from_u32(pid);
                 system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
@@ -980,10 +1050,11 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
                     NativeType::OneOf(vec![NativeType::Object("ProcessResult"), NativeType::Null]),
                 ),
                 move |context, args| {
-                    context.permissions.require("process.execute")?;
+                    let authorized = context.permissions.require("process.execute");
+                    if method != "kill" { authorized.clone()?; }
                     let handle = handle(args)?;
-                    if handle.io.is_some() && !handle.owner_matches(context) {
-                        return Err(type_error("interactive ProcessHandle belongs to another runtime"));
+                    if !handle.owner_matches(context) {
+                        return Err(type_error("ProcessHandle belongs to another runtime"));
                     }
                     match method {
                         "wait" => {
@@ -996,7 +1067,7 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
                         },
                         "kill" => {
                             handle.shared.kill.store(true, Ordering::Relaxed);
-                            handle.wait(context)
+                            if authorized.is_err() { handle.join()?; Ok(Value::Null) } else { handle.wait(context) }
                         }
                         "poll" => handle
                             .snapshot()?

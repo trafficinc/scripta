@@ -278,7 +278,7 @@ fn net_uses_existing_idna_url_normalization_without_dns_or_connections() {
 }
 
 #[test]
-fn scoped_run_and_database_grants_fail_closed_until_real_identity_adapters_exist() {
+fn scoped_run_requires_launch_adapter_and_named_db_requires_trusted_registry() {
     let root = tempfile::tempdir().unwrap();
     assert!(
         options(&["--allow-run=git"])
@@ -409,4 +409,33 @@ fn compiled_directory_identity_cannot_be_substituted_before_worker_installation(
             .unwrap_err()
             .contains("root changed")
     );
+}
+
+#[test]
+fn selected_registry_paths_and_worker_binding_are_immutable_and_debug_redacted() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("trusted");
+    fs::create_dir(&selected).unwrap();
+    policy(
+        &selected,
+        "[permissions]\ndb=['inventory']\n[permissions.connections.inventory]\ndsn='sqlite:data.db'\npassword='never-display-this'\n[permissions.connections.inventory.options]\ntlsCaFile='ca.pem'\n",
+    );
+    let prepared = options(&["--policy=trusted/selected.toml"])
+        .prepare(root.path())
+        .unwrap();
+    assert!(!format!("{prepared:?}").contains("never-display-this"));
+    let packet = prepared.encode().unwrap();
+    policy(&selected, "[permissions]\ndb=true\n");
+    let worker = apply(&Prepared::decode(&packet).unwrap());
+    let binding = &worker.context.database_bindings[0];
+    assert_eq!(
+        binding.dsn,
+        format!("sqlite:{}", selected.join("data.db").display())
+    );
+    assert_eq!(binding.password, "never-display-this");
+    let scr_runtime::DatabaseOption::Text(ca) = &binding.options["tlsCaFile"] else {
+        panic!("expected path");
+    };
+    assert_eq!(Path::new(ca), selected.join("ca.pem"));
+    assert!(!format!("{binding:?}").contains("never-display-this"));
 }

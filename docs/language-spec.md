@@ -606,9 +606,10 @@ Capabilities do not add language syntax. Native denials remain catchable
 `PermissionError` exceptions with original source spans and traces; failed
 assignments retain their prior values. The Rust host may attach a shared
 execution permission manager with deny precedence and an immutable host ceiling.
-Scoped regular-file and named environment adapters bind supported decisions to
+Scoped regular-file, environment, outbound network and named database adapters bind supported decisions to
 native resources and recheck ongoing work. Unported operations require whole-category
-authority. See [adapter limitations](development.md#scoped-filesystem-and-environment-adapters). Inspection never performs the protected
+authority. See [file adapters](development.md#scoped-filesystem-and-environment-adapters) and
+[network/process/database limitations](development.md#network-process-and-database-adapters). Inspection never performs the protected
 operation. Foreign loading grants remain unsupported.
 
 Current runtime and CLI defaults still use permissive legacy automation, with

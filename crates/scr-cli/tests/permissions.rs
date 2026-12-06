@@ -273,3 +273,30 @@ fn test_worker_rejects_missing_and_malformed_startup_authority() {
         assert!(!root.join("result.json").exists());
     }
 }
+
+#[test]
+#[cfg(feature = "sqlite")]
+fn trusted_named_database_registry_is_required_and_binding_cannot_be_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("app.scripta"), "$db=Sqlite::openNamed('inventory'); echo str(Sqlite::query($db,'SELECT 42 AS n')[0]['n']); Sqlite::close($db);").unwrap();
+    fs::write(root.join("scripta.toml"), "[permissions]\ndb=['inventory']\n[permissions.connections.inventory]\ndsn='sqlite::memory:'\n").unwrap();
+    let absent = run(root, &["app.scripta"], 1);
+    assert!(String::from_utf8_lossy(&absent.stderr).contains("RegistryError"));
+    assert_eq!(
+        run(root, &["--policy=scripta.toml", "app.scripta"], 0).stdout,
+        b"42"
+    );
+    fs::write(root.join("app.scripta"), "Sqlite::open(':memory:');").unwrap();
+    assert!(
+        String::from_utf8_lossy(&run(root, &["--policy=scripta.toml", "app.scripta"], 1).stderr)
+            .contains("PermissionError")
+    );
+    fs::write(root.join("scripta.toml"), "[permissions]\ndb=['inventory']\n[permissions.connections.inventory]\ndsn='sqlite:db.sqlite'\n").unwrap();
+    fs::write(root.join("app.scripta"), "Sqlite::openNamed('inventory');").unwrap();
+    assert!(
+        String::from_utf8_lossy(&run(root, &["--policy=scripta.toml", "app.scripta"], 1).stderr)
+            .contains("PermissionError")
+    );
+    assert!(!root.join("db.sqlite").exists());
+}

@@ -22,6 +22,7 @@ use std::{
 };
 
 pub(crate) struct Worker {
+    authority: scr_db::DatabaseAuthority,
     // The worker owns the connection. Dropping the last sender disconnects it;
     // Drop never joins a thread or performs blocking network I/O on the script.
     sender: Option<Sender<Message>>,
@@ -92,12 +93,15 @@ fn wait<T>(
     context: &RuntimeContext<'_>,
     response: Receiver<T>,
     timeout: Duration,
+    authority: &scr_db::DatabaseAuthority,
 ) -> NativeResult<T> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| NativeError::type_error("MySQL timeout is too large"))?;
     loop {
         context.check_cancelled()?;
+        authority.check()?;
+        context.permissions.require("network.connect")?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(NativeError::new(
@@ -108,6 +112,8 @@ fn wait<T>(
         match response.recv_timeout(remaining.min(Duration::from_millis(10))) {
             Ok(result) => {
                 context.check_cancelled()?;
+                authority.check()?;
+                context.permissions.require("network.connect")?;
                 if Instant::now() >= deadline {
                     return Err(NativeError::new(
                         "DbTimeoutError",
@@ -131,14 +137,18 @@ fn ca_snapshot(
     let Some(path) = &config.attributes.ca_path else {
         return Ok(None);
     };
-    let mut source = policy.filesystem.open_read(context, path)?;
+    let mut source = policy.filesystem.open_checked_read_path(context, path)?;
     let mut data = Vec::new();
     let mut buffer = [0; 8192];
     loop {
         context.check_cancelled()?;
-        let count = source
-            .read(&mut buffer)
-            .map_err(|_| NativeError::new("DbError", "cannot read MySQL CA file"))?;
+        let count = source.read(&mut buffer).map_err(|error| {
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<NativeError>())
+                .cloned()
+                .unwrap_or_else(|| NativeError::new("DbError", "cannot read MySQL CA file"))
+        })?;
         if count == 0 {
             break;
         }
@@ -171,6 +181,14 @@ fn ca_snapshot(
     Ok(Some(snapshot))
 }
 pub(crate) fn connection_error(error: Error) -> NativeError {
+    if let Error::IoError(error) = &error {
+        if let Some(native) = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<NativeError>())
+        {
+            return native.clone();
+        }
+    }
     // Never format a backend error: server messages can echo credential/SQL data.
     match error {
         Error::IoError(ref e)
@@ -214,7 +232,21 @@ pub(crate) fn connection_error(error: Error) -> NativeError {
         _ => NativeError::new("DbError", "MySQL connection failed"),
     }
 }
-fn connect_addresses(opts: OptsBuilder, host: &str) -> mysql::Result<Conn> {
+fn connect_addresses(
+    opts: OptsBuilder,
+    host: &str,
+    permissions: &scr_runtime::PermissionConfig,
+    authority: &scr_db::DatabaseAuthority,
+) -> mysql::Result<Conn> {
+    let connect = |opts| {
+        permissions
+            .require("network.connect")
+            .and_then(|_| authority.check())
+            .map_err(|error| {
+                Error::IoError(io::Error::new(io::ErrorKind::PermissionDenied, error))
+            })?;
+        Conn::new(opts)
+    };
     // mysql 26's unbound TCP path stops at the first failed DNS address.
     // A source-family bind uses its address iteration path while preserving
     // the original DNS name for certificate verification. Retry only failures
@@ -222,14 +254,14 @@ fn connect_addresses(opts: OptsBuilder, host: &str) -> mysql::Result<Conn> {
     let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
     let v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0);
     if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return Conn::new(opts.bind_address(Some(v4)));
+        return connect(opts.bind_address(Some(v4)));
     }
     if host.starts_with('[') {
-        return Conn::new(opts.bind_address(Some(v6)));
+        return connect(opts.bind_address(Some(v6)));
     }
-    match Conn::new(opts.clone().bind_address(Some(v6))) {
+    match connect(opts.clone().bind_address(Some(v6))) {
         Err(Error::DriverError(DriverError::CouldNotConnect(_) | DriverError::ConnectTimeout)) => {
-            Conn::new(opts.bind_address(Some(v4)))
+            connect(opts.bind_address(Some(v4)))
         }
         result => result,
     }
@@ -240,6 +272,7 @@ impl Worker {
         config: Config,
         policy: Arc<MysqlOptions>,
         workers: &Arc<AtomicUsize>,
+        authority: scr_db::DatabaseAuthority,
     ) -> NativeResult<Self> {
         let retained_bytes = config.host.len()
             + config.database.len()
@@ -269,6 +302,8 @@ impl Worker {
         let worker_stop = stop.clone();
         let (sender, commands) = mpsc::channel::<Message>();
         let (ready, response) = mpsc::sync_channel(1);
+        let worker_authority = authority.clone();
+        let worker_permissions = context.permissions.clone();
         thread::Builder::new()
             .name("scripta-mysql".into())
             .spawn(move || {
@@ -307,26 +342,32 @@ impl Worker {
                         "SET NAMES utf8mb4",
                         "SET SESSION autocommit=1, completion_type=0",
                     ]);
-                let opened = connect_addresses(opts, &host).and_then(|mut connection| {
-                    if worker_stop.load(Ordering::Acquire) {
-                        return Err(Error::IoError(io::Error::new(
-                            io::ErrorKind::Interrupted,
-                            "connection abandoned",
-                        )));
-                    }
-                    crate::transactions::Tracker::initialize(&mut connection).map_err(
-                        |failure| Error::IoError(io::Error::other(failure.error.message)),
-                    )?;
-                    let mode = protocol::mode(&mut connection)?;
-                    Ok((connection, mode))
-                });
+                let opened = connect_addresses(opts, &host, &worker_permissions, &worker_authority)
+                    .and_then(|mut connection| {
+                        if worker_stop.load(Ordering::Acquire) {
+                            return Err(Error::IoError(io::Error::new(
+                                io::ErrorKind::Interrupted,
+                                "connection abandoned",
+                            )));
+                        }
+                        crate::transactions::Tracker::initialize(&mut connection).map_err(
+                            |failure| Error::IoError(io::Error::other(failure.error.message)),
+                        )?;
+                        let mode = protocol::mode(&mut connection)?;
+                        Ok((connection, mode))
+                    });
                 match opened {
                     Ok((mut connection, mode)) => {
                         if ready.send(Ok(mode)).is_err() {
                             return;
                         }
-                        let acknowledgement =
-                            protocol::serve(&mut connection, commands, worker_stop);
+                        let acknowledgement = protocol::serve(
+                            &mut connection,
+                            commands,
+                            worker_stop,
+                            worker_authority,
+                            worker_permissions,
+                        );
                         drop(connection);
                         drop(snapshot);
                         drop(permit);
@@ -342,7 +383,7 @@ impl Worker {
                 }
             })
             .map_err(|_| NativeError::new("DbError", "cannot start MySQL worker"))?;
-        let mode = match wait(context, response, connect_timeout) {
+        let mode = match wait(context, response, connect_timeout, &authority) {
             Ok(Ok(mode)) => mode,
             Ok(Err(error)) | Err(error) => {
                 stop.store(true, Ordering::Release);
@@ -350,6 +391,7 @@ impl Worker {
             }
         };
         Ok(Self {
+            authority,
             sender: Some(sender),
             attributes,
             policy,
@@ -392,6 +434,8 @@ impl Worker {
         Ok(())
     }
     fn rpc(&mut self, context: &RuntimeContext<'_>, request: Request) -> NativeResult<Reply> {
+        context.permissions.require("network.connect")?;
+        self.authority.check()?;
         self.last_error_details = None;
         if let Err(error) = context.check_cancelled() {
             self.break_connection();
@@ -413,7 +457,12 @@ impl Worker {
             });
             return Err(NativeError::new("DbError", "MySQL worker disconnected"));
         }
-        match wait(context, receiver, self.attributes.operation_timeout()) {
+        match wait(
+            context,
+            receiver,
+            self.attributes.operation_timeout(),
+            &self.authority,
+        ) {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(failure)) => {
                 self.last_error_details = failure.details;

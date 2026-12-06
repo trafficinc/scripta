@@ -188,6 +188,14 @@ pub fn response_value(
     })))
 }
 pub(crate) fn failure(error: ureq::Error) -> NativeError {
+    if let ureq::Error::Io(error) = &error {
+        if let Some(native) = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<NativeError>())
+        {
+            return native.clone();
+        }
+    }
     let kind = match &error {
         ureq::Error::Timeout(_) => "TimeoutError",
         ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::TlsRequired => "TlsError",
@@ -216,6 +224,20 @@ struct Options {
     binary: bool,
     jar: Option<Value>,
     retry: Option<conveniences::Retry>,
+}
+fn scoped_headers(context: &RuntimeContext<'_>, options: &Options) -> NativeResult<()> {
+    if context.permissions.require("http.request").is_err()
+        && options
+            .headers
+            .iter()
+            .any(|(name, _)| name == http::header::HOST)
+    {
+        return Err(NativeError::new(
+            "PermissionError",
+            "custom Host headers require whole-network authority",
+        ));
+    }
+    Ok(())
 }
 fn options(value: Option<&Value>, config: &HttpConfig) -> NativeResult<Options> {
     let mut result = Options {
@@ -359,7 +381,7 @@ pub(crate) fn register(
                     NativeType::Map,
                 ])]),
                 move |context, args| {
-                    context.permissions.require("http.request")?;
+                    context.permissions.require_host_switch("http.request")?;
                     let (method, url, option_index) = match operation {
                         "get" => ("GET", string(&args[0]), 1),
                         "post" => ("POST", string(&args[0]), 2),
@@ -367,6 +389,7 @@ pub(crate) fn register(
                         _ => (string(&args[0]), string(&args[1]), 2),
                     };
                     let mut options = options(args.get(option_index), &config)?;
+                    scoped_headers(context, &options)?;
                     if operation == "post" {
                         if let Some(Value::Map(entries)) = args.get(option_index) {
                             if entries
@@ -454,7 +477,7 @@ pub(crate) fn register(
                         let request = builder
                             .body(options.body.as_ref())
                             .map_err(|_| NativeError::type_error("invalid HTTP request"))?;
-                        let agent: ureq::Agent = ureq::Agent::config_builder()
+                        let agent_config = ureq::Agent::config_builder()
                             .http_status_as_error(false)
                             .timeout_global(Some(options.timeout))
                             .max_redirects(options.redirects)
@@ -462,10 +485,11 @@ pub(crate) fn register(
                             .https_only(uri.scheme_str() == Some("https"))
                             .allow_non_standard_methods(true)
                             .proxy(None)
-                            .build()
-                            .into();
+                            .max_idle_connections(0)
+                            .build();
+                        let (agent, authority) = crate::network::http_agent(agent_config, context);
                         context.check_cancelled()?;
-                        agent.run(request).map_err(failure)?
+                        crate::network::protect(agent.run(request).map_err(failure)?, authority)?
                     };
                     let status = response.status().as_u16();
                     let headers = response_headers(context, response.headers())?;
@@ -488,11 +512,13 @@ pub(crate) fn register(
                     }
                     let mut size = size_of::<Value>();
                     grow(context, &mut size, header_bytes(&headers))?;
-                    let mut reader = response
+                    let guard = crate::network::response_guard(&response);
+                    let reader = response
                         .body_mut()
                         .with_config()
                         .limit(options.limit)
                         .reader();
+                    let mut reader = crate::network::reader(reader, guard);
                     let mut bytes = Vec::new();
                     let mut buffer = [0; 64 * 1024];
                     loop {
@@ -589,7 +615,9 @@ fn download(
     budget(context, result_size)?;
     let destination = DownloadDestination::from_path(context, policy, path)?;
     let count = destination.publish(context, |temporary| {
-        let mut reader = response.body_mut().with_config().limit(limit).reader();
+        let guard = crate::network::response_guard(response);
+        let reader = response.body_mut().with_config().limit(limit).reader();
+        let mut reader = crate::network::reader(reader, guard);
         let mut buffer = [0; 64 * 1024];
         let mut count = 0u64;
         loop {
@@ -642,9 +670,10 @@ pub(crate) fn open_stream(
     value: &Value,
     body: Option<&mut dyn Read>,
 ) -> NativeResult<StreamResponse> {
-    context.permissions.require("http.request")?;
+    context.permissions.require_host_switch("http.request")?;
     context.check_cancelled()?;
     let options = options(Some(value), config)?;
+    scoped_headers(context, &options)?;
     if options.jar.is_some() || options.retry.is_some() {
         return Err(NativeError::type_error(
             "stream requests do not support cookieJar or retry options",
@@ -682,7 +711,7 @@ pub(crate) fn open_stream(
     }
     let started = Instant::now();
     let deadline = started + options.timeout;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent_config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(options.timeout))
         .max_redirects(if body.is_some() { 0 } else { options.redirects })
@@ -690,8 +719,9 @@ pub(crate) fn open_stream(
         .https_only(uri.scheme_str() == Some("https"))
         .allow_non_standard_methods(true)
         .proxy(None)
-        .build()
-        .into();
+        .max_idle_connections(0)
+        .build();
+    let (agent, authority) = crate::network::http_agent(agent_config, context);
     let mut builder = http::Request::builder().method(method).uri(uri);
     for (key, value) in options.headers {
         builder = builder.header(key, value)
@@ -710,7 +740,7 @@ pub(crate) fn open_stream(
         )
     };
     context.check_cancelled()?;
-    let response = result.map_err(failure)?;
+    let response = crate::network::protect(result.map_err(failure)?, authority)?;
     let status = response.status().as_u16();
     let mut headers = vec![];
     let mut cost = size_of::<Value>();
@@ -731,9 +761,13 @@ pub(crate) fn open_stream(
         headers.push((MapKey::String(key.as_str().into()), Value::list(values)));
     }
     grow(context, &mut cost, size_of::<Value>())?;
+    let guard = crate::network::response_guard(&response);
     let (_, body) = response.into_parts();
     Ok(StreamResponse {
-        reader: Box::new(body.into_with_config().limit(options.limit).reader()),
+        reader: Box::new(crate::network::reader(
+            body.into_with_config().limit(options.limit).reader(),
+            guard,
+        )),
         status,
         headers: Value::map(headers),
         limit: options.limit,

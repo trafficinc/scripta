@@ -911,3 +911,50 @@ fn multi_mixed_failures_and_limit_recovery_do_not_lose_sibling_completions() {
     assert_eq!(runtime.get_global("large"), Some(&Value::Bool(false)));
     assert_eq!(runtime.get_global("bad"), Some(&Value::Bool(false)));
 }
+
+#[test]
+fn scoped_curl_checks_redirect_destination_before_dialing() {
+    use scr_runtime::{
+        PermissionConfig,
+        permissions::{Endpoint, Limits, Permission, PermissionManager, Policy, Rule, Scope},
+    };
+    let hits = Arc::new(AtomicUsize::new(0));
+    let observed = hits.clone();
+    let denied = Server::new(move |_| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        response(200, "", b"secret")
+    });
+    let destination = denied.url.clone();
+    let allowed =
+        Server::new(move |_| response(302, &format!("Location: {destination}/secret\r\n"), b""));
+    let port = allowed.url.rsplit(':').next().unwrap().parse().unwrap();
+    let grant = Rule::new(
+        Permission::Net,
+        Scope::Endpoint(Endpoint::new("127.0.0.1", Some(port)).unwrap()),
+    )
+    .unwrap();
+    let mut options = RuntimeOptions::default();
+    options.context.permissions = PermissionConfig::from_manager(
+        PermissionManager::new(
+            Policy::restricted(vec![grant], vec![], Limits::default()).unwrap(),
+            Policy::unrestricted(),
+        )
+        .unwrap(),
+    );
+    let mut rt = Runtime::with_options(options);
+    scr_stdlib::register(&mut rt).unwrap();
+    register_with_options(&mut rt, CurlOptions::default()).unwrap();
+    set_url(&mut rt, &allowed.url);
+    run(
+        &mut rt,
+        "$ch=curl_init($url); curl_setopt($ch,CURLOPT_RETURNTRANSFER,true); $body=curl_exec($ch);",
+    )
+    .unwrap();
+    assert_eq!(
+        rt.get_global("body"),
+        Some(&Value::Bytes(Vec::new().into()))
+    );
+    let error = run(&mut rt, "$ch=curl_init($url); curl_setopt($ch,CURLOPT_RETURNTRANSFER,true); curl_setopt($ch,CURLOPT_FOLLOWLOCATION,true); curl_exec($ch);").unwrap_err();
+    assert!(error.message.starts_with("PermissionError:"), "{error}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

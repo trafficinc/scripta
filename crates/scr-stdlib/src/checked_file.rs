@@ -89,6 +89,16 @@ impl Write for CheckedFile {
     }
 }
 impl FilesystemPolicy {
+    /// Resolve an extension's UTF-8 path using runtime cwd and checked path syntax.
+    pub fn open_checked_read_path(
+        &self,
+        context: &RuntimeContext<'_>,
+        path: &str,
+    ) -> NativeResult<CheckedFile> {
+        let path = super::paths::resolve(context, path)?;
+        self.open_checked_read(context, &path)
+    }
+
     /// Handle-bound regular-file read, including scoped policies on supported hosts.
     pub fn open_checked_read(
         &self,

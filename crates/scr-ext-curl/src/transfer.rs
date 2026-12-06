@@ -30,6 +30,7 @@ pub(crate) struct Response {
     fatal: Option<NativeError>,
     budget: Rc<Cell<usize>>,
     max_payload: usize,
+    authority: Option<scr_stdlib::network::Lease>,
 }
 impl Response {
     pub fn new(budget: Rc<Cell<usize>>) -> Self {
@@ -48,6 +49,7 @@ impl Response {
             fatal: None,
             budget,
             max_payload: usize::MAX,
+            authority: None,
         }
     }
     fn clear_body(&mut self) {
@@ -67,6 +69,7 @@ impl Response {
         self.elapsed = 0.0;
         self.header_bytes = 0;
         self.fatal = None;
+        self.authority = None;
         self.headers.clear();
     }
     pub fn bytes(&self) -> usize {
@@ -86,6 +89,12 @@ impl Response {
         self.budget
             .set(self.budget.get().saturating_sub(self.body.len()));
         std::mem::take(&mut self.body).into()
+    }
+    pub fn check_authority(&self) -> NativeResult<()> {
+        if let Some(lease) = &self.authority {
+            lease.check()?;
+        }
+        Ok(())
     }
     pub fn info(&self, field: Option<&Value>, context: &RuntimeContext<'_>) -> NativeResult {
         let get = |key: &str| -> NativeResult {
@@ -151,9 +160,14 @@ struct Collector {
     max_headers: usize,
     max_buffered: usize,
     capture_headers: bool,
+    authority: scr_stdlib::network::Lease,
 }
 impl Collector {
     fn cancelled(&self) -> bool {
+        if let Err(error) = self.authority.check() {
+            self.response.borrow_mut().fatal = Some(error);
+            return true;
+        }
         self.cancellation
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -252,7 +266,25 @@ struct Entry {
     request: Request,
     started: Instant,
     deadline: Instant,
+    connect_deadline: Instant,
     notified: bool,
+    authority: Option<scr_stdlib::network::Lease>,
+}
+fn resolution_code(error: &NativeError) -> Option<u32> {
+    match error.kind.as_str() {
+        "ConnectionError" => Some(6),
+        "TimeoutError" => Some(28),
+        _ => None,
+    }
+}
+fn complete_resolution_failure(entry: &Entry, error: NativeError) {
+    let mut response = entry.easy.response.borrow_mut();
+    response.done = true;
+    response.code = resolution_code(&error).unwrap_or(6);
+    response.message = error.message;
+    response.elapsed = entry.started.elapsed().as_secs_f64();
+    response.authority = None;
+    response.clear_body();
 }
 pub(crate) struct Driver {
     native: Multi,
@@ -299,12 +331,44 @@ impl Driver {
         if request.url.is_empty() {
             return Err(NativeError::type_error("cURL URL has not been set"));
         }
-        // Validate before changing a previous result.
+        // Validate/authorize before changing a previous result.
         validate_url(&request.url)?;
+        if context.permissions.require("http.request").is_err()
+            && request.headers.iter().any(|header| {
+                header
+                    .split_once(':')
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("host"))
+            })
+        {
+            return Err(NativeError::new(
+                "PermissionError",
+                "custom Host headers require whole-network authority",
+            ));
+        }
+        let target = scr_stdlib::network::Target::from_url(&request.url)?;
+        target.check_intent(context.permissions, "http.request")?;
         let started = Instant::now();
         let deadline = started
             .checked_add(request.timeout)
             .ok_or_else(|| NativeError::type_error("cURL deadline exceeds platform range"))?;
+        let connect_deadline = started
+            .checked_add(request.connect_timeout)
+            .ok_or_else(|| NativeError::type_error("cURL deadline exceeds platform range"))?
+            .min(deadline);
+        let (authority, resolution_failure) =
+            match target.resolve(context, "http.request", connect_deadline) {
+                Ok(peers) => (
+                    Some(scr_stdlib::network::Lease::new(
+                        context,
+                        target,
+                        peers,
+                        "http.request",
+                    )?),
+                    None,
+                ),
+                Err(error) if resolution_code(&error).is_some() => (None, Some(error)),
+                Err(error) => return Err(error),
+            };
         {
             let mut response = easy.response.borrow_mut();
             response.clear();
@@ -323,9 +387,15 @@ impl Driver {
             active: None,
             started,
             deadline,
+            connect_deadline,
             notified: false,
+            authority,
         };
-        self.start(&mut entry, context, host)?;
+        if let Some(error) = resolution_failure {
+            complete_resolution_failure(&entry, error);
+        } else {
+            self.start(&mut entry, context, host)?;
+        }
         self.entries.push(entry);
         Ok(())
     }
@@ -343,6 +413,58 @@ impl Driver {
             response.done = true;
             return Ok(());
         }
+        let authority = match &entry.authority {
+            Some(authority) => authority.clone(),
+            None => {
+                let target = scr_stdlib::network::Target::from_url(&entry.request.url)?;
+                entry.connect_deadline = Instant::now()
+                    .checked_add(entry.request.connect_timeout)
+                    .ok_or_else(|| NativeError::type_error("cURL deadline exceeds platform range"))?
+                    .min(entry.deadline);
+                let peers = match target.resolve(context, "http.request", entry.connect_deadline) {
+                    Ok(peers) => peers,
+                    Err(error) if resolution_code(&error).is_some() => {
+                        complete_resolution_failure(entry, error);
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                scr_stdlib::network::Lease::new(context, target, peers, "http.request")?
+            }
+        };
+        let remaining = entry.deadline.saturating_duration_since(Instant::now());
+        let connect_remaining = entry
+            .connect_deadline
+            .saturating_duration_since(Instant::now())
+            .min(remaining);
+        if connect_remaining < Duration::from_millis(1) {
+            complete_resolution_failure(
+                entry,
+                NativeError::new("TimeoutError", "cURL connection deadline exceeded"),
+            );
+            return Ok(());
+        }
+        authority.check()?;
+        entry.authority = Some(authority.clone());
+        entry.easy.response.borrow_mut().authority = Some(authority.clone());
+        let normalized = validate_url(&entry.request.url)?;
+        let peer = authority.peers()[0];
+        let ip = if peer.is_ipv6() {
+            format!("[{}]", peer.ip())
+        } else {
+            peer.ip().to_string()
+        };
+        let mut pin = List::new();
+        pin.append(&format!(
+            "{}:{}:{}:{}",
+            normalized
+                .host_str()
+                .ok_or_else(|| NativeError::type_error("missing cURL host"))?,
+            peer.port(),
+            ip,
+            peer.port()
+        ))
+        .map_err(transport)?;
         let mut easy = Easy2::new(Collector {
             response: entry.easy.response.clone(),
             cancellation: context.cancellation.clone(),
@@ -350,8 +472,12 @@ impl Driver {
             max_headers: host.max_header_bytes,
             max_buffered: host.max_buffered_bytes,
             capture_headers: entry.request.capture_headers,
+            authority,
         });
-        easy.url(&entry.request.url).map_err(transport)?;
+        easy.url(normalized.as_str()).map_err(transport)?;
+        easy.connect_to(pin).map_err(transport)?;
+        easy.fresh_connect(true).map_err(transport)?;
+        easy.forbid_reuse(true).map_err(transport)?;
         easy.proxy("").map_err(transport)?;
         easy.netrc(NetRc::Ignored).map_err(transport)?;
         easy.signal(false).map_err(transport)?;
@@ -360,8 +486,7 @@ impl Driver {
         easy.ssl_verify_host(true).map_err(transport)?;
         easy.progress(true).map_err(transport)?;
         easy.timeout(remaining).map_err(transport)?;
-        easy.connect_timeout(entry.request.connect_timeout.min(remaining))
-            .map_err(transport)?;
+        easy.connect_timeout(connect_remaining).map_err(transport)?;
         if !entry.request.body.is_empty() || entry.request.method == "POST" {
             easy.post_fields_copy(&entry.request.body)
                 .map_err(transport)?;
@@ -412,6 +537,13 @@ impl Driver {
                 response.clear_body();
             }
         }
+        for entry in &self.entries {
+            if entry.active.is_some() {
+                if let Some(authority) = &entry.authority {
+                    authority.check()?;
+                }
+            }
+        }
         self.native.perform().map_err(multi_error)?;
         // At most one completion per attached native handle; do not grow an
         // independent completion queue across calls.
@@ -449,6 +581,29 @@ impl Driver {
                     continue;
                 }
             }
+            // A numeric connect failure has not sent an HTTP request. Try the
+            // next already authorized address under the same total deadline;
+            // never ask libcurl to resolve the original hostname independently.
+            if outcome.as_ref().is_err_and(|error| error.code() == 7) {
+                let retry = self.entries[index]
+                    .authority
+                    .as_ref()
+                    .filter(|lease| lease.peers().len() > 1)
+                    .cloned();
+                if let Some(previous) = retry {
+                    let mut entry = self.entries.remove(index);
+                    entry.authority = Some(scr_stdlib::network::Lease::new(
+                        context,
+                        previous.target().clone(),
+                        previous.peers()[1..].to_vec(),
+                        "http.request",
+                    )?);
+                    let result = self.start(&mut entry, context, host);
+                    self.entries.insert(index, entry);
+                    result?;
+                    continue;
+                }
+            }
             let next = if outcome.is_ok() {
                 match self.redirect(index) {
                     Ok(next) => next,
@@ -470,6 +625,7 @@ impl Driver {
                 // borrow the multi without aliasing its entry vector.
                 let mut entry = self.entries.remove(index);
                 entry.request = request;
+                entry.authority = None;
                 if let Err(error) = self.start(&mut entry, context, host) {
                     let mut response = entry.easy.response.borrow_mut();
                     response.done = true;
@@ -495,6 +651,13 @@ impl Driver {
             }
             if response.code != 0 {
                 response.clear_body();
+            }
+            if let Err(error) = response.check_authority() {
+                response.code = 42;
+                response.message = error.message.clone();
+                response.clear_body();
+                failure.get_or_insert(error);
+                continue;
             }
             if response.code == 0
                 && !entry.easy.request.borrow().return_transfer

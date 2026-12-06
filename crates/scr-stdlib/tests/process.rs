@@ -1279,3 +1279,91 @@ fn gone_immediately(pid: u32) -> bool {
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     system.process(pid).is_none()
 }
+
+#[test]
+fn child_environment_filters_inherited_names_and_rejects_ungranted_overrides() {
+    use scr_runtime::{
+        PermissionConfig,
+        permissions::{Limits, Permission, PermissionManager, Policy, Resource, Rule, Scope},
+    };
+    let grants = vec![
+        Rule::new(Permission::Run, Scope::All).unwrap(),
+        Rule::new(
+            Permission::Env,
+            Scope::Exact(Resource::environment("SCR_PROCESS_FIXTURE").unwrap()),
+        )
+        .unwrap(),
+    ];
+    let mut options = RuntimeOptions::default();
+    options.context.permissions = PermissionConfig::from_manager(
+        PermissionManager::new(
+            Policy::restricted(grants, vec![], Limits::default()).unwrap(),
+            Policy::unrestricted(),
+        )
+        .unwrap(),
+    );
+    options
+        .context
+        .environment
+        .insert("SCR_PROCESS_FIXTURE".into(), "environment".into());
+    options
+        .context
+        .environment
+        .insert("SCR_CHILD_VALUE".into(), "secret".into());
+    options
+        .context
+        .environment
+        .insert("SCR_CHILD_REMOVED".into(), "secret".into());
+    let mut rt = configured_runtime(Default::default(), options);
+    run(&mut rt, "$result=Process::run($program,$arguments);").unwrap();
+    let Value::String(stderr) = property(&rt, "result", "stderr") else {
+        panic!("expected text");
+    };
+    assert!(
+        stderr.starts_with("|absent|"),
+        "unexpected child environment"
+    );
+    assert!(!stderr.contains("secret"));
+    error(
+        &mut rt,
+        "Process::run($program,$arguments,['env'=>['SCR_CHILD_VALUE'=>'override']]);",
+        "PermissionError",
+    );
+}
+
+#[test]
+fn revoked_run_blocks_polling_but_owned_child_cleanup_still_reaps() {
+    use scr_runtime::{
+        PermissionConfig,
+        permissions::{Limits, Permission, PermissionManager, Policy, Rule, Scope},
+    };
+    let grant = Rule::new(Permission::Run, Scope::All).unwrap();
+    let manager = PermissionManager::new(
+        Policy::restricted(
+            vec![
+                grant.clone(),
+                Rule::new(Permission::Env, Scope::All).unwrap(),
+            ],
+            vec![],
+            Limits::default(),
+        )
+        .unwrap(),
+        Policy::unrestricted(),
+    )
+    .unwrap();
+    let mut options = RuntimeOptions::default();
+    options.context.permissions = PermissionConfig::from_manager(manager.clone());
+    let mut rt = configured_runtime(Default::default(), options);
+    run(
+        &mut rt,
+        "Env::set('SCR_PROCESS_FIXTURE','sleep'); $child=Process::spawn($program,$arguments);",
+    )
+    .unwrap();
+    let Value::Int(pid) = property(&rt, "child", "pid") else {
+        panic!("expected pid");
+    };
+    manager.revoke(grant).unwrap();
+    error(&mut rt, "Process::poll($child);", "PermissionError");
+    run(&mut rt, "Process::kill($child);").unwrap();
+    assert!(gone(pid as u32));
+}

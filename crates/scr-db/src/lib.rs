@@ -31,6 +31,8 @@ pub struct ConnectRequest<'a> {
     pub user: &'a str,
     pub password: &'a str,
     pub options: &'a Value,
+    /// Present only for an immutable trusted host registry binding.
+    pub database_name: Option<&'a str>,
 }
 
 /// Transaction control or server-state inspection, without raw SQL from scripts.
@@ -42,8 +44,30 @@ pub enum TransactionOperation {
     Inspect,
 }
 
+/// Shared execution authority captured by a trusted backend worker.
+#[derive(Clone, Debug)]
+pub struct DatabaseAuthority {
+    permissions: scr_runtime::PermissionConfig,
+    name: Option<String>,
+}
+impl DatabaseAuthority {
+    pub fn capture(context: &RuntimeContext<'_>, name: Option<&str>) -> NativeResult<Self> {
+        context.permissions.require_database(name)?;
+        Ok(Self {
+            permissions: context.permissions.clone(),
+            name: name.map(str::to_owned),
+        })
+    }
+    pub fn check(&self) -> NativeResult<()> {
+        self.permissions.require_database(self.name.as_deref())
+    }
+}
 /// Trusted host backend; implementations enforce their own TLS and I/O policies.
 pub trait Driver: fmt::Debug {
+    /// Opt in only when the backend pins and rechecks the approved numeric peers.
+    fn supports_scoped_network(&self) -> bool {
+        false
+    }
     fn info(&self) -> DriverInfo;
     fn connect(
         &self,
@@ -58,6 +82,10 @@ pub trait Driver: fmt::Debug {
 /// The backend owns statements/cursors, avoiding a borrow of a connection inside
 /// a script handle. Explicit close must release resources even when it fails.
 pub trait Connection: fmt::Debug {
+    fn check_authority(&self, context: &RuntimeContext<'_>) -> NativeResult<()> {
+        context.permissions.require("network.connect")
+    }
+
     /// Take details of the immediately preceding operation; never return stale
     /// details for a later preflight error. NativeError messages must be sanitized.
     fn take_error_details(&mut self) -> Option<ErrorDetails> {
@@ -188,6 +216,7 @@ struct Registration {
     drivers: BTreeMap<&'static str, Rc<dyn Driver>>,
     options: DatabaseOptions,
     live: Cell<usize>,
+    bindings: BTreeMap<String, scr_runtime::DatabaseBinding>,
 }
 
 struct Session {
@@ -196,6 +225,7 @@ struct Session {
     backend: RefCell<Option<Box<dyn Connection>>>,
     statements: RefCell<BTreeMap<u64, Weak<Statement>>>,
     error: RefCell<Option<Rc<error_info::Record>>>,
+    database_name: Option<String>,
 }
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -205,6 +235,16 @@ impl fmt::Debug for Session {
     }
 }
 impl Session {
+    fn authorize(&self, context: &RuntimeContext<'_>) -> NativeResult<()> {
+        context
+            .permissions
+            .require_database(self.database_name.as_deref())?;
+        if let Some(backend) = self.backend.borrow().as_ref() {
+            backend.check_authority(context)?;
+        }
+        Ok(())
+    }
+
     fn observe<T>(
         &self,
         operation: &'static str,
@@ -415,6 +455,71 @@ fn statement<'a>(value: &'a Value, registration: &Registration) -> NativeResult<
     Ok(statement)
 }
 
+fn open_session(
+    registered: &Rc<Registration>,
+    context: &mut RuntimeContext<'_>,
+    dsn: &str,
+    user: &str,
+    password: &str,
+    options: &Value,
+    database_name: Option<&str>,
+) -> NativeResult {
+    context.permissions.require_database(database_name)?;
+    context.permissions.require_host_switch("network.connect")?;
+    match options {
+        Value::List(values) if values.is_empty() => {}
+        Value::Map(values)
+            if values
+                .iter()
+                .all(|(key, _)| matches!(key, scr_runtime::MapKey::String(_))) => {}
+        _ => {
+            return Err(NativeError::type_error(
+                "database options must be a string-keyed map or empty list",
+            ));
+        }
+    }
+    let (name, _) = dsn
+        .split_once(':')
+        .ok_or_else(|| NativeError::new("DbError", "invalid database DSN"))?;
+    let driver = registered.drivers.get(name).ok_or_else(|| {
+                    NativeError::new(
+                        "DbUnsupportedError",
+                        if name == "mysql" {
+                            "MySQL driver is unavailable in this executable or host registration; inspect scripta version --verbose; CLI source builds need --features mysql, embedding hosts must register the driver; installing a script package cannot enable it"
+                        } else if name == "pgsql" {
+                            "PostgreSQL driver is unavailable in this executable or host registration; inspect scripta version --verbose; CLI source builds need --features postgres, embedding hosts must register the driver; installing a script package cannot enable it"
+                        } else {
+                            "database driver is unavailable in this executable or host registration; inspect scripta version --verbose and use a compatible executable or register the required driver"
+                        },
+                    )
+                })?;
+    if !driver.supports_scoped_network() {
+        context.permissions.require("network.connect")?;
+    }
+    if registered.live.get() >= registered.options.max_connections {
+        return Err(limit("database connection limit exceeded"));
+    }
+    let backend = driver.connect(
+        context,
+        ConnectRequest {
+            dsn,
+            user,
+            password,
+            options,
+            database_name,
+        },
+    )?;
+    context.check_cancelled()?;
+    registered.live.set(registered.live.get() + 1);
+    Ok(Value::NativeObject(Rc::new_cyclic(|myself| Session {
+        myself: myself.clone(),
+        registration: registered.clone(),
+        backend: RefCell::new(Some(backend)),
+        statements: RefCell::new(BTreeMap::new()),
+        error: RefCell::new(None),
+        database_name: database_name.map(str::to_owned),
+    })))
+}
 /// Register the shared namespace once, supplying all enabled drivers together.
 /// On any registration error, discard the partially initialized runtime.
 pub fn register(runtime: &mut Runtime, drivers: Vec<Rc<dyn Driver>>) -> NativeResult<()> {
@@ -446,6 +551,12 @@ pub fn register_with_options(
             ));
         }
     }
+    scr_runtime::DatabaseBinding::validate_all(runtime.database_bindings())?;
+    let bindings = runtime
+        .database_bindings()
+        .iter()
+        .map(|binding| (binding.name.clone(), binding.clone()))
+        .collect();
     let registration = Rc::new(Registration {
         owner: runtime.native_identity(),
         drivers: drivers
@@ -454,6 +565,7 @@ pub fn register_with_options(
             .collect(),
         options,
         live: Cell::new(0),
+        bindings,
     });
     let registered = registration.clone();
     runtime.register(
@@ -470,7 +582,7 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 context.check_cancelled()?;
-                context.permissions.require("network.connect")?;
+                context.permissions.require_host_switch("network.connect")?;
                 let [
                     Value::String(dsn),
                     Value::String(user),
@@ -484,54 +596,34 @@ pub fn register_with_options(
                 };
                 let default_options = Value::list(Vec::new());
                 let options = args.get(3).unwrap_or(&default_options);
-                match options {
-                    Value::List(values) if values.is_empty() => {}
-                    Value::Map(values)
-                        if values
-                            .iter()
-                            .all(|(key, _)| matches!(key, scr_runtime::MapKey::String(_))) => {}
-                    _ => {
-                        return Err(NativeError::type_error(
-                            "database options must be a string-keyed map or empty list",
-                        ));
-                    }
-                }
-                let (name, _) = dsn
-                    .split_once(':')
-                    .ok_or_else(|| NativeError::new("DbError", "invalid database DSN"))?;
-                let driver = registered.drivers.get(name).ok_or_else(|| {
-                    NativeError::new(
-                        "DbUnsupportedError",
-                        if name == "mysql" {
-                            "MySQL driver is unavailable in this executable or host registration; inspect scripta version --verbose; CLI source builds need --features mysql, embedding hosts must register the driver; installing a script package cannot enable it"
-                        } else if name == "pgsql" {
-                            "PostgreSQL driver is unavailable in this executable or host registration; inspect scripta version --verbose; CLI source builds need --features postgres, embedding hosts must register the driver; installing a script package cannot enable it"
-                        } else {
-                            "database driver is unavailable in this executable or host registration; inspect scripta version --verbose and use a compatible executable or register the required driver"
-                        },
-                    )
+                open_session(&registered, context, dsn, user, password, options, None)
+            },
+        ),
+    )?;
+    let named = registration.clone();
+    runtime.register(
+        "Db::connectNamed",
+        NativeFunction::new(
+            NativeSignature::new(vec![NativeType::String], NativeType::Object("DbConnection")),
+            move |context, args| {
+                require_owner(context, &named)?;
+                let Value::String(name) = &args[0] else {
+                    unreachable!()
+                };
+                context.permissions.require_database(Some(name))?;
+                let binding = named.bindings.get(name).ok_or_else(|| {
+                    NativeError::new("RegistryError", "trusted database binding is unavailable")
                 })?;
-                if registered.live.get() >= registered.options.max_connections {
-                    return Err(limit("database connection limit exceeded"));
-                }
-                let backend = driver.connect(
+                let options = binding.options_value();
+                open_session(
+                    &named,
                     context,
-                    ConnectRequest {
-                        dsn,
-                        user,
-                        password,
-                        options,
-                    },
-                )?;
-                context.check_cancelled()?;
-                registered.live.set(registered.live.get() + 1);
-                Ok(Value::NativeObject(Rc::new_cyclic(|myself| Session {
-                    myself: myself.clone(),
-                    registration: registered.clone(),
-                    backend: RefCell::new(Some(backend)),
-                    statements: RefCell::new(BTreeMap::new()),
-                    error: RefCell::new(None),
-                })))
+                    &binding.dsn,
+                    &binding.user,
+                    &binding.password,
+                    &options,
+                    Some(name),
+                )
             },
         ),
     )?;
@@ -547,6 +639,7 @@ pub fn register_with_options(
                 require_owner(context, &registered)?;
                 context.check_cancelled()?;
                 let connection = session(&args[0], &registered)?;
+                connection.authorize(context)?;
                 let Value::String(name) = &args[1] else {
                     return Err(NativeError::type_error("attribute name must be a string"));
                 };
@@ -575,6 +668,7 @@ pub fn register_with_options(
                 require_owner(context, &registered)?;
                 context.check_cancelled()?;
                 let connection = session(&args[0], &registered)?;
+                connection.authorize(context)?;
                 let Value::String(name) = &args[1] else {
                     return Err(NativeError::type_error("attribute name must be a string"));
                 };
@@ -599,8 +693,9 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let connection = session(&args[0], &registered)?;
+                connection.authorize(context)?;
                 context.check_cancelled()?;
-                context.permissions.require("network.connect")?;
+                context.permissions.require_host_switch("network.connect")?;
                 let Value::String(sql) = &args[1] else {
                     return Err(NativeError::type_error("SQL must be a string"));
                 };
@@ -625,6 +720,7 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let stmt = statement(&args[0], &registered)?;
+                stmt.session.authorize(context)?;
                 if stmt.closed.get() {
                     return Err(stmt.session.failure(
                         "rowCount",
@@ -658,6 +754,7 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let connection = session(&args[0], &registered)?;
+                connection.authorize(context)?;
                 let sequence = match args.get(1) {
                     Some(Value::String(s)) => Some(s.as_str()),
                     _ => None,
@@ -692,8 +789,9 @@ pub fn register_with_options(
                 move |context, args| {
                     require_owner(context, &registered)?;
                     let connection = session(&args[0], &registered)?;
+                    connection.authorize(context)?;
                     context.check_cancelled()?;
-                    context.permissions.require("network.connect")?;
+                    context.permissions.require_host_switch("network.connect")?;
                     let active = connection.call(
                         name.strip_prefix("Db::").unwrap_or(name),
                         None,
@@ -720,8 +818,9 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let connection = session(&args[0], &registered)?;
+                connection.authorize(context)?;
                 context.check_cancelled()?;
-                context.permissions.require("network.connect")?;
+                context.permissions.require_host_switch("network.connect")?;
                 let Value::String(sql) = &args[1] else {
                     return Err(NativeError::type_error("SQL must be a string"));
                 };
@@ -786,6 +885,7 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let stmt = statement(&args[0], &registered)?;
+                stmt.session.authorize(context)?;
                 if stmt.closed.get() {
                     return Err(stmt.session.failure(
                         "execute",
@@ -794,7 +894,7 @@ pub fn register_with_options(
                     ));
                 }
                 context.check_cancelled()?;
-                context.permissions.require("network.connect")?;
+                context.permissions.require_host_switch("network.connect")?;
                 let empty = Value::list(Vec::new());
                 let params = args.get(1).unwrap_or(&empty);
                 stmt.session.call(
@@ -835,6 +935,7 @@ pub fn register_with_options(
             NativeFunction::new(signature, move |context, args| {
                 require_owner(context, &registered)?;
                 let stmt = statement(&args[0], &registered)?;
+                stmt.session.authorize(context)?;
                 if stmt.closed.get() {
                     return Err(stmt.session.failure(
                         name.strip_prefix("Db::").unwrap_or(name),
@@ -843,7 +944,7 @@ pub fn register_with_options(
                     ));
                 }
                 context.check_cancelled()?;
-                context.permissions.require("network.connect")?;
+                context.permissions.require_host_switch("network.connect")?;
                 stmt.session.call(
                     name.strip_prefix("Db::").unwrap_or(name),
                     Some(stmt),
@@ -875,6 +976,11 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let stmt = statement(&args[0], &registered)?;
+                if stmt.session.authorize(context).is_err() {
+                    drop(stmt.session.release());
+                    stmt.closed.set(true);
+                    return Ok(Value::Null);
+                }
                 if !stmt.closed.get() {
                     stmt.session.call(
                         "closeCursor",
@@ -895,6 +1001,11 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registered)?;
                 let statement = statement(&args[0], &registered)?;
+                if statement.session.authorize(context).is_err() {
+                    drop(statement.session.release());
+                    statement.closed.set(true);
+                    return Ok(Value::Null);
+                }
                 if !statement.closed.get() {
                     let result = statement
                         .session
@@ -978,7 +1089,12 @@ pub fn register_with_options(
             move |context, args| {
                 require_owner(context, &registration)?;
                 let connection = session(&args[0], &registration)?;
+                let authorized = connection.authorize(context).is_ok();
                 if let Some(mut backend) = connection.release() {
+                    if !authorized {
+                        drop(backend);
+                        return Ok(Value::Null);
+                    }
                     let result = backend.close(context);
                     connection.observe(
                         "close",

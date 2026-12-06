@@ -20,6 +20,9 @@ struct PostgresDriver {
     workers: Arc<AtomicUsize>,
 }
 impl Driver for PostgresDriver {
+    fn supports_scoped_network(&self) -> bool {
+        true
+    }
     fn info(&self) -> DriverInfo {
         DriverInfo {
             name: "pgsql",
@@ -47,17 +50,22 @@ impl Driver for PostgresDriver {
         request: ConnectRequest<'_>,
     ) -> NativeResult<Box<dyn Connection>> {
         context.check_cancelled()?;
-        context.permissions.require("network.connect")?;
+        context.permissions.require_host_switch("network.connect")?;
+        let authority = scr_db::DatabaseAuthority::capture(context, request.database_name)?;
         let config = settings::Config::parse(request, &self.options)?;
         Ok(Box::new(worker::Worker::open(
             context,
             config,
             self.options.clone(),
             &self.workers,
+            authority,
         )?))
     }
 }
 impl Connection for worker::Worker {
+    fn check_authority(&self, context: &RuntimeContext<'_>) -> NativeResult<()> {
+        self.check_network_authority(context)
+    }
     fn take_error_details(&mut self) -> Option<scr_db::ErrorDetails> {
         self.last_error_details.take()
     }

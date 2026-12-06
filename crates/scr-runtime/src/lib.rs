@@ -23,7 +23,9 @@ mod constants;
 mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
+mod database_bindings;
 mod environment;
+pub use database_bindings::{DatabaseBinding, DatabaseOption};
 mod error;
 mod exceptions;
 mod field_read;

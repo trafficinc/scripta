@@ -417,7 +417,7 @@ fn dispatch(
             Ok(Value::Null)
         }
         "curl_exec" => {
-            context.permissions.require("http.request")?;
+            context.permissions.require_host_switch("http.request")?;
             let handle = easy(&args[0], context)?;
             handle.detached()?;
             let mut driver = Driver::new(&host.options)?;
@@ -426,6 +426,7 @@ fn dispatch(
                 driver.wait(context, Duration::from_millis(50))?;
             }
             let result = handle.response.borrow();
+            result.check_authority()?;
             if result.code != 0 {
                 return Ok(Value::Bool(false));
             }
@@ -439,6 +440,7 @@ fn dispatch(
             let handle = easy(&args[0], context)?;
             handle.open()?;
             let result = handle.response.borrow();
+            result.check_authority()?;
             match name {
                 "curl_errno" => Ok(Value::Int(i64::from(result.code))),
                 "curl_error" => Ok(Value::String(result.message.clone())),
@@ -467,7 +469,7 @@ fn dispatch(
                 .ok_or_else(|| state_error("CurlMultiHandle is closed"))?;
             match name {
                 "curl_multi_add_handle" => {
-                    context.permissions.require("http.request")?;
+                    context.permissions.require_host_switch("http.request")?;
                     let handle = easy(&args[1], context)?;
                     handle.detached()?;
                     payload(
@@ -499,7 +501,7 @@ fn dispatch(
                     Ok(Value::Int(0))
                 }
                 "curl_multi_exec" => {
-                    context.permissions.require("http.request")?;
+                    context.permissions.require_host_switch("http.request")?;
                     let running = driver.perform(context, &host.options)?;
                     payload(context, driver.bytes())?;
                     Ok(Value::Int(running as i64))

@@ -173,3 +173,16 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
     }
     Ok(())
 }
+
+/// OS-string snapshots retain legacy behavior only under whole-category authority.
+pub(crate) fn allowed(
+    permissions: &scr_runtime::PermissionConfig,
+    capability: &str,
+    name: &OsStr,
+) -> bool {
+    permissions.require(capability).is_ok()
+        || name
+            .to_str()
+            .and_then(|name| scr_runtime::permissions::Resource::environment(name).ok())
+            .is_some_and(|resource| permissions.require_resource(capability, &resource).is_ok())
+}

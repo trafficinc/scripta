@@ -189,3 +189,15 @@ explicitly unavailable there. Unix no-follow resolution rejects parent traversal
 and symlink aliases. Native case-deny handling conservatively covers ASCII aliases
 and refuses unproved Unicode comparisons. Windows scoped I/O remains fail closed.
 See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
+
+
+Outbound native adapters retain endpoint/peer leases over the execution manager.
+ureq wraps resolution/transport/body access, cURL pins each native connection and
+redirect, and PostgreSQL receives approved sockets rather than resolving in its
+worker. The runtime owns only bounded `DatabaseBinding` host input and policy;
+`scr-db` owns name-bound sessions, while backend crates own connection/statement
+I/O and thread checkpoints. CLI startup transports immutable registries with the
+compiled policy in its bounded private frame. Child processes inherit filtered
+environments and retain owned cleanup after reductions. Unsupported native
+identity/VFS/resolver surfaces fail closed for partial grants; see the
+[adapter matrix](development.md#network-process-and-database-adapters).

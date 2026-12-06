@@ -111,6 +111,7 @@ enum PreparedScope {
     Path { value: PathBuf, tree: bool },
     Endpoint { value: String },
     Environment { name: String },
+    Database { name: String },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +139,9 @@ impl PreparedRule {
             }
             PreparedScope::Endpoint { value } => Scope::Endpoint(
                 Endpoint::parse(value).map_err(|_| fail("invalid prepared endpoint"))?,
+            ),
+            PreparedScope::Database { name } => Scope::Exact(
+                Resource::database(name).map_err(|_| fail("invalid database registry name"))?,
             ),
             PreparedScope::Environment { name } => Scope::Exact(
                 Resource::environment(name)
@@ -178,6 +182,7 @@ pub(crate) struct Prepared {
     version: u8,
     mode: LaunchMode,
     no_prompt: bool,
+    connections: std::collections::BTreeMap<String, config::Connection>,
     shell_opt_in: bool,
     #[serde(deserialize_with = "read_file_roots")]
     file_roots: Vec<FileRoot>,
@@ -226,9 +231,10 @@ fn read_entries<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl Prepared {
     pub fn legacy() -> Self {
         Self {
-            version: 2,
+            version: 3,
             mode: LaunchMode::Legacy,
             no_prompt: true,
+            connections: Default::default(),
             shell_opt_in: false,
             file_roots: Vec::new(),
             filesystem_authority: None,
@@ -236,14 +242,26 @@ impl Prepared {
         }
     }
     fn policy(&self) -> Result<Policy, String> {
-        if self.version != 2
+        if self.version != 3
+            || self.connections.len() > MAX_ENTRIES
             || self.rules.len() > MAX_ENTRIES
             || self.file_roots.len() > MAX_ENTRIES
         {
             return Err(fail("invalid startup policy version or rule count"));
         }
+        let bindings: Vec<_> = self
+            .connections
+            .iter()
+            .map(|(name, connection)| connection.binding(name))
+            .collect();
+        scr_runtime::DatabaseBinding::validate_all(&bindings)
+            .map_err(|_| fail("invalid startup connection registry"))?;
         if self.mode == LaunchMode::Legacy {
-            if !self.rules.is_empty() || self.shell_opt_in || !self.file_roots.is_empty() {
+            if !self.rules.is_empty()
+                || self.shell_opt_in
+                || !self.file_roots.is_empty()
+                || !self.connections.is_empty()
+            {
                 return Err(fail("legacy startup policy cannot contain selective rules"));
             }
             return Ok(Policy::default());
@@ -302,6 +320,19 @@ impl Prepared {
             ));
         }
         options.context.permissions = permissions;
+        options.context.database_bindings = self
+            .connections
+            .iter()
+            .map(|(name, connection)| connection.binding(name))
+            .collect();
+        for binding in &options.context.database_bindings {
+            if !binding.password.is_empty() {
+                options
+                    .context
+                    .redacted_values
+                    .push(binding.password.clone());
+            }
+        }
         if self.shell_opt_in {
             options
                 .context
@@ -396,13 +427,14 @@ impl Options {
             return Ok(prepared);
         }
         let mut prepared = Prepared {
-            version: 2,
+            version: 3,
             mode: if unrestricted {
                 LaunchMode::Unrestricted
             } else {
                 LaunchMode::Restricted
             },
             no_prompt: self.no_prompt,
+            connections: Default::default(),
             shell_opt_in: unrestricted,
             file_roots: Vec::new(),
             filesystem_authority: None,
@@ -410,6 +442,32 @@ impl Options {
         };
         if let Some((spec, base)) = selected {
             spec.validate()?;
+            prepared.connections = spec.connections.clone();
+            // Resolve trusted filesystem inputs once against the selected policy,
+            // before serializing immutable connection identities to workers.
+            for connection in prepared.connections.values_mut() {
+                if let Some(path) = connection.dsn.strip_prefix("sqlite:") {
+                    if path != ":memory:" && !Path::new(path).is_absolute() {
+                        connection.dsn = format!(
+                            "sqlite:{}",
+                            base.join(path)
+                                .to_str()
+                                .ok_or_else(|| fail("connection path is not UTF-8"))?
+                        );
+                    }
+                }
+                if let Some(config::ConnectionOption::Text(path)) =
+                    connection.options.get_mut("tlsCaFile")
+                {
+                    if !Path::new(path).is_absolute() {
+                        *path = base
+                            .join(&*path)
+                            .to_str()
+                            .ok_or_else(|| fail("connection path is not UTF-8"))?
+                            .to_owned();
+                    }
+                }
+            }
             for (entries, denying) in [(spec.entries(), false), (spec.deny.entries(), true)] {
                 for (permission, value) in entries {
                     let Some(value) = value else {
@@ -452,6 +510,17 @@ impl Options {
                 prepared.push(rule.permission, rule.deny, PreparedScope::All)?;
                 if rule.permission == Permission::Run && !rule.deny {
                     prepared.shell_opt_in = true;
+                }
+            }
+        }
+        for rule in &prepared.rules {
+            if !rule.deny {
+                if let PreparedScope::Database { name } = &rule.scope {
+                    if !prepared.connections.contains_key(name) {
+                        return Err(fail(
+                            "named db grant requires a selected trusted connection registry binding",
+                        ));
+                    }
                 }
             }
         }
@@ -508,9 +577,9 @@ fn compile_scope(
         Permission::Run => Err(fail(
             "scoped run rules require a reviewed executable launch adapter; use broad run only for explicitly trusted commands",
         )),
-        Permission::Db => Err(fail(
-            "named db rules require the trusted connection registry, which is not implemented yet",
-        )),
+        Permission::Db => Ok(PreparedScope::Database {
+            name: resource.into(),
+        }),
         _ => Err(fail("unsupported scoped permission category")),
     }
 }

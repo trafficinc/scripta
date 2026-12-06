@@ -431,10 +431,23 @@ pub(crate) fn serve(
     connection: &mut Conn,
     commands: Receiver<Message>,
     stop: Arc<AtomicBool>,
+    authority: scr_db::DatabaseAuthority,
+    permissions: scr_runtime::PermissionConfig,
 ) -> Option<SyncSender<Result<Reply, Failure>>> {
     let mut statements = BTreeMap::<u64, Statement>::new();
     let mut state = SessionState::default();
     while let Ok(message) = commands.recv() {
+        if let Err(error) = authority
+            .check()
+            .and_then(|_| permissions.require("network.connect"))
+        {
+            let _ = message.response.send(Err(Failure {
+                error,
+                fatal: true,
+                details: None,
+            }));
+            return None;
+        }
         if stop.load(Ordering::Acquire) {
             return None;
         }

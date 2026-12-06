@@ -174,6 +174,7 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
                             .min(Duration::from_millis(10)),
                     );
                 }
+                context.permissions.require("system.inspect")?;
                 system.refresh_cpu_usage();
                 let percent = f64::from(system.global_cpu_usage());
                 if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {

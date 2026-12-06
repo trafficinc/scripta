@@ -18,6 +18,7 @@ fn parse(dsn: &str, options: Value, policy: &MysqlOptions) -> NativeResult<setti
             user: "fixture-user",
             password: "private-fixture-password",
             options: &options,
+            database_name: None,
         },
         policy,
     )
@@ -446,4 +447,47 @@ fn untrusted_server_messages_cannot_echo_credentials_into_errors() {
     assert!(error.message.contains("1045"));
     drop(peer);
     drained(&count);
+}
+
+#[test]
+fn partial_network_grant_never_enters_opaque_mysql_resolver() {
+    use scr_runtime::{
+        PermissionConfig,
+        permissions::{Endpoint, Limits, Permission, PermissionManager, Policy, Rule, Scope},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut runtime_options = RuntimeOptions::default();
+    runtime_options.context.permissions = PermissionConfig::from_manager(
+        PermissionManager::new(
+            Policy::restricted(
+                vec![
+                    Rule::new(Permission::Db, Scope::All).unwrap(),
+                    Rule::new(
+                        Permission::Net,
+                        Scope::Endpoint(Endpoint::new("127.0.0.1", Some(port)).unwrap()),
+                    )
+                    .unwrap(),
+                ],
+                vec![],
+                Limits::default(),
+            )
+            .unwrap(),
+            Policy::unrestricted(),
+        )
+        .unwrap(),
+    );
+    let (mut runtime, count) = setup(MysqlOptions::default(), runtime_options);
+    fails(
+        &mut runtime,
+        &format!("mysql:host=127.0.0.1;port={port};dbname=fixture"),
+        Value::list(vec![]),
+        "PermissionError",
+    );
+    assert_eq!(count.load(Ordering::Acquire), 0);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

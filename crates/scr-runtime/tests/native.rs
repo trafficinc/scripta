@@ -295,6 +295,7 @@ fn runtime_context_exposes_metadata_env_streams_and_call_location() {
     permissions.allow_legacy("environment.read").unwrap();
     let mut runtime = Runtime::with_options(RuntimeOptions {
         context: ContextOptions {
+            database_bindings: Vec::new(),
             working_directory: PathBuf::from("/host/work"),
             script_path: Some(PathBuf::from("/host/script.scripta")),
             cli_arguments: vec![OsString::from("hello")],

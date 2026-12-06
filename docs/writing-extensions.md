@@ -203,8 +203,15 @@ Discovery metadata must describe the API actually registered.
   resolution, then bind the actual operation to that checked identity. A legacy
   `require` alone needs whole-category authority and fails for partial grants.
   Do not claim race-safe filesystem containment, peer pinning or executable
-  substitution protection from a descriptor match. Those adapters remain separate
-  work. Manager clones share execution revocation; use fork for a distinct
+  substitution protection from a descriptor match. Use the existing checked-file and network lease adapters where supported;
+  see the [adapter matrix](development.md#network-process-and-database-adapters).
+  Database extensions must compose db identity with net/read/write checks and
+  capture shared `DatabaseAuthority` for worker checkpoints. Bind names only from
+  trusted `ContextOptions.database_bindings`, never script-provided aliases.
+  Explicit ContextOptions literals need the new database_bindings field (or
+  `..Default::default()`). Driver ConnectRequest literals need database_name:
+  use None for raw DSNs and the trusted name for registry dispatch.
+  Manager clones share execution revocation; use fork for a distinct
   execution, not for in-flight workers that must observe the parent's reductions.
 - **Limits:** bound inputs, collections, buffers and outputs before growing them.
   Respect `context.max_value_bytes`, including value/key slots and payloads.

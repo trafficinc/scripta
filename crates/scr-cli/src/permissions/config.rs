@@ -89,6 +89,8 @@ fn enabled() -> bool {
 pub(crate) struct Spec {
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub connections: std::collections::BTreeMap<String, Connection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +114,7 @@ impl Default for Spec {
     fn default() -> Self {
         Self {
             enabled: true,
+            connections: Default::default(),
             read: None,
             write: None,
             net: None,
@@ -144,6 +147,16 @@ impl Spec {
     /// Structural validation only: never probe files, executables, registry entries or DNS
     /// while parsing an untrusted package manifest on an arbitrary host platform.
     pub fn validate(&self) -> Result<(), String> {
+        if self.connections.len() > super::MAX_ENTRIES {
+            return Err(fail("connection registry count exceeded"));
+        }
+        let bindings: Vec<_> = self
+            .connections
+            .iter()
+            .map(|(name, connection)| connection.binding(name))
+            .collect();
+        scr_runtime::DatabaseBinding::validate_all(&bindings)
+            .map_err(|_| fail("invalid or over-budget trusted connection registry"))?;
         if !self.enabled && self.has_rules() {
             return Err(fail(
                 "enabled=false conflicts with selective permission rules",
@@ -184,5 +197,57 @@ impl Spec {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Connection {
+    pub dsn: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub options: std::collections::BTreeMap<String, ConnectionOption>,
+}
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connection { [REDACTED] }")
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ConnectionOption {
+    Bool(bool),
+    Integer(i64),
+    Text(String),
+}
+impl Connection {
+    pub fn binding(&self, name: &str) -> scr_runtime::DatabaseBinding {
+        scr_runtime::DatabaseBinding {
+            name: name.into(),
+            dsn: self.dsn.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            options: self
+                .options
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        match v {
+                            ConnectionOption::Bool(v) => scr_runtime::DatabaseOption::Bool(*v),
+                            ConnectionOption::Integer(v) => {
+                                scr_runtime::DatabaseOption::Integer(*v)
+                            }
+                            ConnectionOption::Text(v) => {
+                                scr_runtime::DatabaseOption::Text(v.clone())
+                            }
+                        },
+                    )
+                })
+                .collect(),
+        }
     }
 }

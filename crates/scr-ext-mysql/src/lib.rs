@@ -47,12 +47,14 @@ impl Driver for MysqlDriver {
     ) -> NativeResult<Box<dyn Connection>> {
         context.check_cancelled()?;
         context.permissions.require("network.connect")?;
+        let authority = scr_db::DatabaseAuthority::capture(context, request.database_name)?;
         let config = settings::Config::parse(request, &self.options)?;
         Ok(Box::new(worker::Worker::open(
             context,
             config,
             self.options.clone(),
             &self.workers,
+            authority,
         )?))
     }
 }
