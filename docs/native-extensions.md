@@ -1,5 +1,8 @@
 # Native extension ABI prototype
 
+For native Ubuntu and Windows test procedures and evidence to retain, see
+[native extension validation](native-extension-validation.md).
+
 Scripta's native extension design uses trusted in-process shared libraries written
 in Rust or another language supporting the platform C ABI. C ABI describes the
 calling convention and layouts, not the implementation language. The initial Rust

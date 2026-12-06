@@ -557,6 +557,9 @@ Native Windows/Linux validation remains separate from tests on macOS.
 
 ## Native SDK and resource checks
 
+For step-by-step Ubuntu/Bash and Windows/PowerShell procedures, prerequisites and
+results to retain, see [native extension validation](native-extension-validation.md).
+
 ABI version 2 adds execution-scoped resources and the Rust authoring SDK. Focused
 native checks (MACOSX_DEPLOYMENT_TARGET=15.0 on macOS) are:
 
