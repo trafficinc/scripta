@@ -1367,3 +1367,52 @@ fn revoked_run_blocks_polling_but_owned_child_cleanup_still_reaps() {
     run(&mut rt, "Process::kill($child);").unwrap();
     assert!(gone(pid as u32));
 }
+
+#[test]
+fn explicit_child_env_override_requests_only_its_name_after_validation() {
+    use scr_runtime::{
+        PermissionConfig, PermissionPrompt, PermissionPromptChoice, PermissionPromptRequest,
+        permissions::{Limits, Permission, PermissionManager, Policy, Resource, Rule, Scope},
+    };
+    struct Host(std::sync::atomic::AtomicUsize);
+    impl PermissionPrompt for Host {
+        fn request(
+            &self,
+            request: &PermissionPromptRequest,
+        ) -> scr_runtime::NativeResult<PermissionPromptChoice> {
+            assert_eq!(
+                request.rule.scope(),
+                &Scope::Exact(Resource::environment("SCR_PROCESS_FIXTURE").unwrap())
+            );
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(PermissionPromptChoice::Resource)
+        }
+    }
+    let host = Arc::new(Host(std::sync::atomic::AtomicUsize::new(0)));
+    let mut options = RuntimeOptions::default();
+    options.context.permissions = PermissionConfig::from_manager(
+        PermissionManager::new(
+            Policy::restricted([Rule::all(Permission::Run)], [], Limits::default()).unwrap(),
+            Policy::unrestricted(),
+        )
+        .unwrap(),
+    )
+    .with_prompt_service(host.clone(), None);
+    let mut rt = configured_runtime(Default::default(), options);
+    error(
+        &mut rt,
+        "Process::run($program,$arguments,['env'=>['SCR_PROCESS_FIXTURE'=>1]]);",
+        "TypeError",
+    );
+    assert_eq!(host.0.load(Ordering::Relaxed), 0);
+    run(
+        &mut rt,
+        "$result=Process::run($program,$arguments,['env'=>['SCR_PROCESS_FIXTURE'=>'echo']]);",
+    )
+    .unwrap();
+    assert_eq!(host.0.load(Ordering::Relaxed), 1);
+    let Value::String(stdout) = property(&rt, "result", "stdout") else {
+        panic!("expected text");
+    };
+    assert!(stdout.contains("child stdout 世界"));
+}

@@ -1,6 +1,7 @@
 //! Host-only permission selection/configuration. No script initialization or prompts.
 mod config;
 mod flags;
+mod prompt;
 pub(crate) use config::Spec;
 use config::Value;
 pub use flags::Options;
@@ -288,8 +289,18 @@ impl Prepared {
         )
         .map_err(|_| fail("conflicting, unsupported or over-budget permission rules"))
     }
+    /// Only the foreground CLI execution owns a terminal. Worker apply() never
+    /// opens a terminal; parent/worker prompt transport is a later phase.
+    pub(crate) fn install_terminal_prompt(
+        &self,
+        options: &mut scr_runtime::RuntimeOptions,
+        script: &Path,
+    ) {
+        prompt::install(options, script, self.no_prompt);
+    }
     pub fn apply(&self, options: &mut scr_runtime::RuntimeOptions) -> Result<(), String> {
         let policy = self.policy()?;
+        options.context.permissions = options.context.permissions.clone().without_prompt_service();
         if self.mode == LaunchMode::Legacy {
             return Ok(());
         }

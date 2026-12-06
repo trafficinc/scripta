@@ -1,0 +1,6 @@
+echo "mode: " . permission_mode() . "\n";
+$requested = permission_request("env", "SCRIPTA_EXAMPLE_CONFIG");
+echo "env request: " . str($requested) . "\n";
+permission_revoke("env", "SCRIPTA_EXAMPLE_CONFIG");
+echo "after revoke: " . str(permission_check("env", "SCRIPTA_EXAMPLE_CONFIG")) . "\n";
+echo "ffi: " . str(permission_check("ffi")) . "\n";

@@ -707,7 +707,7 @@ fn perform(
             Ok(Value::Null)
         }
         Size | Modified => {
-            let info = if context.permissions.require("filesystem.read").is_ok() {
+            let info = if context.permissions.allows_legacy("filesystem.read") {
                 policy.check(context, &path, false)?;
                 metadata(&path, false)?
             } else {

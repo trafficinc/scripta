@@ -66,7 +66,7 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
                         context
                             .permissions
                             .require_host_switch("environment.read")?;
-                        let broad = context.permissions.require("environment.read").is_ok();
+                        let broad = context.permissions.allows_legacy("environment.read");
                         let mut entries = Vec::new();
                         let mut bytes = std::mem::size_of::<Value>();
                         crate::bytes::budget(context, bytes)?;
@@ -81,14 +81,13 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
                                 }
                                 continue;
                             };
-                            let allowed = context.permissions.require("environment.read").is_ok()
+                            let allowed = context.permissions.allows_legacy("environment.read")
                                 || scr_runtime::permissions::Resource::environment(name)
                                     .ok()
                                     .is_some_and(|resource| {
                                         context
                                             .permissions
-                                            .require_resource("environment.read", &resource)
-                                            .is_ok()
+                                            .allows_resource("environment.read", &resource)
                                     });
                             if !allowed {
                                 continue;
@@ -134,7 +133,7 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
                     } else {
                         "environment.read"
                     };
-                    if context.permissions.require(capability).is_err() {
+                    if !context.permissions.allows_legacy(capability) {
                         let resource =
                             scr_runtime::permissions::Resource::environment(variable.as_str())?;
                         context
@@ -180,9 +179,9 @@ pub(crate) fn allowed(
     capability: &str,
     name: &OsStr,
 ) -> bool {
-    permissions.require(capability).is_ok()
+    permissions.allows_legacy(capability)
         || name
             .to_str()
             .and_then(|name| scr_runtime::permissions::Resource::environment(name).ok())
-            .is_some_and(|resource| permissions.require_resource(capability, &resource).is_ok())
+            .is_some_and(|resource| permissions.allows_resource(capability, &resource))
 }

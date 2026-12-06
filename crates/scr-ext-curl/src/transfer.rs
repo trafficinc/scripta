@@ -333,7 +333,7 @@ impl Driver {
         }
         // Validate/authorize before changing a previous result.
         validate_url(&request.url)?;
-        if context.permissions.require("http.request").is_err()
+        if !context.permissions.allows_legacy("http.request")
             && request.headers.iter().any(|header| {
                 header
                     .split_once(':')

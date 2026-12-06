@@ -24,6 +24,8 @@ mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
 mod database_bindings;
+mod permission_prompt;
+pub use permission_prompt::{PermissionPrompt, PermissionPromptChoice, PermissionPromptRequest};
 mod environment;
 pub use database_bindings::{DatabaseBinding, DatabaseOption};
 mod error;

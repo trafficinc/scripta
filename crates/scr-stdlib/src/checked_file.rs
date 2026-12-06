@@ -135,7 +135,7 @@ impl FilesystemPolicy {
         } else {
             "filesystem.read"
         };
-        let broad = context.permissions.require(capability).is_ok();
+        let broad = context.permissions.allows_legacy(capability);
         if broad {
             self.check(context, path, writing)?;
         } else {

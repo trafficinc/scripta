@@ -121,6 +121,17 @@ impl Endpoint {
     pub fn port(&self) -> Option<u16> {
         self.port
     }
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.host == other.host && (self.port.is_none() || self.port == other.port)
+    }
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        (self.port.is_none() || other.port.is_none() || self.port == other.port)
+            && (self.host == other.host
+                || matches!(
+                    (&self.host, &other.host),
+                    (Host::Name(_), Host::Ip(_)) | (Host::Ip(_), Host::Name(_))
+                ))
+    }
     pub(crate) fn matches(&self, requested: &Self, peer: IpAddr) -> bool {
         if self.port.is_some() && self.port != requested.port {
             return false;
@@ -135,6 +146,19 @@ impl Endpoint {
             Host::Name(name) => name.len() + 2,
             Host::Ip(_) => 18,
         }
+    }
+}
+impl std::fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.host {
+            Host::Name(name) => f.write_str(name)?,
+            Host::Ip(IpAddr::V6(ip)) => write!(f, "[{ip}]")?,
+            Host::Ip(ip) => write!(f, "{ip}")?,
+        }
+        if let Some(port) = self.port {
+            write!(f, ":{port}")?;
+        }
+        Ok(())
     }
 }
 fn parse_port(port: &str) -> Result<u16, Error> {

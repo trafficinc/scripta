@@ -448,7 +448,7 @@ fn install_hooks(
             if permissions
                 .require_database(database_name.as_deref())
                 .is_err()
-                || file && permissions.require("filesystem.read").is_err()
+                || file && !permissions.allows_legacy("filesystem.read")
             {
                 denied.store(4, Ordering::Relaxed);
                 return Authorization::Deny;
@@ -474,7 +474,7 @@ fn install_hooks(
                 | Recursive => true,
                 _ => {
                     auth_writes.store(true, Ordering::Relaxed);
-                    writing && (!file || permissions.require("filesystem.write").is_ok())
+                    writing && (!file || permissions.allows_legacy("filesystem.write"))
                 }
             };
             if allowed {
@@ -504,10 +504,10 @@ fn install_hooks(
                 } else if permissions
                     .require_database(database_name.as_deref())
                     .is_err()
-                    || file && permissions.require("filesystem.read").is_err()
+                    || file && !permissions.allows_legacy("filesystem.read")
                     || file
                         && writes.load(Ordering::Relaxed)
-                        && permissions.require("filesystem.write").is_err()
+                        && !permissions.allows_legacy("filesystem.write")
                 {
                     4
                 } else if started.elapsed() >= timeout {

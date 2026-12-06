@@ -592,7 +592,7 @@ limitations below remain part of the effective policy contract.
 Test cases and web requests receive compiled, bounded startup data before script
 initialization. Policy files are not reopened for authority by workers. Each
 independent case/request has its own execution state; dynamic worker revocation
-and prompting are later work. Focused configuration checks are in CLI unit
+and parent/worker prompting are later work. Focused configuration checks are in CLI unit
 `permissions`, integration `permissions`, and the web startup policy test.
 
 
@@ -640,8 +640,9 @@ current env-name grants; per-call overrides also require that name grant.
 
 Checked files recheck shared manager authority at each chunk. File/Csv buffered
 readers check before exposing cached bytes; close/drop only releases ownership.
-Cancellation and limits remain independent of authority. New dynamic path grants
-whose roots were not prepared by the host fail closed until host root acquisition
+Cancellation and limits remain independent of authority. Host-approved dynamic path grants
+prepare additional pinned roots without replacing existing identities; externally
+added grants whose roots were not acquired still fail closed. Host root acquisition
 is implemented; revocations take effect on held descriptors. Trusted Rust hosts
 can prepare a new execution with `PermissionConfig::from_manager`/`with_manager`.
 
@@ -720,3 +721,31 @@ its native connection. PostgreSQL supports scoped net through its wire adapter.
 Owned close/drop still releases database resources after revocation. Already
 admitted kernel/native operations may finish; checks cannot undo sent packets or
 committed SQL. Live cross-process revocation propagation remains later work.
+
+
+### Permission prompt workflow
+
+Foreground run installs the trusted terminal service only after policy startup.
+Interactive stdin and stderr plus a controlling terminal are required. Answers
+come from /dev/tty or the Windows console, not the script's input stream. No-option
+execution still uses legacy automation; an explicit permission prefix selects a
+policy. `--no-prompt` disables terminal installation. Programmatic embedders use
+an injected PermissionPrompt service; arbitrary script/request data is never a
+service. Test/web workers retain noninteractive behavior until parent transport
+is implemented. Forking an execution drops its host prompt service.
+
+For example, run [permissions.scripta](../examples/permissions.scripta) with
+`scripta run --allow-sys --no-prompt examples/permissions.scripta`: its ungranted env request
+returns false without reading a response. During the legacy-default migration,
+--no-prompt alone disables prompts without selecting a restricted policy; a
+selected policy or allow/deny rule supplies that authority selection.
+`--allow-env=SCRIPTA_EXAMPLE_CONFIG`
+permits the name without revealing its value. Revocation then makes its check
+false; no request can self-grant or override that reduction. Use the
+[API reference](standard-library.md#permission-inspection-and-requests) for scope
+normalization, list schema, ceilings, terminal bounds and cancellation behavior.
+
+Validation uses deterministic injected host services and bounded local pseudo-
+terminal fixtures. No normal test waits for a human. Native Windows console and
+cross-process prompting need their own platform/phase evidence; macOS PTY success
+does not establish Windows support.

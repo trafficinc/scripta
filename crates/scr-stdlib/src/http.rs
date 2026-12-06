@@ -226,7 +226,7 @@ struct Options {
     retry: Option<conveniences::Retry>,
 }
 fn scoped_headers(context: &RuntimeContext<'_>, options: &Options) -> NativeResult<()> {
-    if context.permissions.require("http.request").is_err()
+    if !context.permissions.allows_legacy("http.request")
         && options
             .headers
             .iter()

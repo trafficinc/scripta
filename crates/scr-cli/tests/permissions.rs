@@ -300,3 +300,51 @@ fn trusted_named_database_registry_is_required_and_binding_cannot_be_replaced() 
     );
     assert!(!root.join("db.sqlite").exists());
 }
+
+#[test]
+fn permission_requests_never_treat_piped_script_input_as_host_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.scripta"),
+        "echo str(permission_request('env','SCRIPTA_PHASE6')); echo Cli::readLine();",
+    )
+    .unwrap();
+    for flags in [vec!["--allow-sys"], vec!["--allow-sys", "--no-prompt"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scripta"))
+            .current_dir(root)
+            .args(flags)
+            .arg("app.scripta")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"y\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"falsey");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Scripta permission:"));
+    }
+    fs::write(root.join("app.scripta"), "$saved='safe'; try {$saved=Env::get('SCRIPTA_PHASE6');} catch(PermissionError $e){echo 'denied';} echo $saved;").unwrap();
+    let output = run(root, &["--allow-sys", "app.scripta"], 0);
+    assert_eq!(output.stdout, b"deniedsafe");
+}
+
+#[test]
+fn reference_documents_all_permission_exports() {
+    let reference = include_str!("../../../docs/standard-library.md");
+    for name in [
+        "permission_check",
+        "permission_request",
+        "permission_revoke",
+        "permission_list",
+        "permission_mode",
+    ] {
+        assert!(reference.contains(&format!("{name}(")), "{name}");
+    }
+}

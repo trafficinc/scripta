@@ -177,6 +177,9 @@ pub fn main() -> ExitCode {
         eprintln!("error[E0001]: {error}");
         return ExitCode::from(2);
     }
+    if !check_only {
+        prepared_permissions.install_terminal_prompt(&mut options, &path);
+    }
     let path = path.to_string_lossy();
     let result = if check_only {
         pipeline::check(&source).map(|()| 0).map_err(|errors| {

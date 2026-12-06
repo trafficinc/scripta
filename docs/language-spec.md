@@ -615,8 +615,11 @@ operation. Foreign loading grants remain unsupported.
 Current runtime and CLI defaults still use permissive legacy automation, with
 shell opt-in. Explicit CLI permission options and selected policy files install
 an execution policy before evaluation; see [permission configuration](development.md#permission-configuration).
-No script `permission_*` functions, prompts or restricted-default cutover are
-introduced at this stage. Native file protection covers only the supported scoped
+The five [permission functions](standard-library.md#permission-inspection-and-requests)
+use normal native registration with strict signatures. Inspection never performs
+protected I/O; requests can succeed only with existing or external host authority,
+and revocations only reduce access. Foreground CLI prompts require a real trusted
+terminal. Default cutover and parent/worker prompt transport remain later work. Native file protection covers only the supported scoped
 operations described in the adapter matrix. It is not an OS sandbox
 for arbitrary trusted Rust extensions or child processes. See
 [host configuration](standard-library.md#runtime-context-and-errors).

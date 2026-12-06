@@ -306,3 +306,25 @@ identity metadata for trusted worker validation. `require_host_switch` checks a
 legacy switch only and grants no resource authority; resource adapters must still
 perform manager checks. Native alias/Unicode restrictions are documented in the
 [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
+
+
+## Trusted permission prompts
+
+`PermissionConfig::with_prompt_service(Arc<dyn PermissionPrompt>, cancellation)`
+installs an explicitly trusted authorization handler. Its request contains only a
+bounded normalized Rule and operation label; it must not synthesize approvals
+from script stdin, subprocess pipes, requests or package metadata. The handler
+may return Resource, Category or Deny, or propagate Interrupted on cancellation.
+It must not recursively request through the same service. Never print credentials
+or raw unescaped request strings. Native require/require_resource can consult the
+service only for missing authority; immutable ceilings, denies and reductions win.
+The pure allows_legacy/allows_resource/check_permission predicates are for branch
+selection and collection filtering: they never prompt or perform protected I/O.
+Do not use a predicate snapshot as the final authorization for later effects.
+
+Cloning retains one execution's service; fork and with_manager drop it. CLI
+worker policy installation also clears it. Cross-process parent authorization is
+not implemented by passing a callback or copying a grant snapshot. Unix file
+approval acquires safe roots before publishing a grant; roots retained by earlier
+handles are never replaced. A missing/unsupported file anchor fails closed. See
+[permission APIs and limits](standard-library.md#permission-inspection-and-requests).

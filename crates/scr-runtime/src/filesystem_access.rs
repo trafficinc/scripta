@@ -5,7 +5,7 @@ use crate::{NativeError, NativeResult, PermissionConfig};
 use scr_permissions::{Operation, PathResource, SecurityMode};
 use scr_permissions::{Permission, PermissionManager, Resource, Scope};
 #[cfg(unix)]
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -38,7 +38,7 @@ struct Anchor {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FileAuthority {
     #[cfg(unix)]
-    anchors: Arc<Vec<Anchor>>,
+    anchors: Arc<RwLock<Vec<Arc<Anchor>>>>,
     unavailable: bool,
 }
 impl FileAuthority {
@@ -47,11 +47,11 @@ impl FileAuthority {
         {
             match Self::prepare_unix(manager) {
                 Ok(anchors) => Self {
-                    anchors: Arc::new(anchors),
+                    anchors: Arc::new(RwLock::new(anchors.into_iter().map(Arc::new).collect())),
                     unavailable: false,
                 },
                 Err(_) => Self {
-                    anchors: Arc::new(Vec::new()),
+                    anchors: Arc::new(RwLock::new(Vec::new())),
                     unavailable: true,
                 },
             }
@@ -60,6 +60,52 @@ impl FileAuthority {
         {
             let _ = manager;
             Self::default()
+        }
+    }
+    pub(crate) fn acquire_rule(&self, rule: &scr_permissions::Rule) -> NativeResult<()> {
+        #[cfg(unix)]
+        {
+            if self.unavailable {
+                return Err(denied());
+            }
+            let mut path = match rule.scope() {
+                Scope::All => PathBuf::from("/"),
+                Scope::Tree(path) => path.as_path().to_owned(),
+                Scope::Exact(Resource::Path(path)) => {
+                    path.as_path().parent().ok_or_else(denied)?.to_owned()
+                }
+                _ => return Ok(()),
+            };
+            {
+                let anchors = self.anchors.read().map_err(|_| denied())?;
+                if anchors.iter().any(|anchor| path.starts_with(&anchor.path)) {
+                    return Ok(());
+                }
+            }
+            let directory = loop {
+                match directory(&path) {
+                    Ok(directory) => break directory,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && path.pop() => {}
+                    Err(error) => return Err(io_error(error)),
+                }
+            };
+            let mut anchors = self.anchors.write().map_err(|_| denied())?;
+            if !anchors.iter().any(|anchor| path.starts_with(&anchor.path)) {
+                if anchors.len() >= 4096 {
+                    return Err(NativeError::new(
+                        "ResourceLimitError",
+                        "filesystem anchor limit exceeded",
+                    ));
+                }
+                anchors.push(Arc::new(Anchor { path, directory }));
+                anchors.sort_by_key(|anchor| std::cmp::Reverse(anchor.path.components().count()));
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = rule;
+            Ok(())
         }
     }
     #[cfg(unix)]
@@ -131,6 +177,8 @@ impl PermissionConfig {
             use std::os::unix::fs::MetadataExt;
             self.file_authority
                 .anchors
+                .read()
+                .map_err(|_| denied())?
                 .iter()
                 .map(|anchor| {
                     let metadata = anchor.directory.metadata().map_err(io_error)?;
@@ -216,13 +264,24 @@ impl PermissionConfig {
         capability: &str,
         resource: &Resource,
     ) -> NativeResult<()> {
-        let Resource::Path(path) = resource else {
+        if !matches!(resource, Resource::Path(_)) {
             return Err(denied());
-        };
+        }
         let permission = match capability {
             "filesystem.read" => Permission::Read,
             "filesystem.write" => Permission::Write,
             _ => return Err(denied()),
+        };
+        self.check_filesystem_aliases(permission, resource)?;
+        self.require_resource(capability, resource)
+    }
+    pub(crate) fn check_filesystem_aliases(
+        &self,
+        permission: Permission,
+        resource: &Resource,
+    ) -> NativeResult<()> {
+        let Resource::Path(path) = resource else {
+            return Err(denied());
         };
         let snapshot = self.manager().snapshot()?;
         for rule in snapshot
@@ -250,7 +309,7 @@ impl PermissionConfig {
                 return Err(denied());
             }
         }
-        self.require_resource(capability, resource)
+        Ok(())
     }
 }
 
@@ -268,7 +327,7 @@ impl PermissionConfig {
         #[cfg(unix)]
         {
             use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
-            if self.file_authority.unavailable || self.file_authority.anchors.is_empty() {
+            if self.file_authority.unavailable {
                 return Err(denied());
             }
             let text = path.to_str().ok_or_else(denied)?;
@@ -294,8 +353,11 @@ impl PermissionConfig {
             let anchor = self
                 .file_authority
                 .anchors
+                .read()
+                .map_err(|_| denied())?
                 .iter()
                 .find(|a| parent.starts_with(&a.path))
+                .cloned()
                 .ok_or_else(denied)?;
             let relative = parent.strip_prefix(&anchor.path).map_err(|_| denied())?;
             let directory = descend(&anchor.directory, relative).map_err(io_error)?;

@@ -102,6 +102,41 @@ impl PermissionManager {
             Decision::PromptRequired
         }
     }
+    /// Inspect an entire requested scope, including wildcard ports/trees, without
+    /// performing its operation. Any overlapping exclusion prevents a true result.
+    pub fn authorize_rule(&self, requested: &Rule) -> Decision {
+        let Ok(state) = self.0.state.read() else {
+            return Decision::Denied(DenialReason::Unavailable);
+        };
+        if state.unavailable {
+            return Decision::Denied(DenialReason::Unavailable);
+        }
+        if requested.permission() == Permission::Ffi {
+            return Decision::Denied(DenialReason::Unsupported);
+        }
+        if !self.0.ceiling.decide_rule(requested).is_allowed() {
+            return Decision::Denied(DenialReason::HostCeiling);
+        }
+        if self
+            .0
+            .policy
+            .denies
+            .iter()
+            .any(|rule| rule.overlaps(requested))
+        {
+            return Decision::Denied(DenialReason::ExplicitDeny);
+        }
+        if state.revoked.iter().any(|rule| rule.overlaps(requested)) {
+            return Decision::Denied(DenialReason::Revoked);
+        }
+        if self.0.policy.decide_rule(requested).is_allowed()
+            || state.grants.iter().any(|rule| rule.covers(requested))
+        {
+            Decision::Allowed
+        } else {
+            Decision::PromptRequired
+        }
+    }
     pub fn mode(&self) -> Result<SecurityMode, Error> {
         let state = self.0.state.read().map_err(|_| Error::Unavailable)?;
         if state.unavailable {

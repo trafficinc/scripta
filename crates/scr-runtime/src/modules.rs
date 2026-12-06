@@ -136,8 +136,7 @@ impl Runtime {
                     .options
                     .context
                     .permissions
-                    .require("filesystem.read")
-                    .is_ok();
+                    .allows_legacy("filesystem.read");
                 if value.is_empty() || value.contains('\0') || value.contains("://") {
                     return Err(NativeError::new(
                         "ModuleError",

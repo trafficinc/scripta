@@ -198,16 +198,6 @@ fn options<'a>(
                             return Err(type_error("environment override names must be strings"));
                         };
                         environment::name(name)?;
-                        if !environment::allowed(
-                            context.permissions,
-                            "environment.write",
-                            std::ffi::OsStr::new(name.as_str()),
-                        ) {
-                            return Err(NativeError::new(
-                                "PermissionError",
-                                "environment override is not authorized",
-                            ));
-                        }
                         let key = environment::key(&result.environment, name);
                         result.overrides.push(key.clone());
                         match value {
@@ -255,6 +245,17 @@ fn options<'a>(
             "InputLimitError",
             "stdin payload exceeds configured limit",
         ));
+    }
+    if !context.permissions.allows_legacy("environment.write") {
+        for name in &result.overrides {
+            let name = name
+                .to_str()
+                .ok_or_else(|| type_error("environment name must be UTF-8"))?;
+            context.permissions.require_resource(
+                "environment.write",
+                &scr_runtime::permissions::Resource::environment(name)?,
+            )?;
+        }
     }
     Ok((result, input))
 }
@@ -786,7 +787,7 @@ fn launch(
     // child that has no environment grant. Broad run remains external-code trust;
     // scoped launch has no reviewed portable identity adapter and stays denied.
     let executable = if executable.components().count() == 1
-        && context.permissions.require("environment.read").is_err()
+        && !context.permissions.allows_legacy("environment.read")
     {
         let path = context
             .environment

@@ -892,3 +892,9 @@ requests; a newly spawned replacement worker must validate them again. The
 supervisor retains its original root handles to prevent inode reuse.
 Scoped operations and case/symlink limits follow the
 [filesystem adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
+
+
+Permission inspection/revocation functions are available in workers, but workers
+have no terminal authorization service. An ungranted permission_request returns
+false; it never reads HTTP body/input as approval. Parent prompt transport and
+live cross-process reductions remain separate later work.

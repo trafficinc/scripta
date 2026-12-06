@@ -68,6 +68,32 @@ impl Rule {
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
+    /// Pure scope containment; no filesystem or DNS probes.
+    pub fn covers(&self, other: &Self) -> bool {
+        if self.permission != other.permission {
+            return false;
+        }
+        match (&self.scope, &other.scope) {
+            (Scope::All, _) => true,
+            (Scope::Exact(a), Scope::Exact(b)) => a == b,
+            (Scope::Tree(a), Scope::Tree(b) | Scope::Exact(Resource::Path(b))) => {
+                b.as_path().starts_with(a.as_path())
+            }
+            (Scope::Endpoint(a), Scope::Endpoint(b)) => a.covers(b),
+            _ => false,
+        }
+    }
+    /// Whether any operation could match both scopes. A named endpoint may
+    /// resolve to an IP scope; inspection must not resolve DNS to guess otherwise.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        if self.permission != other.permission {
+            return false;
+        }
+        match (&self.scope, &other.scope) {
+            (Scope::Endpoint(a), Scope::Endpoint(b)) => a.overlaps(b),
+            _ => self.covers(other) || other.covers(self),
+        }
+    }
     pub(crate) fn resource_bytes(&self) -> usize {
         match &self.scope {
             Scope::All => 0,
@@ -231,6 +257,20 @@ impl Policy {
                 rule.matches(operation)
             }
         })
+    }
+    pub(crate) fn decide_rule(&self, requested: &Rule) -> Decision {
+        if requested.permission == Permission::Ffi {
+            return Decision::Denied(DenialReason::Unsupported);
+        }
+        if self.denies.iter().any(|rule| rule.overlaps(requested)) {
+            Decision::Denied(DenialReason::ExplicitDeny)
+        } else if self.mode == SecurityMode::Unrestricted
+            || self.grants.iter().any(|rule| rule.covers(requested))
+        {
+            Decision::Allowed
+        } else {
+            Decision::PromptRequired
+        }
     }
     pub fn decide(&self, operation: Operation<'_>) -> Decision {
         if operation.permission == Permission::Ffi {

@@ -201,3 +201,16 @@ compiled policy in its bounded private frame. Child processes inherit filtered
 environments and retain owned cleanup after reductions. Unsupported native
 identity/VFS/resolver surfaces fail closed for partial grants; see the
 [adapter matrix](development.md#network-process-and-database-adapters).
+
+
+Permission prompting is a runtime host interface, independent of the pure policy
+crate. Only absent authority reaches a configured PermissionPrompt; denied and
+already allowed checks do not. Per-execution gates serialize/debounce requests,
+while generation-conditional grants reject stale approvals. Native allowed paths
+avoid prompt allocations. The CLI foreground owns its terminal service; worker
+startup explicitly clears services rather than serializing them. Script-facing
+inspection uses pure rule containment/intersection (including wildcard ports and
+possible name/IP overlaps), never DNS/filesystem resolution. The standard library
+registers the five script functions through the public native interface. Unix
+host-approved file scopes add pinned anchors while preserving earlier identities;
+forks share handle identities but not host authorization services.

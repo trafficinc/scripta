@@ -1034,7 +1034,9 @@ manager. `PermissionManager::new(policy, ceiling)` returns a Result and rejects
 startup rules exceeding the lower policy/host budgets before execution. An old `require("filesystem.read")` requires full read-category authority,
 so a scoped grant alone cannot authorize an operation that lacks a resource check.
 `require_resource(capability, resource)` checks the narrow host switch and current
-manager decision without I/O or prompts. A descriptor match does not bind an OS
+manager decision, consulting an optional trusted host service only when authority
+is absent. Without that service it fails closed. `allows_legacy`, `allows_resource`
+and `check_permission` are pure snapshot predicates and never prompt. A descriptor match does not bind an OS
 handle; trusted adapters must still enforce actual path/peer/executable identity.
 
 Manager clones share one execution's grants, monotonic revocations and generation.
@@ -1047,8 +1049,9 @@ policy. Every facade check continues to consult those switches.
 
 The pure manager distinguishes allowed, absent authority (`PromptRequired`) and
 explicit denial; it never opens a terminal or grants script requests. The CLI supports explicit prefix flags and trusted policy TOML; see
-[permission configuration](development.md#permission-configuration). Script permission
-functions, prompts and the restricted-default migration are still pending.
+[permission configuration](development.md#permission-configuration). The five script permission functions and foreground CLI terminal prompts are
+available; restricted-default migration and parent/worker prompt transport remain
+pending.
 Supported file, environment, outbound network and named database operations use
 scoped adapters; other operations fail closed for partial grants. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
 See also [network/process/database adapters](development.md#network-process-and-database-adapters),
@@ -1078,6 +1081,71 @@ Hosts may opt into writable properties by implementing the setter. Script
 classes and interfaces are separate runtime types: a native object's `type_name`
 does not establish conformance to a script interface. See [objects](objects.md).
 
+
+## Permission inspection and requests
+
+These functions inspect this execution's policy. They do not add syntax or grant
+permission merely because a script asks. Defaults still retain legacy automation
+until the later restricted-default migration.
+
+| Function | Behavior |
+| --- | --- |
+| `permission_check(category: string, resource: string optional): bool` | Snapshot check without prompts, filesystem probes, DNS, registry lookup or protected I/O. Category-only true requires the whole category, with no exclusions. |
+| `permission_request(category: string, resource: string optional): bool` | Already allowed returns true; absent authority asks an installed trusted host service. Denied, unavailable or declined requests return false. No resource requests the category. |
+| `permission_revoke(category: string, resource: string optional): null` | Monotonically reduces this execution, including startup/unrestricted grants. It cannot erase denies or host ceilings. |
+| `permission_list(): map` | Bounded policy descriptors: mode, grants, denies and ceiling. Each descriptor has category, scope, resource and source. No credentials, DSNs, environment values or executable identity tokens. |
+| `permission_mode(): string` | restricted when no grants survive; selective for restricted authority with grants; unrestricted for the explicit unrestricted mode within host ceilings. |
+
+Categories are exactly read/write/net/env/run/db/sys/ffi. Unknown categories,
+wrong signatures, malformed resources and unsupported scoped run/sys/ffi inputs
+raise TypeError. Cancellation raises Interrupted. Resource/inspection output
+limits remain fatal ResourceLimitError failures. FFI check/request returns false;
+it cannot install a loader. Availability of a native feature, legacy host switch,
+filesystem adapter or named DB binding is separate from the policy descriptor.
+A true snapshot is never an authorization token: native operations recheck.
+
+Read/write resources resolve lexically against runtime cwd, require normalized
+absolute paths without `..`, and never call exists/canonicalize. A trailing
+separator explicitly requests/checks a directory tree; otherwise the scope is
+exact, even for a directory name. Net resources use IDNA-normalized host or
+host:port (bracket IPv6); URLs, credentials, queries, wildcards and ranges are
+invalid. Omitting a port asks about all ports. IP exclusions conservatively make
+a named endpoint check false because inspection cannot resolve DNS to prove a
+peer is outside an exclusion. Env resources are variable names; db resources are
+strict trusted registry names, never DSNs.
+
+`permission_list()` returns raw bounded descriptors with provenance: startup and
+execution grants, startup denies and revocations, plus the immutable ceiling's
+mode/grants/denies. Unrestricted startup authority is represented by implicit
+category grants. Intersect all layers; a retained grant record does not override
+an exclusion. This format is descriptive and cannot be passed back as authority.
+
+The CLI enables prompts only for foreground execution with interactive stdin and
+stderr plus a real terminal. --no-prompt alone retains the current legacy policy;
+select a policy or allow/deny rule to test absent authority. It reads a separate /dev/tty (Unix) or CONIN$ (Windows),
+never script stdin, pipes, request data or test output. `--no-prompt`, explicit
+denies, ceilings, EOF and cancellation prevent authorization. Choices y/a/n allow
+the requested scope, allow its category within the policy/host restrictions, or
+decline. Decisions last only for this execution. Repeated declines are debounced;
+at most 64 distinct declined scopes are retained, after which new prompts fail
+closed. Declining a category request preserves existing narrower grants. A later
+independent host grant can cover a declined request. Prompt text escapes controls,
+quotes/escapes resource text and never includes env values, DSNs or args. If the
+exact escaped resource cannot fit its 1024-character display, the CLI declines
+without presenting a truncated approval target.
+
+An optional trusted Rust `PermissionPrompt` service returns
+`PermissionPromptChoice::{Resource,Category,Deny}` from a `PermissionPromptRequest`.
+Install it with `PermissionConfig::with_prompt_service(service, cancellation)`;
+no service is installed by default in embedders. Clones share one execution's
+serialized service/declines, but fork/with_manager drop the service. Delayed
+approval is rejected across a generation change; manager locks are never held
+while waiting on host I/O. Unix file approvals pin new directory handles before
+grant publication and preserve existing pinned identities. Terminal reads use at
+most one host reader thread; cancellation promptly stops waiting/granting even
+if an OS read must remain until newline/EOF. Foreground CLI exit releases it.
+Test/web subprocess workers currently have no prompt transport and never open
+terminals. See [host workflow](development.md#permission-prompt-workflow).
 
 ## Filesystem and paths
 

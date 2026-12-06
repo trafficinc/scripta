@@ -118,6 +118,7 @@ pub type NativeResult<T = Value> = Result<T, NativeError>;
 #[derive(Debug, Clone)]
 pub struct PermissionConfig {
     manager: scr_permissions::PermissionManager,
+    pub(crate) prompt: Option<std::sync::Arc<crate::permission_prompt::PromptState>>,
     legacy: BTreeSet<&'static str>,
     pub(crate) file_authority: crate::filesystem_access::FileAuthority,
 }
@@ -169,6 +170,7 @@ impl PermissionConfig {
         Self {
             file_authority: crate::filesystem_access::FileAuthority::prepare(&manager),
             manager,
+            prompt: None,
             legacy: LEGACY_AUTOMATION.iter().copied().collect(),
         }
     }
@@ -176,6 +178,7 @@ impl PermissionConfig {
     pub fn deny_all() -> Self {
         Self {
             manager: scr_permissions::PermissionManager::default(),
+            prompt: None,
             legacy: BTreeSet::new(),
             file_authority: Default::default(),
         }
@@ -189,6 +192,7 @@ impl PermissionConfig {
         Self {
             file_authority: crate::filesystem_access::FileAuthority::prepare(&manager),
             manager,
+            prompt: None,
             legacy: self.legacy.clone(),
         }
     }
@@ -197,6 +201,7 @@ impl PermissionConfig {
     pub fn fork(&self) -> NativeResult<Self> {
         Ok(Self {
             manager: self.manager.fork()?,
+            prompt: None,
             legacy: self.legacy.clone(),
             file_authority: self.file_authority.clone(),
         })
@@ -214,18 +219,27 @@ impl PermissionConfig {
         self.legacy.clear();
     }
     pub fn allows_legacy(&self, capability: &str) -> bool {
-        self.require(capability).is_ok()
+        self.legacy_category(capability).is_ok_and(|category| {
+            category.is_none_or(|p| {
+                self.manager
+                    .authorize(scr_permissions::Operation::category(p))
+                    .is_allowed()
+            })
+        })
+    }
+    pub fn allows_resource(&self, capability: &str, resource: &scr_permissions::Resource) -> bool {
+        self.legacy_category(capability)
+            .ok()
+            .flatten()
+            .and_then(|p| scr_permissions::Operation::resource(p, resource).ok())
+            .is_some_and(|op| self.manager.authorize(op).is_allowed())
     }
     /// Legacy checks require whole-category authority. A scoped grant cannot make
     /// an unmediated operation succeed without knowing its actual resource.
     pub fn require(&self, capability: &str) -> NativeResult<()> {
         let category = self.legacy_category(capability)?;
         if let Some(category) = category {
-            self.require_decision(
-                category,
-                self.manager
-                    .authorize(scr_permissions::Operation::category(category)),
-            )?;
+            self.authorize_native(category, None, capability)?;
         }
         Ok(())
     }
@@ -233,19 +247,15 @@ impl PermissionConfig {
     /// resources must come from a trusted host binding, never a script DSN label.
     pub fn require_database(&self, name: Option<&str>) -> NativeResult<()> {
         let resource = name.map(scr_permissions::Resource::database).transpose()?;
-        let operation = match &resource {
-            Some(resource) => {
-                scr_permissions::Operation::resource(scr_permissions::Permission::Db, resource)?
-            }
-            None => scr_permissions::Operation::category(scr_permissions::Permission::Db),
-        };
-        self.require_decision(
+        self.authorize_native(
             scr_permissions::Permission::Db,
-            self.manager.authorize(operation),
+            resource.as_ref(),
+            "database",
         )
     }
     /// Resource adapters must still bind the decision to the actual OS identity.
-    /// This API performs no I/O and never prompts.
+    /// Missing authority may consult the explicitly installed trusted host service.
+    /// Without one this fails closed; allows_resource is the non-prompting predicate.
     pub fn require_resource(
         &self,
         capability: &str,
@@ -254,8 +264,7 @@ impl PermissionConfig {
         let category = self.legacy_category(capability)?.ok_or_else(|| {
             NativeError::type_error("native capability does not accept a resource")
         })?;
-        let operation = scr_permissions::Operation::resource(category, resource)?;
-        self.require_decision(category, self.manager.authorize(operation))
+        self.authorize_native(category, Some(resource), capability)
     }
     /// Check only the immutable native host switch before filtering a collection.
     /// This does not authorize any resource; callers must also check every entry.
@@ -279,20 +288,6 @@ impl PermissionConfig {
             ));
         }
         Ok(category)
-    }
-    fn require_decision(
-        &self,
-        category: scr_permissions::Permission,
-        decision: scr_permissions::Decision,
-    ) -> NativeResult<()> {
-        if decision.is_allowed() {
-            Ok(())
-        } else {
-            Err(NativeError::new(
-                "PermissionError",
-                format!("permission denied: {category}"),
-            ))
-        }
     }
 }
 fn legacy_capability(
@@ -427,7 +422,7 @@ impl RuntimeContext<'_> {
     pub fn env(&self, name: impl AsRef<OsStr>) -> NativeResult<Option<&OsStr>> {
         self.check_cancelled()?;
         let name = name.as_ref();
-        if self.permissions.require("environment.read").is_err() {
+        if !self.permissions.allows_legacy("environment.read") {
             let text = name.to_str().ok_or_else(|| {
                 NativeError::new("EncodingError", "environment name is not UTF-8")
             })?;
