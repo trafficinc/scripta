@@ -224,7 +224,7 @@ out tree. Git submodules are not fetched.
 
 ## Native extension requirements
 
-Applications and libraries can declare required compiled extensions in an optional
+Applications and libraries can declare required compiled or globally configured native extensions in an optional
 top-level table, independently of script `[dependencies]`:
 
 ```toml
@@ -248,7 +248,9 @@ with `curl = { version = "^0.2", capabilities = ["easy", "multi"] }` inside
 `[extensions]`. Its script package requirements do not install libcurl or rebuild
 the executable.
 A script library named mysql does not supply the compiled mysql connector. Use a
-compatible executable or register the connector in an embedding host. See
+compatible executable, explicitly enable an installed compatible library through
+[scripta.ini version 2](configuration.md#schema-version-2-installed-native-extensions),
+or register the connector in an embedding host. See
 [database builds and discovery](database-connectors.md#building-and-identifying-mysql-support).
 These requirements do not grant permissions or establish database connectivity,
 credentials, server-version compatibility or SQL privileges.

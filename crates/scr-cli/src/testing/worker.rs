@@ -47,10 +47,16 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
     {
         return Err("invalid test worker request".into());
     }
+    request.native.validate()?;
+    crate::extensions::validate_configured(&request.native.extensions)
+        .map_err(|e| e.to_string())?;
+    let configured = std::sync::Arc::new(request.native.extensions);
+    let loaded = scr_extension_host::LoadedExtensions::load(&configured, &None)
+        .map_err(|e| e.to_string())?;
     let limits = crate::entry::limits()?;
     let source =
         crate::entry::read_source(path, limits.max_source_bytes).map_err(|e| e.to_string())?;
-    crate::packages::check_execution(path.parent().unwrap_or(directory))
+    crate::packages::preflight_configured(path.parent().unwrap_or(directory), &None, &configured)
         .map_err(|e| e.to_string())?;
     let mut runtime = Runtime::with_options(RuntimeOptions {
         context: ContextOptions {
@@ -61,22 +67,22 @@ fn run(request_path: &Path, path: &Path, directory: &Path) -> Result<WorkerResul
         ..limits
     });
     runtime.set_input_stream(std::io::empty());
-    runtime.set_module_resolver(|base, name| {
-        crate::packages::resolve(base, name)
-            .map_err(|e| scr_runtime::NativeError::new("PackageError", e.to_string()))
+    let resolve_configured = configured.clone();
+    runtime.set_module_resolver(move |base, name| {
+        crate::packages::resolve_configured(base, name, &None, &resolve_configured)
     });
     scr_stdlib::register_with_options(
         &mut runtime,
         scr_stdlib::StdlibOptions {
-            mail: request.mail,
+            mail: request.native.mail,
             ..Default::default()
         },
     )
     .map_err(|e| e.to_string())?;
     crate::extensions::register(&mut runtime).map_err(|e| e.to_string())?;
-    runtime.add_module_policy(|path| {
-        crate::packages::check_execution(path.parent().unwrap_or(path))
-            .map_err(|error| scr_runtime::NativeError::new("PackageError", error.to_string()))
+    loaded.register(&mut runtime).map_err(|e| e.to_string())?;
+    runtime.add_module_policy(move |path| {
+        crate::packages::preflight_configured(path.parent().unwrap_or(path), &None, &configured)
     });
     let state = Rc::new(RefCell::new(assertions::State::default()));
     assertions::register(&mut runtime, state.clone(), directory.join("tmp"))?;

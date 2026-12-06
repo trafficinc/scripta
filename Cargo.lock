@@ -1773,6 +1773,7 @@ dependencies = [
  "scr-ext-mysql",
  "scr-ext-postgres",
  "scr-ext-sqlite",
+ "scr-extension-host",
  "scr-lexer",
  "scr-parser",
  "scr-runtime",
@@ -1856,7 +1857,23 @@ dependencies = [
  "scr-lexer",
  "scr-parser",
  "scr-runtime",
+ "serde_json",
+ "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "scr-extension-host"
+version = "0.2.2"
+dependencies = [
+ "scr-extension-ffi",
+ "scr-runtime",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -1959,6 +1976,7 @@ dependencies = [
  "mime",
  "multer",
  "scr-ast",
+ "scr-extension-host",
  "scr-lexer",
  "scr-parser",
  "scr-runtime",

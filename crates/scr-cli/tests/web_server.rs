@@ -6,6 +6,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "support/native_extension.rs"]
+mod native_fixture;
 struct Server {
     child: Child,
     directory: tempfile::TempDir,
@@ -3149,5 +3151,76 @@ fn mail_snapshot_survives_config_deletion_worker_recycling_and_watch_without_cha
         let (status, _, body) = server.request("GET", "/", b"", "text/plain");
         assert_eq!(status, 200);
         assert_eq!(body, b"host-blocked");
+    }
+}
+
+#[test]
+fn native_extensions_survive_config_deletion_recycling_and_watch_with_request_local_state() {
+    let native = tempfile::tempdir().unwrap();
+    let directory = native_fixture::install(native.path(), "\n");
+    let ini = native_fixture::ini(&native.path().join("extensions").to_string_lossy());
+    let source = "echo Greeting::hello('web') . ':' . str(Greeting::next());";
+    let server = Server::start_files_global(
+        source,
+        None,
+        &[
+            "--worker-max-requests",
+            "1",
+            "--watch",
+            "--watch-debounce-ms",
+            "50",
+            "--log-format",
+            "json",
+        ],
+        &[("native.ini", &ini)],
+        Some("native.ini"),
+    );
+    fs::remove_file(server.directory.path().join("native.ini")).unwrap();
+    fs::remove_file(directory.join("extension.toml")).unwrap();
+    for _ in 0..3 {
+        let (status, _, body) = server.request("GET", "/", b"", "text/plain");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"Welcome, web!:1");
+    }
+    fs::write(
+        server.directory.path().join("app.scripta"),
+        "echo Greeting::hello('changed') . ':' . str(Greeting::next());",
+    )
+    .unwrap();
+    // Requests issued during a draining generation retain their old deadlines;
+    // inspect the new generation only once its readiness handshake completes.
+    wait_event(&server, |event| event["event"] == "reload_ready");
+    let (status, _, body) = server.request("GET", "/", b"", "text/plain");
+    assert_eq!(status, 200);
+    assert_eq!(body, b"Welcome, changed!:1");
+}
+
+#[test]
+fn native_digest_resources_are_request_local_in_reused_and_recycled_workers() {
+    let native = tempfile::tempdir().unwrap();
+    let directory = native_fixture::install_digest(native.path(), "\n");
+    let ini = fs::read_to_string(native.path().join("machine.ini"))
+        .unwrap()
+        .replace(
+            "directory=extensions",
+            &format!("directory={}", native.path().join("extensions").display()),
+        );
+    let source = "$hash=Digest::create();Digest::update($hash,Bytes::encodeUtf8('abc'));echo str(Digest::active()) . ':' . Digest::finish($hash) . ':' . str(Digest::active());";
+    let server = Server::start_files_global(
+        source,
+        None,
+        &["--worker-max-requests", "2"],
+        &[("native.ini", &ini)],
+        Some("native.ini"),
+    );
+    fs::remove_file(server.directory.path().join("native.ini")).unwrap();
+    fs::remove_file(directory.join("extension.toml")).unwrap();
+    for _ in 0..4 {
+        let (status, _, body) = server.request("GET", "/", b"", "text/plain");
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            b"1:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad:0"
+        );
     }
 }

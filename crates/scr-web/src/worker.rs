@@ -190,6 +190,10 @@ pub fn run_worker(
     ] {
         options.context.permissions.allowed.remove(permission);
     }
+    // Validate host registration and initialization before reporting readiness.
+    let mut startup = Runtime::with_options(options.clone());
+    register(&mut startup)?;
+    drop(startup);
     write_frame(&mut *protocol.borrow_mut(), b"ready")?;
     drop(input);
     // A separate pipe reader observes parent death even while script/native code

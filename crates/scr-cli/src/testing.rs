@@ -120,7 +120,7 @@ struct Case {
 struct WorkerRequest {
     name: String,
     max_output_bytes: usize,
-    mail: scr_stdlib::mail::MailConfig,
+    native: crate::global_config::NativeSettings,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +239,7 @@ fn run_case(
     root: &Path,
     config: &TestConfig,
     interrupted: &AtomicBool,
-    mail: &scr_stdlib::mail::MailConfig,
+    native: &crate::global_config::NativeSettings,
 ) -> Result<CaseResult, String> {
     let start = Instant::now();
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -250,7 +250,7 @@ fn run_case(
         serde_json::to_vec(&WorkerRequest {
             name: case.name.clone(),
             max_output_bytes: config.max_output_bytes,
-            mail: mail.clone(),
+            native: native.clone(),
         })
         .map_err(|e| e.to_string())?,
     )
@@ -349,12 +349,15 @@ fn run_case(
     })
 }
 
-pub(crate) fn launch(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> ExitCode {
+pub(crate) fn launch(
+    args: Vec<OsString>,
+    native: crate::global_config::NativeSettings,
+) -> ExitCode {
     // Preserve JSON framing even for option/discovery errors.
     let wants_json = args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json");
-    match run(args, mail) {
+    match run(args, native) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             let error = redact(&error);
@@ -371,7 +374,7 @@ pub(crate) fn launch(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) ->
     }
 }
 
-fn run(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> Result<u8, String> {
+fn run(args: Vec<OsString>, native: crate::global_config::NativeSettings) -> Result<u8, String> {
     let options = Options::parse(args)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let (root, config) = crate::packages::test_configuration(&cwd).map_err(|e| e.to_string())?;
@@ -391,7 +394,10 @@ fn run(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> Result<u8, St
         }
         return Ok(0);
     }
-    crate::packages::check_execution(&root).map_err(|e| e.to_string())?;
+    crate::extensions::with_configured(&native.extensions, |catalog| {
+        crate::packages::check_execution_with_extensions(&root, catalog)
+    })
+    .map_err(|e| e.to_string())?;
     let interrupted = Arc::new(AtomicBool::new(false));
     let flag = interrupted.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())?;
@@ -402,7 +408,7 @@ fn run(args: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> Result<u8, St
         if interrupted.load(Ordering::Relaxed) {
             break;
         }
-        let mut result = run_case(&case, &root, &config, &interrupted, &mail)?;
+        let mut result = run_case(&case, &root, &config, &interrupted, &native)?;
         if result.status != Status::Failed && !options.show_output {
             result.output.clear();
         }

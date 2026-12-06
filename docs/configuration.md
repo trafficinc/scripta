@@ -1,10 +1,12 @@
-# Machine configuration and mail
+# Machine configuration and native extensions
 
 Ordinary scripts need no configuration: `scripta run app.scripta` still works.
-The optional **scripta.ini** supplies machine settings for compiled native APIs.
-It is separate from a project's **scripta.toml**, its dependency graph, extension
-requirements and lockfile. It cannot grant permissions, install extensions, load
-executable code, or override host policies. Mail is its first consumer.
+The optional **scripta.ini** supplies immutable native host settings. It is separate
+from project **scripta.toml**, dependency graphs, extension requirements and lockfiles.
+Schema version 1 configures compiled mail APIs. Schema version 2 additionally enables
+explicitly installed, trusted in-process libraries. Neither version installs
+extensions or grants script permissions; native libraries themselves have host
+process privileges. See [native extensions](native-extensions.md) for the trust contract.
 
 ## Selection and inspection
 
@@ -37,7 +39,7 @@ scripta --config=./machine.ini serve app.scripta --port 8080
 ```
 
 `config` prints JSON with the selected path, whether it exists, schema version,
-transport, numeric limits and booleans indicating configured sender/host/path/CA.
+configured extension identities, transport, numeric limits and booleans indicating configured sender/host/path/CA.
 It prints neither sender addresses, SMTP host, executable path, CA contents nor
 configuration values verbatim. Paths in JSON are escaped. It validates settings
 without connecting to a relay or sending email. This includes CA parsing.
@@ -48,8 +50,11 @@ path remain script arguments, including `--config=...`.
 
 The CLI reads the bounded INI file once at startup, including for checking,
 formatting and package commands. Test cases and web request/watch/recycled workers
-receive the parent's immutable typed mail settings, including captured CA data;
-they do not rediscover INI or CA files. Restart the supervisor to change settings.
+receive the parent's immutable typed mail settings, captured CA data, and resolved
+native extension snapshots;
+they do not rediscover INI, CA or extension manifest files. Workers verify library
+hashes before loading. Inspection, checking, formatting and package commands use
+manifest metadata without opening libraries. Restart the supervisor to change settings.
 Embedding APIs do not read global files: pass `StdlibOptions.mail` explicitly.
 
 ## Schema version 1
@@ -64,9 +69,8 @@ path settings additionally reject `$` and `%` references. Set concrete paths ins
 
 Names are case-sensitive. Duplicate sections/keys, unknown sections/keys and keys
 outside the sections below are errors. `[scripta] schema_version=1` is mandatory
-for every present file. Extension settings use `[extension.<name>]`; only
-`[extension.mail]` is defined now. Future compiled consumers must define and validate
-their own namespace before it can be used; unknown extension sections never load code.
+for every version 1 file. In version 1, only `[extension.mail]` is defined. Future
+compiled consumers must define and validate their own namespace before it can be used; unknown extension sections never load code.
 Booleans are exactly `true` or `false`; integers are unsigned decimal digits without
 signs, underscores or fractions. There is no automatic INI type coercion.
 Relative paths resolve against the configuration file's directory.
@@ -162,3 +166,58 @@ starts. There are no automatic submission retries, especially after uncertainty.
 Async DNS, socket/TLS operations and DATA I/O share a deadline and cancellation.
 No pooled connection or detached submission task survives the call. SMTP response
 budgets also cap TLS wire reads, so unusually large handshakes may hit the ceiling.
+
+## Schema version 2: installed native extensions
+
+Version 2 accepts version 1 mail settings and these additional sections:
+
+```ini
+[scripta]
+schema_version=2
+
+[extensions]
+directory=/opt/scripta/extensions
+load.greeting=greeting/extension.toml
+
+[extension.greeting]
+prefix=Welcome
+```
+
+`directory` is absolute or relative to the selected INI file. Each `load.<name>`
+explicitly enables one installed manifest relative to that directory. Names begin
+with a lowercase ASCII letter and contain up to 64 lowercase ASCII letters,
+digits or underscores. `mail` is reserved. Settings sections alone never enable
+loading; settings for unloaded/unknown extensions are errors. All listed extensions
+are required. Missing files, duplicate identities/libraries, incompatible metadata,
+symbol collisions, invalid settings or initialization failures prevent execution.
+
+Up to 64 libraries may be enabled. Manifests are strict UTF-8 TOML, at most 65,536
+bytes each. Their library paths must remain inside their installation directories.
+Absolute manifest/library entries, parent traversal and symlinks inside the
+extension directory are rejected. The configured directory itself cannot be a
+symlink. Resolved snapshot JSON is capped at 1 MiB; each library is at most 64 MiB
+and is fingerprinted with SHA-256. Do not change installed binaries or their
+native dependencies while a host is running; restart after upgrades. Fingerprints
+check captured artifact identity, not publisher authenticity or native-code safety.
+
+Settings have manifest-declared string, integer or boolean types with validated
+defaults. Strings are literal INI values capped by the declared UTF-8 byte length
+(up to 4096). Integers use decimal digits with an optional leading minus; they must
+fit i64 and the declared inclusive bounds. Booleans are exactly true or false.
+Unknown keys are errors. Inspection omits settings values, including defaults.
+
+`scripta extensions`, `extensions list` and `extensions verify` print JSON containing
+compiled/configured identities, versions and capabilities; configured entries also
+show target, ABI and captured hash. These commands validate metadata and fingerprint
+files without opening libraries. `version --verbose` includes configured identities.
+Checking uses manifest signatures without proving that the executable library will
+load successfully. Formatting, help, discovery and package management also load no
+extension code. Project requirements can require already configured extensions but
+cannot enable, download or install native code.
+
+See [the Rust greeting walkthrough](native-extensions.md#build-and-enable-the-rust-example).
+
+The current experimental binary ABI is version 2; manifest abi_version must be 2.
+This is independent of INI schema_version=2 and manifest schema_version=1.
+Resource function signatures use the literal type resource. Resource values are
+not valid configuration settings. See [SDK and resource ownership](native-extensions.md#opaque-resources-and-execution-cleanup).

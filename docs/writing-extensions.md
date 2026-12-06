@@ -1,8 +1,13 @@
 # Writing built-in extensions
 
-For the separate experimental in-process loader and independently compiled Rust
-library example, see [native extension ABI prototype](native-extensions.md).
-That prototype does not yet enable extension loading through the CLI.
+For independently installed Rust libraries enabled through scripta.ini schema
+version 2, see [the experimental native ABI and walkthrough](native-extensions.md).
+The built-in Rust registration interface described here is unchanged.
+
+Discovery metadata now uses `scr_cli::extensions::ExtensionInfo<'a>` to borrow
+configured manifest data without leaking strings. Compiled descriptors remain
+static; hosts that annotate a static catalog return type can use
+`Vec<scr_cli::extensions::ExtensionInfo<'static>>`.
 
 Extensions are Rust crates compiled into `scripta` or an embedding host. Register
 functions and constants through `scr-runtime`; no interpreter changes or dynamic
@@ -260,8 +265,9 @@ Keep Cargo.lock updated and run formatting, all-target/all-feature Clippy and
 workspace tests as described in [development](development.md). Validate supported
 platforms and dependency/license requirements before distributing binaries.
 
-Users need an extension-enabled executable: `scripta add` cannot compile or load
-native Rust extensions. Packages can declare
+Built-in extensions require an extension-enabled executable. Independently installed
+libraries can be enabled through schema version 2 global configuration;
+`scripta add` cannot compile, install or enable native extensions. Packages can declare
 [native API/capability requirements](packages.md#native-extension-requirements).
 Crates may live here or in another repository; pin dependencies in Cargo.lock.
 There is no stable shared-library ABI.
@@ -278,12 +284,12 @@ submission. Do not add mail transport code to scr-runtime.
 
 The CLI's optional versioned [scripta.ini](configuration.md) separates machine
 settings from project dependency and extension declarations. `[extension.mail]`
-is the first namespace, not a dynamic loader. An added compiled native consumer
+configures compiled mail independently of schema-2 native load entries. An added compiled native consumer
 must define typed immutable settings, strict bounded schema validation and sanitized
 inspection, and propagate the parent's settings through test/web worker snapshots.
-Unknown namespaces remain errors until implemented. Do not rediscover configuration
+Additional namespaces require an explicitly loaded extension and its manifest schema. Do not rediscover configuration
 or follow environment references inside a worker; do not give settings a permission
-or executable-loading role. Mail CA bytes are captured by the host, not re-read by
+or executable-loading role themselves. Mail CA bytes are captured by the host, not re-read by
 request workers. Preserve each host's independent runtime and native policies.
 
 Mail::send is synchronous and buffered. SMTP called from an active Tokio runtime
@@ -291,3 +297,15 @@ raises MAIL_ASYNC_CONTEXT instead of spawning detached work or blocking an execu
 Run a synchronous interpreter on your application's owned blocking interpreter
 thread; cancellation checks, deadlines and teardown still need to be driven by
 that host. The CLI test/web worker processes already provide that context.
+
+## Authoring independently installed Rust extensions
+
+The experimental [Rust SDK](native-extensions.md#rust-sdk-authoring) lives inside
+scr-extension-ffi so all pointer conversion and trampolines share the sole unsafe
+boundary. Implement Plugin with ordinary Rust callbacks and use export_extension!
+for the ABI symbol. The greeting and incremental SHA-256 examples demonstrate
+settings, cancellation, result budgets and opaque resources. Native handles are
+execution-scoped, own their library destructors, and cannot move between runtimes
+or extensions. See [resource lifetime rules](native-extensions.md#opaque-resources-and-execution-cleanup).
+ABI version 2 requires rebuilding version-1 prototype libraries; global INI schema
+version 2 remains unchanged.

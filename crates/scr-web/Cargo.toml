@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scr-extension-host = { path = "../scr-extension-host" }
 multer = { version = "3.1", default-features = false, features = ["tokio-io"] }
 mime = "0.3"
 tempfile = "3.15"

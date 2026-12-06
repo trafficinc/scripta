@@ -28,6 +28,8 @@ All crates below live in `crates/`:
 - `scr-db`: shared database API and runtime-owned handles.
 - `scr-ext-sqlite`, `scr-ext-mysql`, `scr-ext-postgres`: database backends;
   CLI SQLite is default-enabled, MySQL/PostgreSQL optional.
+- `scr-extension-host`: safe native manifest/settings validation and host composition.
+- `scr-extension-ffi`: trusted library loading and the sole scoped unsafe ABI boundary.
 - `scr-web`: HTTP supervision and interpreter workers.
 - `scr-cli`: commands, formatting, packages and executable integration.
 - `scr-release`: packaging and dependency notices.

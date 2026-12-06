@@ -731,3 +731,15 @@ Machine settings remain optional: ordinary scripts need no config file.
 For PHP-style email submission, see [Mail::send](docs/standard-library.md#mail-submission)
 and the separate [scripta.ini configuration](docs/configuration.md).
 The [mail example](examples/mail.scripta) previews without sending by default.
+
+Independently installed Rust native libraries can be explicitly enabled in optional
+[scripta.ini schema version 2](docs/configuration.md#schema-version-2-installed-native-extensions).
+See the [experimental ABI and Rust greeting walkthrough](docs/native-extensions.md).
+`scripta extensions list` inspects configured and compiled metadata without loading
+native code. The ABI remains experimental; ordinary scripts require no config.
+
+The experimental [Rust extension SDK](docs/native-extensions.md#rust-sdk-authoring)
+includes configurable greeting and incremental SHA-256 examples. Opaque native
+resources have runtime ownership, shared closed state and automatic execution
+cleanup. The current binary ABI is version 2; earlier prototype libraries must be
+rebuilt.

@@ -252,11 +252,12 @@ static mut DESCRIPTOR: abi::Descriptor = abi::Descriptor {
     function_count: if cfg!(bad_count) { 257 } else { 7 },
     create: Some(create),
     destroy: Some(destroy),
+    create_configured: None,
 };
 
 // SAFETY: this unique exported name and signature implement the documented ABI.
 #[cfg_attr(not(missing_symbol), unsafe(no_mangle))]
-pub extern "C" fn scripta_extension_v1() -> *const abi::Header {
+pub extern "C" fn scripta_extension_v2() -> *const abi::Header {
     if cfg!(null_entry) {
         ptr::null()
     } else {

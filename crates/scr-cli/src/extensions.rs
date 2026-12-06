@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 /// Compiled connector API version and operations, without opening a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExtensionInfo {
-    pub name: &'static str,
-    pub version: &'static str,
-    pub capabilities: &'static [&'static str],
+pub struct ExtensionInfo<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub capabilities: &'a [&'a str],
 }
 
 fn database_drivers() -> Vec<Rc<dyn scr_db::Driver>> {
@@ -20,7 +20,7 @@ fn database_drivers() -> Vec<Rc<dyn scr_db::Driver>> {
 }
 
 /// Return the same driver descriptors used by registration. No network I/O occurs.
-pub fn compiled() -> Vec<ExtensionInfo> {
+pub fn compiled() -> Vec<ExtensionInfo<'static>> {
     let mut extensions = vec![
         #[cfg(feature = "curl")]
         ExtensionInfo {
@@ -46,19 +46,6 @@ pub fn compiled() -> Vec<ExtensionInfo> {
     extensions
 }
 
-pub(crate) fn names() -> String {
-    let extensions = compiled();
-    if extensions.is_empty() {
-        "none".into()
-    } else {
-        extensions
-            .iter()
-            .map(|info| info.name)
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
-
 /// Register once after the host's standard library. On failure discard the runtime.
 /// The shared Db API is present even with no drivers, providing clear availability
 /// errors without loading a native driver or claiming that check connects to it.
@@ -70,4 +57,59 @@ pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
     #[cfg(feature = "sqlite")]
     scr_ext_sqlite::register(runtime)?;
     scr_db::register(runtime, database_drivers())
+}
+
+/// Borrow configured discovery metadata without leaking strings or loading code.
+pub(crate) fn with_configured<R>(
+    configured: &[scr_extension_host::ResolvedExtension],
+    f: impl FnOnce(&[ExtensionInfo<'_>]) -> R,
+) -> R {
+    let capabilities: Vec<Vec<&str>> = configured
+        .iter()
+        .map(|e| e.manifest.capabilities.iter().map(String::as_str).collect())
+        .collect();
+    let mut catalog = compiled();
+    catalog.extend(
+        configured
+            .iter()
+            .zip(&capabilities)
+            .map(|(e, caps)| ExtensionInfo {
+                name: &e.manifest.name,
+                version: &e.manifest.version,
+                capabilities: caps,
+            }),
+    );
+    f(&catalog)
+}
+
+pub(crate) fn validate_configured(
+    configured: &[scr_extension_host::ResolvedExtension],
+) -> scr_runtime::NativeResult<()> {
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let compiled = compiled();
+    if configured.iter().any(|extension| {
+        compiled
+            .iter()
+            .any(|built| built.name == extension.manifest.name)
+    }) {
+        return Err(scr_runtime::NativeError::new(
+            "ExtensionError",
+            "configured extension collides with a compiled extension",
+        ));
+    }
+    let mut runtime = scr_runtime::Runtime::new();
+    scr_stdlib::register(&mut runtime)?;
+    register(&mut runtime)?;
+    for extension in configured {
+        extension.manifest.register_signatures(&mut runtime)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn inspect(configured: &[scr_extension_host::ResolvedExtension]) -> String {
+    let compiled=compiled().into_iter().map(|e|serde_json::json!({"name":e.name,"version":e.version,"capabilities":e.capabilities,"kind":"compiled"}));
+    let native=configured.iter().map(|e|serde_json::json!({"name":e.manifest.name,"version":e.manifest.version,"capabilities":e.manifest.capabilities,"kind":"configured","target":e.manifest.target,"abi_version":e.manifest.abi_version,"library_sha256":e.sha256}));
+    serde_json::to_string_pretty(&compiled.chain(native).collect::<Vec<_>>()).unwrap() + "\n"
 }

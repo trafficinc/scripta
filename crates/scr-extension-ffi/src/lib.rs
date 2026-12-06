@@ -3,6 +3,8 @@
 //! Unsafe code is confined to this crate. See docs/native-extensions.md for the
 //! trust contract, ownership rules and intentionally unsupported ABI features.
 pub mod abi;
+mod resources;
+pub mod sdk;
 
 use abi::{Descriptor, Scalar, Slice};
 use libloading::Library;
@@ -11,13 +13,14 @@ use scr_runtime::{
     RuntimeContext, Value,
 };
 use std::{
-    collections::BTreeSet,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     marker::PhantomData,
     mem::{ManuallyDrop, size_of},
     path::Path,
     ptr,
-    rc::Rc,
+    rc::{Rc, Weak},
     slice, str,
 };
 
@@ -46,6 +49,7 @@ fn native_type(tag: u32) -> NativeResult<NativeType> {
         abi::FLOAT => NativeType::Float,
         abi::STRING => NativeType::String,
         abi::BYTES => NativeType::Bytes,
+        abi::RESOURCE => NativeType::Object("ExtensionResource"),
         _ => return Err(invalid()),
     })
 }
@@ -85,6 +89,8 @@ pub struct Extension {
     functions: Vec<RegisteredFunction>,
     create: unsafe extern "C" fn(*mut *mut c_void) -> u32,
     destroy: unsafe extern "C" fn(*mut c_void),
+    create_configured:
+        Option<unsafe extern "C" fn(*const abi::Setting, usize, *mut *mut c_void) -> u32>,
     // Library initialization and lifecycle calls remain on the loading thread.
     _thread: PhantomData<Rc<()>>,
 }
@@ -107,9 +113,30 @@ impl Extension {
             return Err(invalid());
         }
         // SAFETY: the caller authorizes execution of trusted loader initializers.
-        let library = ManuallyDrop::new(unsafe { Library::new(path) }.map_err(|_| invalid())?);
+        #[cfg(unix)]
+        let library = unsafe {
+            libloading::os::unix::Library::open(
+                Some(path),
+                libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
+            )
+        }
+        .map(Library::from);
+        #[cfg(windows)]
+        // SAFETY: the caller trusts this installation and its dependencies; path
+        // was checked as absolute, as required by DLL_LOAD_DIR.
+        let library = unsafe {
+            // Dependencies come from the installation and trusted OS/application
+            // directories, excluding working-directory and PATH DLL lookup.
+            libloading::os::windows::Library::load_with_flags(
+                path,
+                libloading::os::windows::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+                    | libloading::os::windows::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        }
+        .map(Library::from);
+        let library = ManuallyDrop::new(library.map_err(|_| invalid())?);
         // SAFETY: a conforming library exports precisely this entry signature.
-        let entry = unsafe { library.get::<abi::Entry>(b"scripta_extension_v1\0") }
+        let entry = unsafe { library.get::<abi::Entry>(b"scripta_extension_v2\0") }
             .map_err(|_| invalid())?;
         // SAFETY: the entry returns a static, aligned header followed by the
         // descriptor layout specified by its checked version and size.
@@ -174,6 +201,7 @@ impl Extension {
             functions,
             create: descriptor.create.ok_or_else(invalid)?,
             destroy: descriptor.destroy.ok_or_else(invalid)?,
+            create_configured: descriptor.create_configured,
             _thread: PhantomData,
         })
     }
@@ -185,38 +213,102 @@ impl Extension {
         &self.version
     }
 
+    /// Explicit machine configuration authorizes execution of trusted native code.
+    /// Libraries and dependencies must implement the documented native contract,
+    /// just as linked native dependencies must. This is not an isolation boundary.
+    pub fn load_configured(path: &Path) -> NativeResult<Self> {
+        // SAFETY: this boundary treats explicitly configured native installations
+        // as trusted host dependencies. Configuration is never sourced from scripts.
+        unsafe { Self::load(path) }
+    }
+
+    pub fn signatures(&self) -> impl Iterator<Item = (&str, &NativeSignature)> {
+        self.functions
+            .iter()
+            .map(|function| (function.name.as_str(), &function.signature))
+    }
+
     /// Create one runtime-local instance and register through the public API.
     /// Discard the runtime if registration fails, as with compiled extensions.
     pub fn register(&self, runtime: &mut Runtime) -> NativeResult<()> {
+        self.register_with_settings(runtime, &[])
+    }
+
+    pub fn register_with_settings(
+        &self,
+        runtime: &mut Runtime,
+        settings: &[(String, Value)],
+    ) -> NativeResult<()> {
+        if settings.len() > 64 {
+            return Err(invalid());
+        }
+        let settings = settings
+            .iter()
+            .map(|(name, value)| {
+                Ok(abi::Setting {
+                    name: Slice {
+                        data: name.as_ptr(),
+                        len: name.len(),
+                    },
+                    value: scalar(value)?,
+                })
+            })
+            .collect::<NativeResult<Vec<_>>>()?;
         let mut state = ptr::null_mut();
-        // SAFETY: the validated function initializes our writable state slot.
-        let status = unsafe { (self.create)(&mut state) };
+        let status = if let Some(create) = self.create_configured {
+            // SAFETY: all names/values remain borrowed until initialization returns.
+            unsafe { create(settings.as_ptr(), settings.len(), &mut state) }
+        } else if settings.is_empty() {
+            // SAFETY: the validated function initializes our writable state slot.
+            unsafe { (self.create)(&mut state) }
+        } else {
+            return Err(invalid());
+        };
         let instance = Rc::new(Instance {
             state,
             destroy: self.destroy,
+            identity: runtime.native_identity(),
+            resources: RefCell::new(BTreeMap::new()),
         });
         if status != abi::OK {
             return Err(invalid());
         }
-        for function in &self.functions {
+        for (function_index, function) in self.functions.iter().enumerate() {
             let instance = instance.clone();
             let invoke = function.invoke;
             runtime.register(
                 &function.name,
                 NativeFunction::new(function.signature.clone(), move |context, arguments| {
                     context.check_cancelled()?;
-                    let arguments: Vec<_> =
-                        arguments.iter().map(scalar).collect::<NativeResult<_>>()?;
+                    if !context
+                        .runtime_identity
+                        .as_ref()
+                        .is_some_and(|id| Rc::ptr_eq(id, &instance.identity))
+                    {
+                        return Err(invalid());
+                    }
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|value| resources::argument(value, &instance))
+                        .collect::<NativeResult<_>>()?;
                     let mut frame = Frame {
                         context,
                         result: None,
                         error: None,
+                        instance: &instance,
+                        pending: Vec::new(),
                     };
                     let call = abi::Call {
                         context: (&mut frame as *mut Frame<'_, '_>).cast(),
                         max_payload_bytes: payload_limit(frame.context),
                         checkpoint,
                         result,
+                        function_index,
+                        max_resource_bytes: payload_limit(frame.context)
+                            .saturating_sub(size_of::<resources::Resource>()),
+                        resource_create: resources::create,
+                        resource_get: resources::get,
+                        resource_close: resources::close,
                     };
                     // SAFETY: borrowed arguments/call remain alive until return. The
                     // Rc retains runtime state; callbacks cannot escape this frame.
@@ -229,14 +321,24 @@ impl Extension {
                     }
                     if status != abi::OK {
                         return Err(NativeError::new(
-                            "ExtensionError",
-                            "native extension call failed",
+                            match status {
+                                abi::LIMIT => "ResourceLimitError",
+                                abi::TYPE_ERROR => "TypeError",
+                                _ => "ExtensionError",
+                            },
+                            match status {
+                                abi::LIMIT => "native extension value limit exceeded",
+                                abi::TYPE_ERROR => "invalid native extension argument",
+                                _ => "native extension call failed",
+                            },
                         ));
                     }
                     frame.result.ok_or_else(invalid)
                 }),
             )?;
         }
+        let cleanup = instance.clone();
+        runtime.add_execution_cleanup(move || resources::cleanup(&cleanup));
         Ok(())
     }
 }
@@ -244,9 +346,14 @@ impl Extension {
 struct Instance {
     state: *mut c_void,
     destroy: unsafe extern "C" fn(*mut c_void),
+    identity: Rc<()>,
+    resources: RefCell<BTreeMap<i64, Weak<resources::Resource>>>,
 }
 impl Drop for Instance {
     fn drop(&mut self) {
+        // External closed aliases must not pin instance state. Close any remaining
+        // resources before destroying state, including partial-registration teardown.
+        let _ = resources::cleanup(self);
         // SAFETY: this is the last runtime-local owner and libraries never unload.
         // Destroy accepts null and partially initialized state per the ABI.
         unsafe { (self.destroy)(self.state) };
@@ -300,6 +407,8 @@ struct Frame<'a, 'b> {
     context: &'a RuntimeContext<'b>,
     result: Option<Value>,
     error: Option<NativeError>,
+    instance: &'a Rc<Instance>,
+    pending: Vec<Rc<resources::Resource>>,
 }
 
 unsafe extern "C" fn checkpoint(context: *mut c_void) -> u32 {
@@ -333,6 +442,9 @@ unsafe extern "C" fn result(context: *mut c_void, value: *const Scalar) -> u32 {
             abi::BOOL if matches!(value.integer, 0 | 1) => Value::Bool(value.integer != 0),
             abi::INT => Value::Int(value.integer),
             abi::FLOAT if value.float.is_finite() => Value::Float(value.float),
+            abi::RESOURCE => {
+                Value::NativeObject(resources::lookup(frame.instance, value.integer, true)?)
+            }
             abi::STRING | abi::BYTES => {
                 let limit = payload_limit(frame.context);
                 if value.bytes.len > limit {
@@ -364,5 +476,7 @@ unsafe extern "C" fn result(context: *mut c_void, value: *const Scalar) -> u32 {
     }
 }
 
+#[cfg(test)]
+mod sdk_tests;
 #[cfg(test)]
 mod tests;

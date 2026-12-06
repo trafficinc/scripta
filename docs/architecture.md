@@ -51,6 +51,8 @@ statements; syntax checking, validation and formatting traverse every arm.
 | `scr-ext-mysql` | MySQL backend |
 | `scr-ext-postgres` | PostgreSQL backend |
 | `scr-ext-curl` | Optional blocking and concurrent libcurl transfers |
+| `scr-extension-host` | Native manifests, typed settings and host composition |
+| `scr-extension-ffi` | Trusted library loading and the scoped unsafe ABI boundary |
 | `scr-web` | HTTP supervisor and interpreter workers |
 | `scr-cli` | Commands, formatting, packages and worker entry points |
 | `scr-release` | Distribution packaging and verification |
@@ -87,11 +89,20 @@ and [performance methodology](../benchmarks/README.md).
 
 ## Extensions and packages
 
-The separate [native extension ABI prototype](native-extensions.md) confines
-trusted shared-library loading and foreign calls to `scr-extension-ffi`, the sole
-workspace exception to the unsafe-code prohibition. It registers scalar functions
-through the public runtime API with independent per-runtime state. The current CLI
-does not load these libraries; configuration and worker integration remain pending.
+The experimental [native extension host](native-extensions.md) separates safe
+manifest/settings validation (`scr-extension-host`) from shared-library loading
+and foreign calls (`scr-extension-ffi`, the sole unsafe-code exception). Optional
+scripta.ini schema version 2 explicitly enables trusted installations. CLI checking
+and inspection register manifest signatures without opening libraries. Execution
+compares loaded descriptors against the manifest, then registers through the public
+runtime API with independent per-runtime state. Package preflight uses the same
+combined compiled/configured discovery catalog.
+
+Test and web supervisors capture resolved metadata, immutable typed settings and
+library hashes. Workers validate snapshots and artifacts before loading once per
+interpreter process. Web startup probes registration before Ready; each request
+gets a fresh runtime instance. Worker recycling and source-watch generations reuse
+the supervisor snapshot. Native dependencies and binaries require restart to update.
 
 One CLI registrar supplies extensions to execution, checking, embedding, test and
 web workers. SQLite is enabled by default; MySQL and PostgreSQL are optional.
@@ -125,9 +136,10 @@ register through the standard library. See [web hosting](web-servers.md).
 ## Machine settings and mail submission
 
 CLI startup selects at most one optional scripta.ini, parses it with the shared
-strict INI visitor, validates schema version 1 and namespaced settings, and captures
+strict INI visitor, validates schema versions 1/2 and namespaced settings, and captures
 typed immutable MailConfig values. This is independent of project scripta.toml and
-extension requirements. It has no permission or dynamic-code-loading role. Native
+extension requirements. Mail settings grant no permissions; explicit schema-2 load entries separately
+authorize native code. Native
 registration receives StdlibOptions.mail; scr-runtime has no config, MIME, process
 submission or SMTP backend. Embedders opt in with explicit host settings.
 
@@ -148,3 +160,15 @@ rejected explicitly. Unix sendmail shares the existing process-group/job, captur
 deadline, cancellation and joined-monitor lifecycle. No shell, credentials, raw
 message-controlled headers, durable queue or automatic retry is introduced.
 See [configuration](configuration.md) and [Mail::send](standard-library.md#mail-submission).
+
+## Native resource ownership
+
+Configured libraries use experimental ABI version 2. The FFI crate wraps opaque
+native state in runtime-owned ExtensionResource objects and keeps only weak registry
+references. Script aliases share closed state. Per-invocation pending ownership
+rolls back unreturned handles on failure; execution cleanup and RAII close all
+remaining handles without script evaluation. Runtime/extension identity, closed
+state, payload and live-wrapper ceilings are checked before native access. The
+Rust SDK remains inside the FFI crate and supplies typed callbacks, descriptor
+storage, panic boundaries and scoped resource borrows. The safe host crate adds
+resource signatures to manifest inspection without opening libraries.

@@ -3334,8 +3334,8 @@ and option/address/shutdown failures leave the handle available for cleanup.
 UDP send-to errors report packet failure without a successful byte count. Closing
 the last reference/normal runtime teardown releases descriptors through RAII.
 Mio supplies safe cross-platform OS polling; Socket2 supplies safe bind/listen and
-options. Both existing dependency versions support Rust 1.85; no unsafe Rust is
-introduced in the workspace. OS-specific behavior still requires native platform
+options. Both existing dependency versions support Rust 1.85; this process API introduces no unsafe Rust. The separate native extension loader
+has the workspace's sole scoped unsafe exception. OS-specific behavior still requires native platform
 validation. See the [one-connection echo server](../examples/socket-echo.scripta).
 
 ## Test-runner APIs
@@ -3419,3 +3419,15 @@ never retry an interrupted submission blindly. Use application identifiers and
 relay delivery logs to investigate. The [mail example](../examples/mail.scripta)
 previews by default; tests use a fake sendmail program and disposable local TLS
 servers, never public services.
+
+## Configured native resources
+
+Optional ABI-2 libraries may expose ExtensionResource values, separate from built-in
+standard-library handles. The host checks concrete ownership and closed state;
+read-only closed is shared by aliases. ResourceClosedError and ResourceOwnershipError
+retain normal native spans/traces. Per-value limits include wrapper/native payload,
+and up to 1024 live wrappers are allowed per extension instance. Native resources
+close at execution boundaries and teardown, including cancellation/fatal limits.
+The [incremental digest example](native-extensions.md#stateful-sha-256-example)
+registers Digest functions only when its native library is explicitly configured;
+it adds no default standard-library exports.

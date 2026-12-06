@@ -2,10 +2,21 @@
 
 The experimental [native extension ABI](native-extensions.md) has one scoped
 unsafe exception in `scr-extension-ffi`. Its tests compile a separate Rust cdylib
-using rustc and exercise it through the runtime. Run
-`cargo test -p scr-extension-ffi --locked --target TARGET` on the native host with
-the macOS deployment setting below where applicable. This does not establish
-native release support or enable CLI extension loading.
+using rustc and exercise it through the runtime. The safe `scr-extension-host`
+crate owns manifests/settings. Focused validation on the native host uses:
+
+```sh
+cargo test -p scr-extension-ffi -p scr-extension-host --locked --target TARGET
+cargo test -p scr-cli --test native_extensions --test global_config --test package_extensions --locked --target TARGET
+cargo test -p scr-cli --test web_server native_extensions --locked --target TARGET
+```
+
+Set MACOSX_DEPLOYMENT_TARGET=15.0 on macOS. The CLI integration compiles the Rust
+greeting cdylib and verifies LF/CRLF schemas, metadata-only commands, installation
+requirements, descriptor mismatch, settings and immutable worker snapshots.
+Socket tests use loopback only. Check the shipped native-greeting.scripta example
+with fmt/check/run under its explicit fixture INI. These checks do not establish
+native release support.
 
 Use the pinned toolchain selected in `rust-toolchain.toml`. All crates inherit
 edition 2024 and a minimum Rust version of 1.85. From the workspace root:
@@ -543,3 +554,24 @@ never activate a real relay. For submission checks, use only the fake sendmail
 program or a disposable loopback relay and a selected temporary INI. A successful
 submission is service acceptance, not durable queue or inbox-delivery evidence.
 Native Windows/Linux validation remains separate from tests on macOS.
+
+## Native SDK and resource checks
+
+ABI version 2 adds execution-scoped resources and the Rust authoring SDK. Focused
+native checks (MACOSX_DEPLOYMENT_TARGET=15.0 on macOS) are:
+
+```sh
+cargo test -p scr-extension-ffi -p scr-extension-host --locked --target TARGET
+cargo test -p scr-cli --test native_extensions --test global_config --test package_extensions --locked --target TARGET
+cargo test -p scr-cli --test web_server native_ --locked --target TARGET
+```
+
+SDK examples compile as separate cdylibs via Cargo with the selected native target;
+raw ABI fixtures continue using rustc. Tests cover incremental binary hashing,
+resource aliases and closed state, spoofed/foreign handles, exact/plus-one payload,
+count and metadata ceilings, failed assignment, panic rollback, cancellation in
+native loops, fatal execution limits, destructor failures and runtime teardown.
+Run native-greeting.scripta and native-digest.scripta through fmt --check, check and
+run with explicit disposable INIs. Rebuild version-1 prototype libraries; don't
+change historical validation records. No new registry dependency pins are needed:
+sha2 and serde_json are reused for examples/tests.

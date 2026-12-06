@@ -13,6 +13,16 @@ scr-runtime.workspace = true
 scr-lexer.workspace = true
 scr-parser.workspace = true
 tempfile = "3.15"
+sha2 = "0.10"
+serde_json = "1"
+
+[[example]]
+name = "greeting"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "digest"
+crate-type = ["cdylib"]
 
 # This is the sole Rust FFI boundary. All other workspace crates retain forbid.
 [lints.rust]

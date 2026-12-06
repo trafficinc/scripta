@@ -1,0 +1,6 @@
+$hash = Digest::create();
+Digest::update($hash, Bytes::encodeUtf8("ab"));
+Digest::update($hash, Bytes::encodeUtf8("c"));
+echo Digest::finish($hash) . "\n";
+echo "Closed: " . str($hash->closed) . "\n";
+Digest::close($hash);

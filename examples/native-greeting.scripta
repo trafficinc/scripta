@@ -1,0 +1,2 @@
+echo Greeting::hello("Scripta") . "\n";
+echo "Call " . str(Greeting::next()) . "\n";

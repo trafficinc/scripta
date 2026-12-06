@@ -879,3 +879,15 @@ request worker, recycled worker and watch generation. Restart to apply changes.
 They never relax worker host bans: sendmail still requires process.execute, which
 web workers deny. Explicit SMTP relay configurations retain network.connect checks.
 See [machine configuration](configuration.md).
+
+## Configured native libraries
+
+A leading `--config=<scripta.ini>` may enable trusted native libraries through
+schema version 2. The supervisor checks manifests and signatures without loading
+libraries. Workers receive resolved metadata, typed settings and library hashes;
+they do not rediscover INI or manifest files. Each worker verifies artifacts and
+loads once, validates registration before Ready, and creates fresh extension state
+per request. Recycling and source-watch generations retain the captured settings.
+Changing binaries or native dependencies requires restart. Native code has host
+process privileges; worker script permission restrictions are cooperative, not a
+native-code sandbox. See [native extensions](native-extensions.md).

@@ -89,7 +89,7 @@ fn invalid_explicit_settings_never_fall_back_and_never_echo_input() {
     for input in [
         "",
         "PRIVATE_CONTENT",
-        "[scripta]\nschema_version=2",
+        "[scripta]\nschema_version=3",
         "[scripta]\nschema_version=1\nschema_version=1",
         "[scripta]\nschema_version=1\n[scripta]",
         "[scripta]\nschema_version=1\n[extension.unknown]\nkey=PRIVATE_CONTENT",

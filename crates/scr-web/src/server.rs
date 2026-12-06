@@ -62,6 +62,7 @@ pub struct Config {
     pub uploads: crate::UploadConfig,
     pub sessions: scr_stdlib::web::session::Config,
     pub mail: scr_stdlib::mail::MailConfig,
+    pub native_extensions: Vec<scr_extension_host::ResolvedExtension>,
     pub trusted_proxies: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub log_format: crate::LogFormat,
@@ -93,6 +94,7 @@ impl Config {
             uploads: crate::UploadConfig::default(),
             sessions: scr_stdlib::web::session::Config::new(PathBuf::new()),
             mail: Default::default(),
+            native_extensions: Vec::new(),
             trusted_proxies: vec![],
             allowed_hosts: vec![],
             log_format: crate::LogFormat::Text,
@@ -101,6 +103,7 @@ impl Config {
     }
     /// Validate limits and storage paths without creating directories or binding sockets.
     pub fn validate(&self) -> io::Result<()> {
+        scr_extension_host::validate_all(&self.native_extensions).map_err(io::Error::other)?;
         self.mail
             .validate()
             .map_err(|_| io::Error::other("invalid native mail settings"))?;
@@ -251,8 +254,11 @@ impl Worker {
     async fn start(config: &Config, observer: &Arc<Observer>) -> io::Result<Self> {
         // Private, parent-owned snapshot. Keep it alive until worker Ready below.
         let mut native_snapshot = tempfile::NamedTempFile::new()?;
-        serde_json::to_writer(native_snapshot.as_file_mut(), &config.mail)
-            .map_err(io::Error::other)?;
+        serde_json::to_writer(
+            native_snapshot.as_file_mut(),
+            &serde_json::json!({"mail":config.mail,"extensions":config.native_extensions}),
+        )
+        .map_err(io::Error::other)?;
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("__web-worker")

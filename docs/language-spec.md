@@ -1069,3 +1069,21 @@ submissions are never automatically retried. See the [Mail reference](standard-l
 The optional machine [scripta.ini](configuration.md) is external host configuration,
 not a project manifest or source directive. Ordinary scripts need none. It neither
 changes dependency requirements nor grants permissions or loads executable code.
+
+## Configured native libraries
+
+Optional scripta.ini schema version 2 can enable trusted in-process libraries before
+script execution. Scripts call their registered functions directly using ordinary
+native call semantics: strict argument/return types, source spans, traces and
+failed-assignment behavior are unchanged. Scripts and project manifests cannot
+enable executable loading. Checking uses declared manifest signatures without
+opening libraries. See [native extensions](native-extensions.md) and
+[machine configuration](configuration.md).
+
+Configured ABI-2 extensions may return opaque ExtensionResource objects. Their
+read-only closed property is shared by aliases. Handles are bound to one runtime
+and extension, cannot be fabricated from integers or serialized as scalar values,
+and close automatically after top-level execution or runtime teardown. Explicit
+native close operations may close earlier; subsequent native access checks closed
+state. Runtime::invoke embedders retain resources until an execution cleanup
+boundary, explicit close or teardown. These rules add no language syntax.

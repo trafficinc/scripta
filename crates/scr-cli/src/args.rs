@@ -27,6 +27,7 @@ Usage: scripta version
 
 Global prefix: --config=<scripta.ini> (before the command; optional)
 Inspect machine settings: scripta config
+Inspect native extensions: scripta extensions [list|verify]
 Options: --help, -h, --version
 Use scripta run -- <file> for paths starting with a dash or matching command names.
 Arguments after the script path belong to the script; -- ends script option queries.";
@@ -34,6 +35,7 @@ Arguments after the script path belong to the script; -- ends script option quer
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Config,
+    Extensions,
     Test {
         arguments: Vec<OsString>,
     },
@@ -85,6 +87,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     let Some(first) = args.first() else {
         return Err(UsageError("expected a command or source file".into()));
     };
+    if first == "extensions"
+        && (args.len() == 1
+            || (args.len() == 2 && matches!(args[1].to_str(), Some("list" | "verify"))))
+    {
+        return Ok(Command::Extensions);
+    }
     if first == "config" && args.len() == 1 {
         return Ok(Command::Config);
     }
@@ -112,6 +120,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     };
     if let Some(topic) = topic {
         let help = match topic {
+            "extensions" => Some(
+                "Usage: scripta extensions [list|verify]\nValidate configured manifests and library hashes without loading executable code. Outputs JSON metadata.",
+            ),
             "config" => Some(
                 "Usage: scripta [--config=<scripta.ini>] config\nInspect sanitized effective machine settings without sending email. See docs/configuration.md.",
             ),

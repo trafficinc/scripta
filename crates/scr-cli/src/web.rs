@@ -14,10 +14,11 @@ use std::{
 fn register(
     runtime: &mut scr_runtime::Runtime,
     mail: scr_stdlib::mail::MailConfig,
+    configured: std::sync::Arc<Vec<scr_extension_host::ResolvedExtension>>,
+    loaded: &scr_extension_host::LoadedExtensions,
 ) -> scr_runtime::NativeResult<()> {
-    runtime.set_module_resolver(|base, name| {
-        crate::packages::resolve(base, name)
-            .map_err(|e| scr_runtime::NativeError::new("PackageError", e.to_string()))
+    runtime.set_module_resolver(move |base, name| {
+        crate::packages::resolve_configured(base, name, &None, &configured)
     });
     scr_stdlib::register_with_options(
         runtime,
@@ -27,6 +28,7 @@ fn register(
         },
     )?;
     crate::extensions::register(runtime)?;
+    loaded.register(runtime)?;
     Ok(())
 }
 pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
@@ -57,7 +59,10 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .to_str()
             .ok_or("invalid session secure flag")?
             .parse()?;
-        let mail = crate::global_config::snapshot(std::path::Path::new(&arguments[9]))?;
+        let native = crate::global_config::snapshot(std::path::Path::new(&arguments[9]))?;
+        crate::extensions::validate_configured(&native.extensions)?;
+        let configured = std::sync::Arc::new(native.extensions);
+        let loaded = scr_extension_host::LoadedExtensions::load(&configured, &None)?;
         scr_web::run_worker(
             arguments[0].clone().into(),
             output,
@@ -66,10 +71,12 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             arguments[7].clone().into(),
             |runtime| {
                 let original = PathBuf::from(&arguments[8]);
-                crate::packages::check_execution(original.parent().unwrap_or(&original)).map_err(
-                    |error| scr_runtime::NativeError::new("PackageError", error.to_string()),
+                crate::packages::preflight_configured(
+                    original.parent().unwrap_or(&original),
+                    &None,
+                    &configured,
                 )?;
-                register(runtime, mail.clone())?;
+                register(runtime, native.mail.clone(), configured.clone(), &loaded)?;
                 if let Some(root) = arguments.get(10) {
                     let root = std::fs::canonicalize(root)?;
                     runtime.add_module_policy(move |path| {
@@ -84,9 +91,12 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                         }
                     });
                 }
-                runtime.add_module_policy(|path| {
-                    crate::packages::check_execution(path.parent().unwrap_or(path)).map_err(
-                        |error| scr_runtime::NativeError::new("PackageError", error.to_string()),
+                let policy_configured = configured.clone();
+                runtime.add_module_policy(move |path| {
+                    crate::packages::preflight_configured(
+                        path.parent().unwrap_or(path),
+                        &None,
+                        &policy_configured,
                     )
                 });
                 Ok(())
@@ -105,6 +115,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
 }
 fn config(
     arguments: Vec<OsString>,
+    configured: &[scr_extension_host::ResolvedExtension],
 ) -> Result<(scr_web::Config, settings::Mode), Box<dyn std::error::Error>> {
     let mut arguments = arguments.into_iter();
     let first = arguments.next().ok_or("serve requires one entry script")?;
@@ -125,10 +136,10 @@ fn config(
     let source = crate::entry::read_source(&path, crate::entry::limits()?.max_source_bytes)?;
     let options = settings::Options::parse(arguments)?;
     let mode = options.mode;
-    crate::packages::check_execution(path.parent().unwrap_or(&path))?;
+    crate::packages::preflight_configured(path.parent().unwrap_or(&path), &None, configured)?;
     let mut config = scr_web::Config::new(path, source);
     options.apply(&mut config)?;
-    if let Err(errors) = crate::pipeline::check(&config.source) {
+    if let Err(errors) = crate::pipeline::check_with_extensions(&config.source, configured) {
         if config.watch {
             for error in errors {
                 eprintln!(
@@ -145,10 +156,14 @@ fn config(
     Ok((config, mode))
 }
 
-pub(crate) fn launch(arguments: Vec<OsString>, mail: scr_stdlib::mail::MailConfig) -> ExitCode {
+pub(crate) fn launch(
+    arguments: Vec<OsString>,
+    native: crate::global_config::NativeSettings,
+) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let (mut config, mode) = config(arguments)?;
-        config.mail = mail;
+        let (mut config, mode) = config(arguments, &native.extensions)?;
+        config.mail = native.mail;
+        config.native_extensions = native.extensions;
         match mode {
             settings::Mode::Check => {
                 println!("Server configuration is valid");

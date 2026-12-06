@@ -29,7 +29,11 @@ pub fn main() -> ExitCode {
             }
         }
     };
-    let mail = global.as_ref().map(|c| c.mail.clone()).unwrap_or_default();
+    let native = global.as_ref().map(|c| c.native()).unwrap_or_default();
+    if let Err(error) = crate::extensions::validate_configured(&native.extensions) {
+        eprintln!("{error}");
+        return ExitCode::from(2);
+    }
     let command = match args::parse(raw) {
         Ok(command) => command,
         Err(error) => {
@@ -38,20 +42,27 @@ pub fn main() -> ExitCode {
         }
     };
     let (path, check_only, format_only, arguments, source_stdin) = match command {
+        Command::Extensions => {
+            print!("{}", crate::extensions::inspect(&native.extensions));
+            return ExitCode::SUCCESS;
+        }
         Command::Config => {
             print!("{}", global.as_ref().unwrap().inspect());
             return ExitCode::SUCCESS;
         }
-        Command::Test { arguments } => return crate::testing::launch(arguments, mail),
+        Command::Test { arguments } => return crate::testing::launch(arguments, native),
         Command::TestWorker { arguments } => return crate::testing::worker(arguments),
-        Command::Serve { arguments } => return crate::web::launch(arguments, mail),
+        Command::Serve { arguments } => return crate::web::launch(arguments, native),
         Command::WebWorker { arguments } => return crate::web::worker(arguments),
         Command::Playground { arguments } => return crate::playground::launch(arguments),
         Command::Package(arguments) => {
             return match env::current_dir()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
-                .and_then(|cwd| crate::packages::execute(&arguments, &cwd))
-            {
+                .and_then(|cwd| {
+                    crate::extensions::with_configured(&native.extensions, |catalog| {
+                        crate::packages::execute_with_extensions(&arguments, &cwd, catalog)
+                    })
+                }) {
                 Ok(message) => {
                     println!("{message}");
                     ExitCode::SUCCESS
@@ -81,16 +92,28 @@ pub fn main() -> ExitCode {
                 env!("SCR_PROFILE"),
                 env!("SCR_COMPILER"),
                 env!("SCR_COMMIT"),
-                crate::extensions::names()
+                crate::extensions::with_configured(&native.extensions, |catalog| {
+                    if catalog.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        catalog
+                            .iter()
+                            .map(|e| e.name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                })
             );
-            for extension in crate::extensions::compiled() {
-                println!(
-                    "extension {}: version={} capabilities={}",
-                    extension.name,
-                    extension.version,
-                    extension.capabilities.join(",")
-                );
-            }
+            crate::extensions::with_configured(&native.extensions, |catalog| {
+                for extension in catalog {
+                    println!(
+                        "extension {}: version={} capabilities={}",
+                        extension.name,
+                        extension.version,
+                        extension.capabilities.join(",")
+                    );
+                }
+            });
             return ExitCode::SUCCESS;
         }
         Command::Version => {
@@ -168,35 +191,39 @@ pub fn main() -> ExitCode {
     };
     let path = path.to_string_lossy();
     let result = if check_only {
-        pipeline::check(&source).map(|()| 0).map_err(|errors| {
-            errors
-                .into_iter()
-                .map(|error| error.render(&path, &source))
-                .collect::<Vec<_>>()
-        })
+        pipeline::check_with_extensions(&source, &native.extensions)
+            .map(|()| 0)
+            .map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|error| error.render(&path, &source))
+                    .collect::<Vec<_>>()
+            })
     } else {
         let mut output = io::stdout().lock();
         let result = if source_stdin {
-            pipeline::run_with_native_settings(
+            pipeline::run_with_extensions(
                 &source,
                 &mut output,
                 options,
                 Some(Box::new(io::empty())),
                 scr_stdlib::StdlibOptions {
-                    mail,
+                    mail: native.mail,
                     ..Default::default()
                 },
+                native.extensions,
             )
         } else {
-            pipeline::run_with_native_settings(
+            pipeline::run_with_extensions(
                 &source,
                 &mut output,
                 options,
                 None,
                 scr_stdlib::StdlibOptions {
-                    mail,
+                    mail: native.mail,
                     ..Default::default()
                 },
+                native.extensions,
             )
         };
         result.map_err(|error| vec![error.render(&path, &source)])

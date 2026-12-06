@@ -5,6 +5,13 @@ use scr_diagnostics::Diagnostic;
 
 /// Validate syntax, declarations and statically known types without executing the program.
 pub fn check(source: &str) -> Result<(), Vec<Diagnostic>> {
+    check_with_extensions(source, &[])
+}
+
+pub(crate) fn check_with_extensions(
+    source: &str,
+    configured: &[scr_extension_host::ResolvedExtension],
+) -> Result<(), Vec<Diagnostic>> {
     let tokens = scr_lexer::lex(source).map_err(|error| vec![error.into()])?;
     let program = scr_parser::parse_with_diagnostics(&tokens)?;
     let mut errors = crate::validation::validate(&program);
@@ -14,6 +21,12 @@ pub fn check(source: &str) -> Result<(), Vec<Diagnostic>> {
             .map_err(|error| vec![Diagnostic::new(error.to_string(), Default::default())])?;
         crate::extensions::register(&mut runtime)
             .map_err(|error| vec![Diagnostic::new(error.to_string(), Default::default())])?;
+        for extension in configured {
+            extension
+                .manifest
+                .register_signatures(&mut runtime)
+                .map_err(|error| vec![Diagnostic::new(error.to_string(), Default::default())])?;
+        }
         errors.extend(runtime.check_program(&program));
     }
     if errors.is_empty() {
@@ -67,6 +80,18 @@ pub fn run_with_native_settings(
     input: Option<Box<dyn std::io::BufRead>>,
     native: scr_stdlib::StdlibOptions,
 ) -> Result<u8, scr_runtime::RuntimeError> {
+    run_with_extensions(source, output, options, input, native, Vec::new())
+}
+
+pub(crate) fn run_with_extensions(
+    source: &str,
+    output: &mut impl Write,
+    options: scr_runtime::RuntimeOptions,
+    input: Option<Box<dyn std::io::BufRead>>,
+    native: scr_stdlib::StdlibOptions,
+    configured: Vec<scr_extension_host::ResolvedExtension>,
+) -> Result<u8, scr_runtime::RuntimeError> {
+    let configured = std::sync::Arc::new(configured);
     let start = options
         .context
         .script_path
@@ -74,23 +99,33 @@ pub fn run_with_native_settings(
         .map(|path| options.context.working_directory.join(path))
         .and_then(|path| path.parent().map(std::path::Path::to_owned))
         .unwrap_or_else(|| options.context.working_directory.clone());
-    crate::packages::preflight(&start, &options.interrupt_flag)
+    crate::packages::preflight_configured(&start, &options.interrupt_flag, &configured)
         .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
     let cancellation = options.interrupt_flag.clone();
+    let loaded = scr_extension_host::LoadedExtensions::load(&configured, &cancellation)
+        .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
     let mut runtime = scr_runtime::Runtime::with_options(options);
     if let Some(input) = input {
         runtime.set_input_stream(input);
     }
     let resolve_cancellation = cancellation.clone();
+    let resolve_configured = configured.clone();
     runtime.set_module_resolver(move |base, name| {
-        crate::packages::resolve_for_runtime(base, name, &resolve_cancellation)
+        crate::packages::resolve_configured(base, name, &resolve_cancellation, &resolve_configured)
     });
     scr_stdlib::register_with_options(&mut runtime, native)
         .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
     crate::extensions::register(&mut runtime)
         .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
+    loaded
+        .register(&mut runtime)
+        .map_err(|error| Diagnostic::new(error.to_string(), Default::default()))?;
     runtime.add_module_policy(move |path| {
-        crate::packages::preflight(path.parent().unwrap_or(path), &cancellation)
+        crate::packages::preflight_configured(
+            path.parent().unwrap_or(path),
+            &cancellation,
+            &configured,
+        )
     });
     runtime.execute_source(source, output)
 }

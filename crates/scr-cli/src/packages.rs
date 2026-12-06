@@ -436,13 +436,13 @@ impl Drop for InstallGuard {
         let _ = fs::remove_file(&self.0);
     }
 }
-struct Installer {
+struct Installer<'a> {
     update: bool,
     offline: bool,
     reuse_installed: bool,
     active: HashSet<String>,
     count: usize,
-    extensions: Vec<crate::extensions::ExtensionInfo>,
+    extensions: Vec<crate::extensions::ExtensionInfo<'a>>,
 }
 struct InstallOptions<'a> {
     update: bool,
@@ -450,7 +450,7 @@ struct InstallOptions<'a> {
     offline: bool,
     new_manifest: Option<String>,
     reuse_installed: bool,
-    extensions: &'a [crate::extensions::ExtensionInfo],
+    extensions: &'a [crate::extensions::ExtensionInfo<'a>],
 }
 fn install(root: &Path, manifest: &Manifest, options: InstallOptions<'_>) -> Result<()> {
     let InstallOptions {
@@ -547,7 +547,7 @@ fn install(root: &Path, manifest: &Manifest, options: InstallOptions<'_>) -> Res
     }
     commit
 }
-impl Installer {
+impl Installer<'_> {
     fn dependencies(
         &mut self,
         source_root: &Path,
@@ -1071,21 +1071,6 @@ fn native_error(
         scr_runtime::NativeError::new("PackageError", error.to_string())
     }
 }
-pub(crate) fn preflight(start: &Path, flag: &Cancellation) -> scr_runtime::NativeResult<()> {
-    check_execution_checked(start, &crate::extensions::compiled(), &mut || probe(flag))
-        .map_err(|e| native_error(e, flag))
-}
-pub(crate) fn resolve_for_runtime(
-    base: &Path,
-    name: &str,
-    flag: &Cancellation,
-) -> scr_runtime::NativeResult<Option<PathBuf>> {
-    resolve_checked(base, name, &crate::extensions::compiled(), &mut || {
-        probe(flag)
-    })
-    .map_err(|e| native_error(e, flag))
-}
-
 // Walk the private installation layout back to the project's authoritative
 // lockfile. Package-supplied lockfiles never override the root dependency graph.
 fn installed_dependencies(root: &Path, depth: usize) -> Result<BTreeMap<String, Locked>> {
@@ -1127,6 +1112,28 @@ fn installed_dependencies(root: &Path, depth: usize) -> Result<BTreeMap<String, 
         return Err(fail("dependencies changed; run 'scripta install'"));
     }
     Ok(packages)
+}
+
+pub(crate) fn preflight_configured(
+    start: &Path,
+    flag: &Cancellation,
+    configured: &[scr_extension_host::ResolvedExtension],
+) -> scr_runtime::NativeResult<()> {
+    crate::extensions::with_configured(configured, |catalog| {
+        check_execution_checked(start, catalog, &mut || probe(flag))
+    })
+    .map_err(|e| native_error(e, flag))
+}
+pub(crate) fn resolve_configured(
+    base: &Path,
+    name: &str,
+    flag: &Cancellation,
+    configured: &[scr_extension_host::ResolvedExtension],
+) -> scr_runtime::NativeResult<Option<PathBuf>> {
+    crate::extensions::with_configured(configured, |catalog| {
+        resolve_checked(base, name, catalog, &mut || probe(flag))
+    })
+    .map_err(|e| native_error(e, flag))
 }
 
 #[cfg(test)]
