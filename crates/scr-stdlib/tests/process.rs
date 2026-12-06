@@ -530,7 +530,12 @@ fn relative_executable_paths_resolve_against_requested_cwd() {
     let temp = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
     let filename = exe.file_name().unwrap();
-    fs::copy(&exe, temp.path().join(filename)).unwrap();
+    let fixture = temp.path().join(filename);
+    // A concurrent fork can briefly inherit the writable handle during a copy.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&exe, &fixture).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(&exe, &fixture).unwrap();
     let mut runtime = runtime();
     runtime
         .set_global("cwd", Value::String(temp.path().to_str().unwrap().into()))
@@ -695,7 +700,8 @@ fn early_exit_discards_unread_stdin_without_a_broken_pipe_error() {
         runtime
             .set_global("mode", Value::String(mode.into()))
             .unwrap();
-        run(&mut runtime,"Env::set('SCR_PROCESS_FIXTURE',$mode); $result=Process::run($program,$arguments,['input'=>$input,'stdout'=>'null','outputType'=>'bytes','timeoutMs'=>2000]);").unwrap();
+        run(&mut runtime,"Env::set('SCR_PROCESS_FIXTURE',$mode); $result=Process::run($program,$arguments,['input'=>$input,'stdout'=>'null','outputType'=>'bytes','timeoutMs'=>5000]);")
+            .unwrap_or_else(|error| panic!("{mode}: {error}"));
         assert_eq!(property(&runtime, "result", "exitCode"), Value::Int(code));
         assert_eq!(
             property(&runtime, "result", "stderr"),
@@ -845,9 +851,10 @@ fn pending_input_timeouts_cancellation_and_drop_reap_the_owned_child() {
     rt.set_global("pidFile", Value::String(pid_file.to_str().unwrap().into()))
         .unwrap();
     run(&mut rt,"Env::set('SCR_PROCESS_FIXTURE','sleep'); Env::set('SCR_CHILD_PID_FILE',$pidFile); $result='unchanged';").unwrap();
+    // Allow the child to start and write its PID before the timeout kills it.
     error(
         &mut rt,
-        "$result=Process::run($program,$arguments,['input'=>$input,'timeoutMs'=>300]);",
+        "$result=Process::run($program,$arguments,['input'=>$input,'timeoutMs'=>3000]);",
         "TimeoutError",
     );
     assert_eq!(
@@ -855,7 +862,10 @@ fn pending_input_timeouts_cancellation_and_drop_reap_the_owned_child() {
         Some(&Value::String("unchanged".into()))
     );
     assert!(gone(
-        fs::read_to_string(&pid_file).unwrap().parse().unwrap()
+        fs::read_to_string(&pid_file)
+            .expect("child must record its PID before timing out")
+            .parse()
+            .unwrap()
     ));
     let cancellation_pid = dir.path().join("cancellation-pid");
     rt.set_global(

@@ -486,7 +486,9 @@ impl Driver {
             response.done = true;
             response.location = None;
             if let Err(error) = outcome {
-                response.code = error.code();
+                #[allow(clippy::unnecessary_cast, reason = "CURLcode is signed on MSVC")]
+                let code = error.code() as u32;
+                response.code = code;
                 response.message = error.description().into();
             }
             if response.code == 0 && entry.request.fail_on_error && status >= 400 {

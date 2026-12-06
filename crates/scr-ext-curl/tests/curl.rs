@@ -562,15 +562,26 @@ fn batch_mixed_requests_errors_and_retry_policy_match_http() {
 
 #[test]
 fn batch_timeouts_fail_fast_and_resource_limits_preserve_assignments() {
-    let server = Server::new(routes);
+    let server = Server::new(|request| {
+        if request.starts_with(b"GET /slow ") {
+            thread::sleep(Duration::from_secs(1));
+            return response(200, "", b"slow");
+        }
+        routes(request)
+    });
     let mut runtime = runtime(CurlOptions::default());
     set_url(&mut runtime, &server.url);
-    run(&mut runtime, "$results=Http::batch([$url.'/slow',$url],['timeoutMs'=>20]);$error=$results[0]['error']['kind'];$other=$results[1]['ok'];").unwrap();
+    run(&mut runtime, "$results=Http::batch([$url.'/slow',$url],['timeoutMs'=>250]);$error=$results[0]['error']['kind'];$other=$results[1]['ok'];").unwrap();
     assert_eq!(
         runtime.get_global("error"),
         Some(&Value::String("TimeoutError".into()))
     );
-    assert_eq!(runtime.get_global("other"), Some(&Value::Bool(true)));
+    assert_eq!(
+        runtime.get_global("other"),
+        Some(&Value::Bool(true)),
+        "batch results: {:?}",
+        runtime.get_global("results")
+    );
     let error=run(&mut runtime,"$preserved='old';$preserved=Http::batch([$url.'/slow',$url],['timeoutMs'=>10,'failFast'=>true]);").unwrap_err();
     assert!(error.message.contains("TimeoutError"));
     assert_eq!(
