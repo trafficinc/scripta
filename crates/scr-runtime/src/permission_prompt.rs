@@ -68,9 +68,31 @@ impl PermissionConfig {
         self.alias_check(rule).is_ok() && self.manager().authorize_rule(rule).is_allowed()
     }
     pub fn request_permission(&self, rule: Rule) -> NativeResult<bool> {
-        self.ask(rule.clone(), "permission_request", || {
+        if self.audit.is_none() {
+            return self.ask(rule.clone(), "permission_request", || {
+                self.manager().authorize_rule(&rule)
+            });
+        }
+        let initial = self.manager().authorize_rule(&rule);
+        let result = self.ask(rule.clone(), "permission_request", || {
             self.manager().authorize_rule(&rule)
-        })
+        });
+        if matches!(&result, Err(error) if matches!(error.kind.as_str(), "Interrupted"|"ResourceLimitError"))
+        {
+            return result;
+        }
+        let source = if initial == Decision::PromptRequired && self.prompt.is_some() {
+            "host_request"
+        } else {
+            crate::permission_audit::decision_source(initial)
+        };
+        self.audit_rule(
+            &rule,
+            "permission_request",
+            result.as_ref().copied().unwrap_or(false),
+            source,
+        )?;
+        result
     }
     pub fn revoke_permission(&self, rule: Rule) -> NativeResult<()> {
         // Retain safe traversal for the remainder of a previously broad grant.
@@ -85,7 +107,8 @@ impl PermissionConfig {
                 .file_authority
                 .acquire_rule(&Rule::all(rule.permission()));
         }
-        self.manager().revoke(rule)?;
+        self.manager().revoke(rule.clone())?;
+        self.audit_rule(&rule, "permission_revoke", false, "reduction")?;
         Ok(())
     }
     pub(crate) fn authorize_native(
@@ -98,15 +121,21 @@ impl PermissionConfig {
             Some(r) => Operation::resource(category, r)?,
             None => Operation::category(category),
         };
-        match self.manager().authorize(op) {
-            Decision::Allowed => return Ok(()),
+        let initial = self.manager().authorize(op);
+        match initial {
+            Decision::Allowed => {
+                self.audit_decision(category, resource, operation, initial, None)?;
+                return Ok(());
+            }
             Decision::Denied(_) => {
+                self.audit_decision(category, resource, operation, initial, None)?;
                 return Err(NativeError::new(
                     "PermissionError",
                     format!("permission denied: {category}"),
                 ));
             }
             Decision::PromptRequired if self.prompt.is_none() => {
+                self.audit_decision(category, resource, operation, initial, None)?;
                 return Err(NativeError::new(
                     "PermissionError",
                     format!("permission denied: {category}"),
@@ -121,7 +150,24 @@ impl PermissionConfig {
             Some(resource) => Rule::new(category, Scope::Exact(resource.clone()))?,
             None => Rule::all(category),
         };
-        if self.ask(rule, operation, || self.manager().authorize(op))? {
+        let result = self.ask(rule, operation, || self.manager().authorize(op));
+        if matches!(&result, Err(error) if matches!(error.kind.as_str(), "Interrupted"|"ResourceLimitError"))
+        {
+            return result.map(|_| ());
+        }
+        let allowed = result.as_ref().copied().unwrap_or(false);
+        self.audit_decision(
+            category,
+            resource,
+            operation,
+            if allowed {
+                Decision::Allowed
+            } else {
+                self.manager().authorize(op)
+            },
+            Some("host_request"),
+        )?;
+        if result? {
             Ok(())
         } else {
             Err(NativeError::new(

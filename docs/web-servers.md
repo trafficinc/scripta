@@ -905,3 +905,12 @@ effect after receipt at authorization checkpoints; already admitted I/O may fini
 The parent always denies worker subprocess execution, including in unrestricted
 mode. Source watch/recycle uses the original selected startup authority and creates
 a fresh control lifetime per request.
+
+
+Permission audit prefix options also apply to serve. Records are emitted only by
+the parent, with a fresh execution ID per request and command-wide sequence/budget;
+HTTP bodies never include audit metadata. Worker records wait for authenticated
+parent write acknowledgements. A failed/exhausted sink signals supervisor shutdown
+and fails the command; an in-flight native operation may already have completed.
+Audit observes capability decisions, not HTTP access-log outcomes. See
+[audit destinations, schema and limits](development.md#permission-audit-and-migration).

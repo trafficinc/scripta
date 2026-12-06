@@ -27,8 +27,10 @@ Usage: scripta version
 
 Permissions (before source/test/serve options): --allow-<category>[=resources],
   --deny-<category>[=resources], --policy=<file>, --no-prompt, -A / --allow-all.
+Audit: --audit-permissions[=text|json], --audit-permissions-output=<new-file>.
+Audit defaults to parent stderr; never grants access or writes script stdout.
 Categories: read, write, net, env, run, db, sys, ffi. Denies win.
-Scoped run/db and ffi grants are unsupported. Playground rejects permission options.
+Scoped run and ffi grants are unsupported; named db grants require a trusted registry. Playground rejects permission options.
 No permission options retains legacy automation; scoped native enforcement is incomplete.
 Options: --help, -h, --version
 Use scripta run -- <file> for paths starting with a dash or matching command names.

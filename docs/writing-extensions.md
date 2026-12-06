@@ -333,3 +333,21 @@ approval acquires safe roots before publishing a grant; roots retained by earlie
 handles are never replaced. A missing/unsupported file anchor fails closed. See
 [permission APIs and limits](standard-library.md#permission-inspection-and-requests).
 
+
+
+## Trusted permission audit
+
+PermissionConfig::with_audit_service accepts Arc<dyn PermissionAudit>. Its record
+callback receives a bounded PermissionAuditEvent with category, fixed operation,
+allow/deny, source and an opaque resource fingerprint. It never receives credential
+values, DSNs or raw descriptors. Bound and serialize output in the host, propagate
+write/flush errors and never call back into permission checks from record. The pure
+manager and allows/check predicates intentionally have no output side effects.
+Native extensions must use require/require_resource at actual admission; predicates
+alone do not produce a complete audit. An allow is not an I/O success receipt.
+Clones/forks retain the audit sink; choose an explicit execution label/service for
+independent work. CLI worker actors remove local sinks and forward events to the
+parent, which alone owns destinations and global output budgets. New transports
+must authenticate and sequence both records and acknowledgements; never trust
+script output as audit metadata. See the
+[CLI schema and migration contract](development.md#permission-audit-and-migration).

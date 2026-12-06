@@ -3188,3 +3188,37 @@ fn selected_permission_authority_survives_worker_recycle_and_source_watch() {
         b"new-truefalsefalse"
     );
 }
+
+#[test]
+fn worker_audit_is_parent_owned_and_never_enters_http_responses() {
+    let server = Server::start_with_permissions(
+        "echo str(permission_request('env','PRIVATE_WEB_NAME'));permission_revoke('env','PRIVATE_WEB_NAME');echo str(permission_request('env','PRIVATE_WEB_NAME'));",
+        None,
+        &["--log-format", "json"],
+        &[],
+        &[
+            "--audit-permissions=json",
+            "--allow-env=PRIVATE_WEB_NAME",
+            "--no-prompt",
+        ],
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            server.request("GET", "/", b"", "text/plain").2,
+            b"truefalse"
+        );
+    }
+    let records: Vec<_> = json_events(&server)
+        .into_iter()
+        .filter(|event| event["event"] == "permission")
+        .collect();
+    assert_eq!(records.len(), 6);
+    assert_ne!(records[0]["execution"], records[3]["execution"]);
+    assert_eq!(records[0]["sequence"], 1);
+    assert_eq!(records[5]["sequence"], 6);
+    assert!(
+        records
+            .iter()
+            .all(|record| !record.to_string().contains("PRIVATE_WEB_NAME"))
+    );
+}

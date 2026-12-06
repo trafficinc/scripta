@@ -4,3 +4,10 @@ echo "env request: " . str($requested) . "\n";
 permission_revoke("env", "SCRIPTA_EXAMPLE_CONFIG");
 echo "after revoke: " . str(permission_check("env", "SCRIPTA_EXAMPLE_CONFIG")) . "\n";
 echo "ffi: " . str(permission_check("ffi")) . "\n";
+$saved = "unchanged";
+try {
+    $saved = Env::get("SCRIPTA_EXAMPLE_CONFIG");
+} catch (PermissionError $error) {
+    echo "revoked access denied\n";
+}
+echo "assignment: " . $saved . "\n";

@@ -115,12 +115,22 @@ pub type NativeResult<T = Value> = Result<T, NativeError>;
 /// Compatibility facade over execution authority and narrow legacy host switches.
 /// Default remains legacy automation until every native adapter is migrated.
 /// Clones share manager state; host configuration switches are copied.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PermissionConfig {
     manager: scr_permissions::PermissionManager,
+    pub(crate) audit: Option<std::sync::Arc<dyn crate::PermissionAudit>>,
     pub(crate) prompt: Option<std::sync::Arc<crate::permission_prompt::PromptState>>,
     legacy: BTreeSet<&'static str>,
     pub(crate) file_authority: crate::filesystem_access::FileAuthority,
+}
+impl std::fmt::Debug for PermissionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PermissionConfig")
+            .field("manager", &self.manager)
+            .field("legacy", &self.legacy)
+            .field("auditing", &self.audit.is_some())
+            .finish_non_exhaustive()
+    }
 }
 const LEGACY_AUTOMATION: &[&str] = &[
     "sleep",
@@ -171,6 +181,7 @@ impl PermissionConfig {
             file_authority: crate::filesystem_access::FileAuthority::prepare(&manager),
             manager,
             prompt: None,
+            audit: None,
             legacy: LEGACY_AUTOMATION.iter().copied().collect(),
         }
     }
@@ -179,6 +190,7 @@ impl PermissionConfig {
         Self {
             manager: scr_permissions::PermissionManager::default(),
             prompt: None,
+            audit: None,
             legacy: BTreeSet::new(),
             file_authority: Default::default(),
         }
@@ -194,6 +206,7 @@ impl PermissionConfig {
             manager,
             prompt: None,
             legacy: self.legacy.clone(),
+            audit: self.audit.clone(),
         }
     }
     /// Separate execution with an inherited policy snapshot. Worker threads of one
@@ -203,6 +216,7 @@ impl PermissionConfig {
             manager: self.manager.fork()?,
             prompt: None,
             legacy: self.legacy.clone(),
+            audit: self.audit.clone(),
             file_authority: self.file_authority.clone(),
         })
     }
@@ -237,7 +251,7 @@ impl PermissionConfig {
     /// Legacy checks require whole-category authority. A scoped grant cannot make
     /// an unmediated operation succeed without knowing its actual resource.
     pub fn require(&self, capability: &str) -> NativeResult<()> {
-        let category = self.legacy_category(capability)?;
+        let category = self.require_category(capability)?;
         if let Some(category) = category {
             self.authorize_native(category, None, capability)?;
         }
@@ -261,7 +275,7 @@ impl PermissionConfig {
         capability: &str,
         resource: &scr_permissions::Resource,
     ) -> NativeResult<()> {
-        let category = self.legacy_category(capability)?.ok_or_else(|| {
+        let category = self.require_category(capability)?.ok_or_else(|| {
             NativeError::type_error("native capability does not accept a resource")
         })?;
         self.authorize_native(category, Some(resource), capability)
@@ -269,7 +283,25 @@ impl PermissionConfig {
     /// Check only the immutable native host switch before filtering a collection.
     /// This does not authorize any resource; callers must also check every entry.
     pub fn require_host_switch(&self, capability: &str) -> NativeResult<()> {
-        self.legacy_category(capability).map(|_| ())
+        self.require_category(capability).map(|_| ())
+    }
+    fn require_category(
+        &self,
+        capability: &str,
+    ) -> NativeResult<Option<scr_permissions::Permission>> {
+        let result = self.legacy_category(capability);
+        if result.is_err() {
+            if let Some((_, Some(category))) = legacy_capability(capability) {
+                self.audit_decision(
+                    category,
+                    None,
+                    capability,
+                    scr_permissions::Decision::Denied(scr_permissions::DenialReason::HostCeiling),
+                    Some("host_switch"),
+                )?;
+            }
+        }
+        result
     }
     fn legacy_category(
         &self,

@@ -627,6 +627,11 @@ operations described in the adapter matrix. It is not an OS sandbox
 for arbitrary trusted Rust extensions or child processes. See
 [host configuration](standard-library.md#runtime-context-and-errors).
 
+Optional host permission audit records reached native checks and explicit requests
+without changing authority. Inspection remains free of audit I/O. AuditError reports
+a failed diagnostic sink; the CLI also exits unsuccessfully after audit failure.
+See [audit and migration](development.md#permission-audit-and-migration).
+
 ## Runtime values, scopes, and execution
 
 Top-level function declarations are registered before any other top-level

@@ -24,6 +24,8 @@ mod copy_validation;
 #[cfg(test)]
 mod copy_validation_tests;
 mod database_bindings;
+mod permission_audit;
+pub use permission_audit::{PermissionAudit, PermissionAuditEvent, permission_audit_operation};
 mod permission_prompt;
 pub use permission_prompt::{PermissionPrompt, PermissionPromptChoice, PermissionPromptRequest};
 mod environment;

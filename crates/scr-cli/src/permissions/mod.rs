@@ -1,4 +1,5 @@
 //! Host-only permission selection/configuration. No script initialization or prompts.
+pub(crate) mod audit;
 mod config;
 pub(crate) mod control;
 mod flags;
@@ -181,6 +182,8 @@ fn file_roots(permissions: &scr_runtime::PermissionConfig) -> Result<Vec<FileRoo
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Prepared {
+    #[serde(skip)]
+    pub(crate) audit: Option<std::sync::Arc<audit::Sink>>,
     version: u8,
     mode: LaunchMode,
     no_prompt: bool,
@@ -233,6 +236,7 @@ fn read_entries<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl Prepared {
     pub fn legacy() -> Self {
         Self {
+            audit: None,
             version: 3,
             mode: LaunchMode::Legacy,
             no_prompt: true,
@@ -301,6 +305,13 @@ impl Prepared {
     }
     pub fn apply(&self, options: &mut scr_runtime::RuntimeOptions) -> Result<(), String> {
         let policy = self.policy()?;
+        if let Some(audit) = &self.audit {
+            options.context.permissions = options
+                .context
+                .permissions
+                .clone()
+                .with_audit_service(audit.clone());
+        }
         options.context.permissions = options.context.permissions.clone().without_prompt_service();
         if self.mode == LaunchMode::Legacy {
             return Ok(());
@@ -436,9 +447,14 @@ impl Options {
         if !self.active() {
             let mut prepared = Prepared::legacy();
             prepared.no_prompt = self.no_prompt;
+            prepared.audit = self
+                .audit
+                .map(|format| audit::Sink::open(format, self.audit_output.as_deref()))
+                .transpose()?;
             return Ok(prepared);
         }
         let mut prepared = Prepared {
+            audit: None,
             version: 3,
             mode: if unrestricted {
                 LaunchMode::Unrestricted
@@ -543,6 +559,10 @@ impl Options {
         prepared.file_roots = file_roots(&authority)?;
         prepared.filesystem_authority = Some(authority);
         prepared.encode()?;
+        prepared.audit = self
+            .audit
+            .map(|format| audit::Sink::open(format, self.audit_output.as_deref()))
+            .transpose()?;
         Ok(prepared)
     }
 }

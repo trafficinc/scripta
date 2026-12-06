@@ -18,6 +18,7 @@ pub(super) fn native() -> NativeError {
 #[serde(deny_unknown_fields)]
 pub(super) struct Bootstrap {
     pub version: u8,
+    pub audit: bool,
     pub address: SocketAddr,
     pub token: [u8; 32],
     pub execution: [u8; 16],
@@ -90,6 +91,10 @@ impl Root {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub(super) enum ToParent {
+    Audit {
+        sequence: u64,
+        record: super::super::audit::Record,
+    },
     Hello {
         execution: [u8; 16],
         token: [u8; 32],
@@ -107,6 +112,10 @@ pub(super) enum ToParent {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub(super) enum ToChild {
+    AuditAck {
+        execution: [u8; 16],
+        sequence: u64,
+    },
     Update {
         execution: [u8; 16],
         revision: u64,

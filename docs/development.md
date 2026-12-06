@@ -752,3 +752,99 @@ Validation uses deterministic injected host services and bounded local pseudo-
 terminal fixtures. No normal test waits for a human. Native Windows console and
 cross-process prompting need their own platform/phase evidence; macOS PTY success
 does not establish Windows support.
+
+
+### Permission audit and migration
+
+Auditing is opt-in and leaves the selected authority unchanged:
+
+```sh
+scripta run --audit-permissions=json --allow-sys --no-prompt examples/permissions.scripta
+scripta run --audit-permissions=text --policy=examples/permissions-policy.toml --no-prompt examples/permissions.scripta
+scripta run --audit-permissions=json --audit-permissions-output=permissions-audit.jsonl --policy=examples/permissions-policy.toml --no-prompt examples/permissions.scripta
+```
+
+Put these options before the source path and before test/serve options. The default
+destination is parent stderr, separate from script stdout, test JSON reports and
+HTTP responses. Stderr can also contain ordinary diagnostics and script error
+output; use a dedicated new file when consuming only audit records as JSONL.
+`--audit-permissions-output=<new-file>` requires auditing, creates
+a new file exclusively, and refuses existing files, symlinks and `-` (stdout).
+Unix files are created with mode `0600` subject to the host umask. Select a trusted
+parent directory; this setup path does not claim adversarial ancestor containment.
+No policy file or script value can enable audit output or select its destination.
+
+Text emits one escaped/fixed-label line per observed permission check. JSON emits
+one object per line, schema version 1, with fields `version`, `event` (permission),
+`execution`, `sequence`, `category`, `operation`, `allowed`, `source`,
+`resource_kind`, `resource_id`. Sequence is command-wide and starts at 1; execution
+is foreground or an opaque parent execution ID for each worker case/request.
+Resource IDs are opaque 64-bit descriptor fingerprints (JSON integers, text hex),
+with null/all for category-only checks. Endpoint scope requests hash the descriptor
+without DNS; connected network checks also include the approved peer. Raw paths,
+names, addresses, executable identity tokens, arguments, DSNs, credentials,
+environment values and source text are omitted. Fingerprints are correlation hints
+within a build/host, may collide, and are neither authorization nor secret hashes.
+Custom operation labels become native; only fixed labels enter diagnostic output.
+
+Sources distinguish effective policy, missing authority, explicit denies, immutable
+ceilings, host switches, revocation, unsupported/unavailable state, host requests,
+and reductions. The operation label identifies explicit script requests. An allow records a capability decision, not proof
+that native I/O completed successfully. Predicates (`permission_check`, list/mode,
+allows_legacy/allows_resource) remain free of audit I/O. Filtered enumeration and
+owned cleanup need not emit individual records. Audit therefore observes actual
+mediated admissions and explicit requests/reductions, not all possible effects.
+A denied first operation cannot expose code never reached. Auditing never learns,
+writes or grants a policy automatically; review scopes manually using source and
+the adapter matrix. Never derive permission flags from fingerprint values.
+
+The parent serializes and flushes records with hard limits: at most 4096 records,
+1 MiB of audit records total and 1024 bytes per record per invocation, shared by all test cases or
+web requests. Audit-disabled execution does not install a sink. Worker records use
+the authenticated control channel and wait for the parent write acknowledgement;
+workers cannot open an audit destination. Write/flush failure or exhausted limits
+returns AuditError and makes the CLI exit unsuccessfully even if script catches it.
+Web failures signal supervisor shutdown; control failure interrupts affected
+workers. Writes can fail after partial output, and already admitted native I/O,
+approved grants or revocations are not rolled back. Arbitrarily blocking host
+writers are not a bounded-time service; use ordinary local diagnostic destinations.
+
+Migration steps for the current incremental build:
+
+1. Run controlled workloads with explicit allow/deny scopes and --no-prompt; use
+   optional audit to inspect reached checks. Missing policy/default execution is
+   still legacy automation in this phase. Restricted defaults have not shipped.
+2. Select [permissions-policy.toml](../examples/permissions-policy.toml) explicitly
+   for the named environment example. Discovered package/dependency configuration
+   never grants authority. Relative policy paths resolve from that policy's directory.
+3. Use -A/--allow-all or explicitly select
+   [permissions-unrestricted.toml](../examples/permissions-unrestricted.toml) only
+   when the application should have broad authority. Both retain immutable host
+   ceilings, web worker bans, TLS, ownership, limits and native API rules. They
+   conflict with selective allow/deny entries; bad selected policy is still fatal.
+4. Catch PermissionError for recoverable denials and preserve failed assignments;
+   do not retry by self-granting. FFI grants remain unsupported without a reviewed
+   foreign loader. Native feature availability and unsupported scoped adapters
+   remain separate from permission_check results.
+
+Rust hosts should replace direct mutation of the removed PermissionConfig.allowed
+field with checked allow_legacy/deny_legacy/clear_legacy switches and an explicit
+PermissionManager policy installed through from_manager. A switch alone grants no
+manager authority. deny_all disables both host switches and sensitive grants;
+legacy_automation explicitly requests the temporary permissive migration behavior.
+Default still selects that migration behavior today; do not depend on it for a
+future restricted-default host. with_manager is trusted startup setup and must
+preserve the immutable ceiling; fork creates independent execution state, while
+clones and effectful native jobs share their originating manager.
+
+CLI worker startup is host-compiled, private and versioned; internal worker commands
+are not stable embedding interfaces. Use scr-web's documented trusted startup and
+execution-control hooks. Startup drops prompt services; each worker execution gets
+a parent control lifetime, and dynamic grants do not survive into another case or
+request. Native audit handlers are explicit trusted host services; clones/forks
+retain the diagnostic sink, so embedders must attach an appropriate execution
+label/service for independent executions. The CLI attaches fresh remote services.
+Legacy automation keeps process.shell disabled unless a host opts in. Whole run
+CLI grants and explicit unrestricted selection opt into the shell switch; scoped
+run is still unavailable. Shell permission does not bypass process/native rules or
+environment filtering; subprocesses and arbitrary native code are not OS-sandboxed.

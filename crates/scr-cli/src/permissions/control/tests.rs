@@ -22,6 +22,7 @@ fn factory(grants: Vec<Rule>, denies: Vec<Rule>) -> Factory {
             )
             .unwrap(),
         ),
+        audit: None,
         script: PathBuf::from("controller.scripta"),
         no_prompt: false,
         web: false,

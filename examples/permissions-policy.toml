@@ -1,0 +1,5 @@
+# Select explicitly from the workspace root with --policy=examples/permissions-policy.toml.
+[permissions]
+env = ["SCRIPTA_EXAMPLE_CONFIG"]
+run = false
+ffi = false

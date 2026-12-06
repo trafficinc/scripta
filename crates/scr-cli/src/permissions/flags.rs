@@ -11,6 +11,8 @@ pub(crate) struct FlagRule {
 /// Interpreter prefix options. Paths following a source file never enter this parser.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
+    pub(crate) audit: Option<super::audit::Format>,
+    pub(crate) audit_output: Option<PathBuf>,
     pub(crate) policy: Option<PathBuf>,
     pub(crate) unrestricted: bool,
     pub(crate) no_prompt: bool,
@@ -41,6 +43,22 @@ impl Options {
                     return Err(fail("repeated allow-all option"));
                 }
                 options.unrestricted = true;
+            } else if arg == "--audit-permissions" || arg.starts_with("--audit-permissions=") {
+                if options.audit.is_some() {
+                    return Err(fail("repeated audit-permissions option"));
+                }
+                options.audit = Some(
+                    match arg.strip_prefix("--audit-permissions=").unwrap_or("text") {
+                        "text" => super::audit::Format::Text,
+                        "json" => super::audit::Format::Json,
+                        _ => return Err(fail("audit-permissions requires text or json")),
+                    },
+                );
+            } else if let Some(path) = arg.strip_prefix("--audit-permissions-output=") {
+                if options.audit_output.is_some() || path.is_empty() || path == "-" {
+                    return Err(fail("select one new audit diagnostic file, never stdout"));
+                }
+                options.audit_output = Some(PathBuf::from(path));
             } else if arg == "--no-prompt" {
                 if options.no_prompt {
                     return Err(fail("repeated no-prompt option"));
@@ -118,7 +136,8 @@ impl Options {
                     resources,
                 });
             } else {
-                if arg.starts_with("--policy")
+                if arg.starts_with("--audit-permissions")
+                    || arg.starts_with("--policy")
                     || arg.starts_with("--no-prompt=")
                     || arg.starts_with("--allow-all=")
                 {
@@ -127,6 +146,9 @@ impl Options {
                 break;
             }
             index += 1;
+        }
+        if options.audit_output.is_some() && options.audit.is_none() {
+            return Err(fail("audit output requires --audit-permissions"));
         }
         if options.unrestricted && !options.rules.is_empty() {
             return Err(fail("allow-all conflicts with selective permission rules"));

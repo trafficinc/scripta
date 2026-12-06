@@ -472,6 +472,10 @@ fn run(args: Vec<OsString>, permission_options: crate::permissions::Options) -> 
             summary.skipped
         );
     }
+    if let Err(error) = crate::permissions::audit::finish(&permissions.audit) {
+        eprintln!("{error}");
+        return Ok(if cancelled { 130 } else { 1 });
+    }
     Ok(if cancelled {
         130
     } else if summary.failed > 0 {

@@ -363,3 +363,204 @@ fn reference_documents_all_permission_exports() {
         assert!(reference.contains(&format!("{name}(")), "{name}");
     }
 }
+
+#[test]
+fn audit_is_opt_in_redacted_and_separate_from_script_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.scripta"),
+        "echo 'body'; Env::get('PRIVATE_NAME_SECRET');",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scripta"))
+        .current_dir(root)
+        .args([
+            "--audit-permissions=json",
+            "--allow-env=PRIVATE_NAME_SECRET",
+            "app.scripta",
+        ])
+        .env("PRIVATE_NAME_SECRET", "PRIVATE_VALUE_SECRET")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"body");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(!text.contains("PRIVATE_"));
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(!records.is_empty());
+    assert!(records.iter().any(|r| r["category"] == "env"
+        && r["allowed"] == true
+        && r["operation"] == "environment.read"));
+    assert!(
+        records
+            .iter()
+            .all(|r| r["version"] == 1 && r["execution"] == "foreground")
+    );
+    fs::write(
+        root.join("app.scripta"),
+        "echo File::read('PRIVATE_PATH_SECRET');",
+    )
+    .unwrap();
+    let output = run(
+        root,
+        &["--audit-permissions", "--deny-read", "app.scripta"],
+        1,
+    );
+    let text = String::from_utf8_lossy(&output.stderr);
+    let record = text
+        .lines()
+        .find(|line| line.starts_with("permission-audit"))
+        .unwrap();
+    assert!(record.contains("decision=deny") && record.contains("source=explicit_deny"));
+    assert!(!record.contains("PRIVATE_"));
+}
+
+#[test]
+fn audit_destinations_never_overwrite_and_options_never_change_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("app.scripta"), "echo permission_mode();").unwrap();
+    assert_eq!(
+        run(root, &["--audit-permissions=json", "app.scripta"], 0).stdout,
+        run(root, &["app.scripta"], 0).stdout
+    );
+    for flag in [
+        "--audit-permissions=bad",
+        "--audit-permissions-output=-",
+        "--audit-permissions-output=report",
+        "--audit-permissions-output",
+        "--audit-permissions=json --audit-permissions=text",
+    ] {
+        let flags: Vec<_> = flag.split_whitespace().chain(["app.scripta"]).collect();
+        run(root, &flags, 2);
+    }
+    fs::write(root.join("report"), "KEEP").unwrap();
+    run(
+        root,
+        &[
+            "--audit-permissions=json",
+            "--audit-permissions-output=report",
+            "app.scripta",
+        ],
+        2,
+    );
+    assert_eq!(fs::read(root.join("report")).unwrap(), b"KEEP");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("report"), root.join("linked-report")).unwrap();
+        run(
+            root,
+            &[
+                "--audit-permissions=json",
+                "--audit-permissions-output=linked-report",
+                "app.scripta",
+            ],
+            2,
+        );
+        assert_eq!(fs::read(root.join("report")).unwrap(), b"KEEP");
+    }
+    fs::write(
+        root.join("app.scripta"),
+        "echo str(permission_request('env','PRIVATE_REQUEST')); ",
+    )
+    .unwrap();
+    let output = run(
+        root,
+        &[
+            "--audit-permissions=json",
+            "--audit-permissions-output=new-report",
+            "--allow-sys",
+            "--no-prompt",
+            "app.scripta",
+        ],
+        0,
+    );
+    assert_eq!(output.stdout, b"false");
+    assert!(output.stderr.is_empty());
+    let text = fs::read_to_string(root.join("new-report")).unwrap();
+    assert!(!text.contains("PRIVATE_REQUEST"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text.trim()).unwrap()["allowed"],
+        false
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(root.join("new-report"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn worker_audit_uses_parent_diagnostics_and_independent_execution_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("audit_test.scripta"), "function test_a(){Assert::isFalse(permission_request('env','PRIVATE_WORKER_NAME'));} function test_b(){Assert::isFalse(permission_request('env','PRIVATE_WORKER_NAME'));}").unwrap();
+    let output = run(
+        root,
+        &[
+            "test",
+            "--audit-permissions=json",
+            "--allow-sys",
+            "--no-prompt",
+            "--format",
+            "json",
+            "audit_test.scripta",
+        ],
+        0,
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["passed"], 2);
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(!text.contains("PRIVATE_WORKER_NAME"));
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0]["execution"], records[1]["execution"]);
+    assert_eq!(records[0]["sequence"], 1);
+    assert_eq!(records[1]["sequence"], 2);
+}
+
+#[test]
+fn exhausted_audit_output_is_bounded_and_returns_failure_even_when_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("app.scripta"), "for($i=0;$i<5000;$i+=1){try{permission_request('env','PRIVATE_NAME');}catch(AuditError $e){}} echo 'done';").unwrap();
+    let output = run(
+        root,
+        &[
+            "--audit-permissions",
+            "--allow-sys",
+            "--no-prompt",
+            "app.scripta",
+        ],
+        1,
+    );
+    assert_eq!(output.stdout, b"done");
+    assert!(output.stderr.len() <= 1024 * 1024 + 1024);
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(!text.contains("PRIVATE_NAME"));
+    assert!(text.contains("permission audit output failed"));
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("permission-audit "))
+            .count(),
+        4096
+    );
+}

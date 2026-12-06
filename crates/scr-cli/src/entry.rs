@@ -197,7 +197,7 @@ pub fn main() -> ExitCode {
         };
         result.map_err(|error| vec![error.render(&path, &source)])
     };
-    match result {
+    let code = match result {
         Ok(code) => ExitCode::from(code),
         Err(errors) => {
             for error in errors {
@@ -209,7 +209,16 @@ pub fn main() -> ExitCode {
                 1
             })
         }
+    };
+    if let Err(error) = crate::permissions::audit::finish(&prepared_permissions.audit) {
+        eprintln!("{error}");
+        return ExitCode::from(if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
+            130
+        } else {
+            1
+        });
     }
+    code
 }
 
 pub(crate) fn limits() -> Result<scr_runtime::RuntimeOptions, String> {

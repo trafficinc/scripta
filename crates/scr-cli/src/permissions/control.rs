@@ -23,6 +23,7 @@ use wire::*;
 #[derive(Clone)]
 pub(crate) struct Factory {
     pub base: PermissionConfig,
+    audit: Option<Arc<super::audit::Sink>>,
     script: PathBuf,
     no_prompt: bool,
     web: bool,
@@ -43,7 +44,8 @@ impl Factory {
         let mut options = RuntimeOptions::default();
         prepared.apply(&mut options)?;
         Ok(Self {
-            base: options.context.permissions,
+            base: options.context.permissions.without_audit_service(),
+            audit: prepared.audit.clone(),
             script: script.to_owned(),
             no_prompt: prepared.no_prompt,
             web,
@@ -85,7 +87,8 @@ impl Factory {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let mut bootstrap = Bootstrap {
-            version: 1,
+            version: 2,
+            audit: self.audit.is_some(),
             address: listener.local_addr()?,
             token: [0; 32],
             execution: [0; 16],
@@ -96,11 +99,12 @@ impl Factory {
             .map_err(|_| io::Error::other("permission control entropy unavailable"))?;
         let startup = encode(&bootstrap)?;
         let master = self.base.clone();
+        let audit = self.audit.clone();
         let flag = stop.clone();
         thread::Builder::new()
             .name("scripta-permission-parent".into())
             .spawn(move || {
-                let _ = serve(listener, bootstrap, config, master, flag.clone());
+                let _ = serve(listener, bootstrap, config, master, flag.clone(), audit);
                 flag.store(true, Ordering::Release);
             })?;
         Ok(scr_web::ExecutionControlLease {
@@ -139,6 +143,7 @@ fn serve(
     config: PermissionConfig,
     master: PermissionConfig,
     stop: Arc<AtomicBool>,
+    audit: Option<Arc<super::audit::Sink>>,
 ) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut attempts = 0;
@@ -264,6 +269,27 @@ fn serve(
         }
         if let Some(message) = frames.read::<ToParent>()? {
             match message {
+                ToParent::Audit {
+                    sequence: id,
+                    record,
+                } => {
+                    if Some(id) != sequence.checked_add(1) {
+                        return Err(invalid());
+                    }
+                    sequence = id;
+                    let sink = audit.as_ref().ok_or_else(invalid)?;
+                    let execution = bootstrap
+                        .execution
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>();
+                    sink.record_for(&execution, &record)
+                        .map_err(|_| invalid())?;
+                    frames.send(&ToChild::AuditAck {
+                        execution: bootstrap.execution,
+                        sequence: id,
+                    })?;
+                }
                 ToParent::Hello { .. } => return Err(invalid()),
                 ToParent::Reduce {
                     sequence: id,
@@ -296,9 +322,15 @@ fn serve(
     }
 }
 
-struct Call {
-    rule: RuleData,
-    reply: mpsc::SyncSender<NativeResult<Choice>>,
+enum Call {
+    Ask {
+        rule: RuleData,
+        reply: mpsc::SyncSender<NativeResult<Choice>>,
+    },
+    Audit {
+        record: super::audit::Record,
+        reply: mpsc::SyncSender<NativeResult<()>>,
+    },
 }
 struct Remote {
     sender: mpsc::SyncSender<Call>,
@@ -311,7 +343,7 @@ impl PermissionPrompt for Remote {
         }
         let (sender, receiver) = mpsc::sync_channel(1);
         self.sender
-            .send(Call {
+            .send(Call::Ask {
                 rule: RuleData::new(&request.rule)?,
                 reply: sender,
             })
@@ -328,12 +360,36 @@ impl PermissionPrompt for Remote {
         }
     }
 }
+impl scr_runtime::PermissionAudit for Remote {
+    fn record(&self, event: &scr_runtime::PermissionAuditEvent) -> NativeResult<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(super::audit::error());
+        }
+        let (reply, receive) = mpsc::sync_channel(1);
+        self.sender
+            .send(Call::Audit {
+                record: super::audit::Record::new(event)?,
+                reply,
+            })
+            .map_err(|_| super::audit::error())?;
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return Err(super::audit::error());
+            }
+            match receive.recv_timeout(Duration::from_millis(10)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(super::audit::error()),
+            }
+        }
+    }
+}
 pub(crate) fn install(bytes: &[u8], options: &mut RuntimeOptions) -> NativeResult<()> {
     if bytes.is_empty() || bytes.len() > scr_web::MAX_EXECUTION_CONTROL_BYTES {
         return Err(native());
     }
     let bootstrap: Bootstrap = serde_json::from_slice(bytes).map_err(|_| native())?;
-    if bootstrap.version != 1
+    if bootstrap.version != 2
         || !bootstrap.address.ip().is_loopback()
         || bootstrap.address.port() == 0
     {
@@ -348,7 +404,12 @@ pub(crate) fn install(bytes: &[u8], options: &mut RuntimeOptions) -> NativeResul
             token: bootstrap.token,
         })
         .map_err(|_| native())?;
-    let config = options.context.permissions.clone().without_prompt_service();
+    let config = options
+        .context
+        .permissions
+        .clone()
+        .without_prompt_service()
+        .without_audit_service();
     let manager = config.manager().clone();
     let deadline = Instant::now() + Duration::from_secs(2);
     let revision = loop {
@@ -372,6 +433,7 @@ pub(crate) fn install(bytes: &[u8], options: &mut RuntimeOptions) -> NativeResul
     options.interrupt_flag = Some(cancellation.clone());
     let (sender, receiver) = mpsc::sync_channel(1);
     let flag = cancellation.clone();
+    let auditing = bootstrap.audit;
     thread::Builder::new()
         .name("scripta-permission-child".into())
         .spawn(move || {
@@ -389,13 +451,29 @@ pub(crate) fn install(bytes: &[u8], options: &mut RuntimeOptions) -> NativeResul
             }
         })
         .map_err(|_| native())?;
-    options.context.permissions = options.context.permissions.clone().with_prompt_service(
-        Arc::new(Remote {
-            sender,
-            stop: cancellation.clone(),
-        }),
-        Some(cancellation),
-    );
+    options.context.permissions = options
+        .context
+        .permissions
+        .clone()
+        .without_audit_service()
+        .with_prompt_service(
+            Arc::new(Remote {
+                sender: sender.clone(),
+                stop: cancellation.clone(),
+            }),
+            Some(cancellation.clone()),
+        );
+    if auditing {
+        options.context.permissions =
+            options
+                .context
+                .permissions
+                .clone()
+                .with_audit_service(Arc::new(Remote {
+                    sender,
+                    stop: cancellation,
+                }));
+    }
     Ok(())
 }
 fn client_loop(
@@ -432,10 +510,16 @@ fn client_loop(
             match receive.try_recv() {
                 Ok(call) => {
                     sequence = sequence.checked_add(1).ok_or_else(invalid)?;
-                    frames.send(&ToParent::Ask {
-                        sequence,
-                        rule: call.rule.clone(),
-                    })?;
+                    match &call {
+                        Call::Ask { rule, .. } => frames.send(&ToParent::Ask {
+                            sequence,
+                            rule: rule.clone(),
+                        })?,
+                        Call::Audit { record, .. } => frames.send(&ToParent::Audit {
+                            sequence,
+                            record: record.clone(),
+                        })?,
+                    }
                     pending = Some((sequence, call));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -444,6 +528,18 @@ fn client_loop(
         }
         if let Some(message) = frames.read::<ToChild>()? {
             match message {
+                ToChild::AuditAck {
+                    execution: id,
+                    sequence: seq,
+                } => {
+                    let Some((expected, Call::Audit { reply, .. })) = pending.take() else {
+                        return Err(invalid());
+                    };
+                    if id != execution || seq != expected {
+                        return Err(invalid());
+                    }
+                    let _ = reply.send(Ok(()));
+                }
                 ToChild::Update {
                     execution: id,
                     revision: next,
@@ -463,7 +559,7 @@ fn client_loop(
                     category,
                     roots,
                 } => {
-                    let Some((expected, call)) = pending.take() else {
+                    let Some((expected, Call::Ask { reply, .. })) = pending.take() else {
                         return Err(invalid());
                     };
                     if id != execution || at != revision || seq != expected || roots.len() > 1 {
@@ -486,7 +582,7 @@ fn client_loop(
                     } else {
                         Choice::Deny
                     };
-                    let _ = call.reply.send(Ok(choice));
+                    let _ = reply.send(Ok(choice));
                 }
             }
         }

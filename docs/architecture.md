@@ -215,3 +215,15 @@ registers the five script functions through the public native interface. Unix
 host-approved file scopes add pinned anchors while preserving earlier identities;
 forks share handle identities but not host authorization services.
 
+
+
+Optional audit lives above the pure manager. PermissionConfig carries a trusted
+PermissionAudit sink shared by native jobs, with an allocation-free absent-sink
+branch at native admission. Pure inspection/filtering does not invoke the sink.
+Runtime events omit resource text and whitelist operation labels; the CLI revalidates
+worker event labels, serializes bounded records and owns all output. Authenticated
+execution control version 2 adds sequenced Audit/AuditAck frames; acknowledgements
+follow parent write/flush, while reductions still propagate. Control actors have
+no audit service, preventing recursive audit/reduction messages. Per-command output
+budgets and failure state are shared across independent worker executions without
+sharing their grants. Audit changes no default authority and cannot compile grants.

@@ -1,0 +1,3 @@
+# Trusted opt-out example. This does not bypass embedding ceilings or worker bans.
+[permissions]
+enabled = false

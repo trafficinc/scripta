@@ -3480,3 +3480,17 @@ Windows scoped non-ASCII environment equivalence is unavailable. Mutation remain
 execution-local. Log stderr output requires its native host switch; file destinations
 add the applicable filesystem write check. Configured file logs use checked append
 handles and preserve redaction. Script permission functions/prompts remain absent.
+
+
+## Permission audit diagnostics
+
+The optional Rust PermissionAudit host service observes mediated native admissions
+and explicit permission requests/reductions. Install it through
+PermissionConfig::with_audit_service; without_audit_service removes it from that
+configuration. The pure manager and inspection predicates never perform audit I/O.
+PermissionAuditEvent contains fixed operation/source labels and opaque descriptor
+fingerprints; it contains no raw resources, credentials, environment values or
+arguments. A sink failure raises AuditError rather than PermissionError and grants
+no extra access. CLI auditing uses parent stderr or an exclusively created host
+file, never script output or HTTP responses; see
+[audit schema, bounds and migration](development.md#permission-audit-and-migration).
