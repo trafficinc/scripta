@@ -618,8 +618,11 @@ an execution policy before evaluation; see [permission configuration](developmen
 The five [permission functions](standard-library.md#permission-inspection-and-requests)
 use normal native registration with strict signatures. Inspection never performs
 protected I/O; requests can succeed only with existing or external host authority,
-and revocations only reduce access. Foreground CLI prompts require a real trusted
-terminal. Default cutover and parent/worker prompt transport remain later work. Native file protection covers only the supported scoped
+and revocations only reduce access. CLI prompts require a real trusted terminal owned by the parent host, including
+requests from test/web workers. Separate executions never inherit dynamic grants.
+Parent reductions take effect at worker authorization checkpoints after receipt;
+control failure invalidates worker authority and interrupts execution. Default
+cutover remains later work. Native file protection covers only the supported scoped
 operations described in the adapter matrix. It is not an OS sandbox
 for arbitrary trusted Rust extensions or child processes. See
 [host configuration](standard-library.md#runtime-context-and-errors).

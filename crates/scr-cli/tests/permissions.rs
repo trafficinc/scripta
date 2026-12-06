@@ -265,10 +265,25 @@ fn test_worker_rejects_missing_and_malformed_startup_authority() {
     for request in [
         r#"{"name":"test_ok","max_output_bytes":1024}"#,
         r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{}}"#,
+        r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{"version":3,"mode":"legacy","no_prompt":true,"connections":{},"shell_opt_in":false,"file_roots":[],"rules":[]},"control":[]}"#,
+        r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{"version":3,"mode":"legacy","no_prompt":true,"connections":{},"shell_opt_in":false,"file_roots":[],"rules":[]},"control":[123,125]}"#,
         r#"{"name":"test_ok","max_output_bytes":1024,"permissions":{"version":2,"mode":"unrestricted","no_prompt":true,"shell_opt_in":true,"rules":[]}}"#,
     ] {
-        fs::write(root.join("request.json"), request).unwrap();
-        run(root, &["__test-worker", "request.json", "app.scripta"], 2);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scripta"))
+            .current_dir(root)
+            .args(["__test-worker", ".", "app.scripta"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input
+            .write_all(&(request.len() as u32).to_be_bytes())
+            .unwrap();
+        input.write_all(request.as_bytes()).unwrap();
+        drop(input);
+        assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
         assert!(!root.join("marker").exists());
         assert!(!root.join("result.json").exists());
     }

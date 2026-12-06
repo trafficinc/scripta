@@ -323,8 +323,13 @@ selection and collection filtering: they never prompt or perform protected I/O.
 Do not use a predicate snapshot as the final authorization for later effects.
 
 Cloning retains one execution's service; fork and with_manager drop it. CLI
-worker policy installation also clears it. Cross-process parent authorization is
-not implemented by passing a callback or copying a grant snapshot. Unix file
+worker policy installation also clears it. The CLI installs an authenticated
+per-execution remote service after validating startup policy. Embedders using
+`scr_web::ExecutionControlHost` and `run_worker_with_control` must provide their
+own trusted transport and retain the lease guard for the execution lifetime.
+Missing/malformed control must fail closed before initialization. A copied callback
+or grant snapshot alone does not provide cross-process authorization. Unix file
 approval acquires safe roots before publishing a grant; roots retained by earlier
 handles are never replaced. A missing/unsupported file anchor fails closed. See
 [permission APIs and limits](standard-library.md#permission-inspection-and-requests).
+

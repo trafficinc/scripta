@@ -21,6 +21,8 @@ pub(crate) struct RequestMeta {
     pub multipart: Option<MultipartMeta>,
     pub connection: scr_stdlib::web::ConnectionInfo,
     pub request_id: String,
+    #[serde(default)]
+    pub control: Vec<u8>,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ResponseMeta {
@@ -177,11 +179,43 @@ pub fn run_worker(
 pub fn run_worker_with_startup(
     path: PathBuf,
     max_output: usize,
+    options: RuntimeOptions,
+    session_config: scr_stdlib::web::session::Config,
+    upload_root: PathBuf,
+    register: impl Fn(&mut Runtime) -> NativeResult<()>,
+    configure: impl FnOnce(&[u8], &mut RuntimeOptions) -> NativeResult<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_worker_with_control(
+        path,
+        max_output,
+        options,
+        session_config,
+        upload_root,
+        register,
+        configure,
+        |bytes, _| {
+            if bytes.is_empty() {
+                Ok(())
+            } else {
+                Err(scr_runtime::NativeError::new(
+                    "PermissionError",
+                    "unexpected execution control",
+                ))
+            }
+        },
+    )
+}
+/// Extended trusted-host entry; control is parent metadata, never HTTP input.
+#[allow(clippy::too_many_arguments)]
+pub fn run_worker_with_control(
+    path: PathBuf,
+    max_output: usize,
     mut options: RuntimeOptions,
     mut session_config: scr_stdlib::web::session::Config,
     upload_root: PathBuf,
     register: impl Fn(&mut Runtime) -> NativeResult<()>,
     configure: impl FnOnce(&[u8], &mut RuntimeOptions) -> NativeResult<()>,
+    configure_execution: impl Fn(&[u8], &mut RuntimeOptions) -> NativeResult<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if max_output == 0 || max_output > BODY_CEILING {
         return Err("invalid worker output limit".into());
@@ -206,20 +240,7 @@ pub fn run_worker_with_startup(
     options.instruction_limit = Some(options.instruction_limit.unwrap_or(1_000_000));
     options.max_value_bytes = Some(options.max_value_bytes.unwrap_or(16 * 1024 * 1024));
     options.max_scopes = Some(options.max_scopes.unwrap_or(4096));
-    options.context.permissions.allow_legacy("web.session")?;
-    // Interactive input and child spawning are unsuitable defaults for request workers.
-    // Other permissions retain the existing host's filesystem/network policy.
-    for permission in [
-        "network.bind",
-        "network.listen",
-        "cli.read",
-        "cli.prompt",
-        "process.execute",
-        "process.inspect",
-        "environment.write",
-    ] {
-        options.context.permissions.deny_legacy(permission);
-    }
+    restrict_worker(&mut options.context.permissions)?;
     write_frame(&mut *protocol.borrow_mut(), b"ready")?;
     drop(input);
     // A separate pipe reader observes parent death even while script/native code
@@ -261,6 +282,11 @@ pub fn run_worker_with_startup(
     while let Ok((metadata, body)) = receive.recv() {
         let mut request_options = options.clone();
         request_options.context.permissions = options.context.permissions.fork()?;
+        if metadata.control.len() > crate::MAX_EXECUTION_CONTROL_BYTES {
+            return Err("execution control exceeds limit".into());
+        }
+        configure_execution(&metadata.control, &mut request_options)?;
+        restrict_worker(&mut request_options.context.permissions)?;
         let mut runtime = Runtime::with_options(request_options);
         runtime.set_input_stream(io::empty());
         // Script error output belongs to the server log, never its response body.
@@ -521,6 +547,24 @@ impl<W: Write> Drop for ApplicationWriter<W> {
     fn drop(&mut self) {
         let _ = self.emit();
     }
+}
+
+fn restrict_worker(permissions: &mut scr_runtime::PermissionConfig) -> NativeResult<()> {
+    permissions.allow_legacy("web.session")?;
+    // Interactive input and child spawning are unsuitable defaults for request workers.
+    // Other permissions retain the existing host's filesystem/network policy.
+    for permission in [
+        "network.bind",
+        "network.listen",
+        "cli.read",
+        "cli.prompt",
+        "process.execute",
+        "process.inspect",
+        "environment.write",
+    ] {
+        permissions.deny_legacy(permission);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -168,6 +168,85 @@ pub struct FilesystemRootIdentity {
     pub inode: u64,
 }
 impl PermissionConfig {
+    /// Trusted host control transport: prepare/export the one anchor needed by a
+    /// grant, never file contents. This does not itself grant policy authority.
+    pub fn prepare_permission_roots(
+        &self,
+        rule: &scr_permissions::Rule,
+    ) -> NativeResult<Vec<FilesystemRootIdentity>> {
+        if !matches!(rule.permission(), Permission::Read | Permission::Write) {
+            return Ok(Vec::new());
+        }
+        self.file_authority.acquire_rule(rule)?;
+        let path = match rule.scope() {
+            Scope::All => Path::new("/"),
+            Scope::Tree(path) => path.as_path(),
+            Scope::Exact(Resource::Path(path)) => path.as_path().parent().ok_or_else(denied)?,
+            _ => return Err(denied()),
+        };
+        let mut roots = self.filesystem_roots()?;
+        roots.retain(|root| path.starts_with(&root.path));
+        roots.sort_by_key(|root| std::cmp::Reverse(root.path.components().count()));
+        roots.truncate(1);
+        Ok(roots)
+    }
+    /// Import a parent-approved pinned identity. Existing identities are never
+    /// replaced; descend from an existing ancestor before considering ambient roots.
+    pub fn install_permission_roots(&self, roots: &[FilesystemRootIdentity]) -> NativeResult<()> {
+        if roots.len() > 1 {
+            return Err(denied());
+        }
+        #[cfg(unix)]
+        for root in roots {
+            use std::os::unix::fs::MetadataExt;
+            PathResource::new(&root.path).map_err(|_| denied())?;
+            let existing = self
+                .file_authority
+                .anchors
+                .read()
+                .map_err(|_| denied())?
+                .iter()
+                .find(|anchor| root.path.starts_with(&anchor.path))
+                .cloned();
+            let file = if let Some(anchor) = existing {
+                descend(
+                    &anchor.directory,
+                    root.path.strip_prefix(&anchor.path).map_err(|_| denied())?,
+                )
+                .map_err(io_error)?
+            } else {
+                directory(&root.path).map_err(io_error)?
+            };
+            let metadata = file.metadata().map_err(io_error)?;
+            if metadata.dev() != root.device || metadata.ino() != root.inode {
+                return Err(denied());
+            }
+            let mut anchors = self.file_authority.anchors.write().map_err(|_| denied())?;
+            if let Some(anchor) = anchors.iter().find(|anchor| anchor.path == root.path) {
+                let metadata = anchor.directory.metadata().map_err(io_error)?;
+                if metadata.dev() != root.device || metadata.ino() != root.inode {
+                    return Err(denied());
+                }
+            } else {
+                if anchors.len() >= 4096 {
+                    return Err(NativeError::new(
+                        "ResourceLimitError",
+                        "filesystem anchor limit exceeded",
+                    ));
+                }
+                anchors.push(Arc::new(Anchor {
+                    path: root.path.clone(),
+                    directory: file,
+                }));
+                anchors.sort_by_key(|anchor| std::cmp::Reverse(anchor.path.components().count()));
+            }
+        }
+        #[cfg(not(unix))]
+        if !roots.is_empty() {
+            return Err(denied());
+        }
+        Ok(())
+    }
     pub fn filesystem_roots(&self) -> NativeResult<Vec<FilesystemRootIdentity>> {
         if self.file_authority.unavailable {
             return Err(denied());

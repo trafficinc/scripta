@@ -882,7 +882,9 @@ serving and transmitted to each worker as bounded startup metadata, separately
 from source and request data. Restart the supervisor to select changed permission
 authority; source watching does not reread policies for grants. Worker process and
 listener bans survive unrestricted mode. Independent requests fork permission
-state; live cross-process authority updates are not implemented yet.
+state and receive parent reductions over separate authenticated control channels.
+Dynamic approvals and request-local revocations do not carry into later requests,
+including requests served by the same persistent worker.
 
 
 Compiled startup data also binds scoped Unix filesystem roots to device/inode
@@ -894,7 +896,12 @@ Scoped operations and case/symlink limits follow the
 [filesystem adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
 
 
-Permission inspection/revocation functions are available in workers, but workers
-have no terminal authorization service. An ungranted permission_request returns
-false; it never reads HTTP body/input as approval. Parent prompt transport and
-live cross-process reductions remain separate later work.
+Permission inspection/revocation functions are available in workers. Missing
+authority is requested from the parent terminal service, when enabled and available;
+otherwise permission_request returns false. HTTP body/input never supplies approval.
+A pending prompt remains subject to parent reductions and request cancellation.
+Control failure interrupts the request and invalidates its manager. Reductions take
+effect after receipt at authorization checkpoints; already admitted I/O may finish.
+The parent always denies worker subprocess execution, including in unrestricted
+mode. Source watch/recycle uses the original selected startup authority and creates
+a fresh control lifetime per request.

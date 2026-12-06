@@ -48,7 +48,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .to_str()
             .ok_or("invalid session secure flag")?
             .parse()?;
-        scr_web::run_worker_with_startup(
+        scr_web::run_worker_with_control(
             arguments[0].clone().into(),
             output,
             crate::entry::limits()?,
@@ -86,6 +86,7 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                     .and_then(|prepared| prepared.apply(options))
                     .map_err(|error| scr_runtime::NativeError::new("PermissionError", error))
             },
+            crate::permissions::control::install,
         )
     })();
     if let Err(error) = result {
@@ -125,6 +126,11 @@ fn config(
     let mode = options.mode;
     crate::packages::check_execution(path.parent().unwrap_or(&path))?;
     let mut config = scr_web::Config::new(path, source);
+    config.execution_control = Some(Arc::new(crate::permissions::control::Factory::new(
+        &prepared,
+        &config.path,
+        true,
+    )?));
     config.worker_startup = prepared.encode()?;
     config.worker_authority = prepared.filesystem_authority();
     options.apply(&mut config)?;

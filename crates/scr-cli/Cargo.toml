@@ -7,6 +7,8 @@ license.workspace = true
 default-run = "scripta"
 
 [dependencies]
+# Reuse locked OS entropy for private worker authentication; no deterministic fallback.
+getrandom = "=0.3.4"
 scr-ext-curl = { path = "../scr-ext-curl", optional = true }
 scr-db = { path = "../scr-db" }
 scr-ext-postgres = { path = "../scr-ext-postgres", optional = true }

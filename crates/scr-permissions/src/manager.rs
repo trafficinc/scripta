@@ -137,6 +137,13 @@ impl PermissionManager {
             Decision::PromptRequired
         }
     }
+    /// Irreversible transport/host failure. Existing clones fail closed too.
+    pub fn invalidate(&self) {
+        if let Ok(mut state) = self.0.state.write() {
+            state.unavailable = true;
+        }
+        self.0.generation.store(u64::MAX, Ordering::Release);
+    }
     pub fn mode(&self) -> Result<SecurityMode, Error> {
         let state = self.0.state.read().map_err(|_| Error::Unavailable)?;
         if state.unavailable {

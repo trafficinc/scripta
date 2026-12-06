@@ -1,5 +1,6 @@
 //! Host-only permission selection/configuration. No script initialization or prompts.
 mod config;
+pub(crate) mod control;
 mod flags;
 mod prompt;
 pub(crate) use config::Spec;
@@ -176,7 +177,7 @@ fn file_roots(permissions: &scr_runtime::PermissionConfig) -> Result<Vec<FileRoo
         .map_err(|_| fail("cannot prepare scoped filesystem roots"))
 }
 /// Bounded immutable host startup packet. Workers never reopen a policy file.
-/// Runtime revocation/control propagation and prompts are separate later phases.
+/// Dynamic prompts and reductions use a separate per-execution control channel.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Prepared {
@@ -289,8 +290,8 @@ impl Prepared {
         )
         .map_err(|_| fail("conflicting, unsupported or over-budget permission rules"))
     }
-    /// Only the foreground CLI execution owns a terminal. Worker apply() never
-    /// opens a terminal; parent/worker prompt transport is a later phase.
+    /// Only the parent CLI host owns a terminal. Worker apply() never
+    /// opens a terminal; the host installs per-execution control separately.
     pub(crate) fn install_terminal_prompt(
         &self,
         options: &mut scr_runtime::RuntimeOptions,

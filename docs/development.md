@@ -510,9 +510,9 @@ records require a new validated build; checksums alone cannot replace native che
 This is an incremental implementation: no-option execution still uses legacy
 permissive automation. Explicit allow/deny options or `--policy` install a policy,
 but native resource mediation is incomplete, so this build must not be treated as
-securely restricted execution. No script permission APIs or prompt service exist
-yet. `--no-prompt` records a noninteractive startup choice and never reads approvals
-from stdin; by itself it keeps legacy behavior.
+securely restricted execution. Script permission functions and parent-owned
+terminal prompts are available. `--no-prompt` disables host prompting and never
+reads approvals from stdin; by itself it keeps legacy behavior.
 
 Permission options precede the source path, or all existing test/serve options:
 
@@ -591,8 +591,8 @@ limitations below remain part of the effective policy contract.
 
 Test cases and web requests receive compiled, bounded startup data before script
 initialization. Policy files are not reopened for authority by workers. Each
-independent case/request has its own execution state; dynamic worker revocation
-and parent/worker prompting are later work. Focused configuration checks are in CLI unit
+independent case/request has its own execution state. Parent/worker prompting and
+reductions use per-execution control. Focused configuration checks are in CLI unit
 `permissions`, integration `permissions`, and the web startup policy test.
 
 
@@ -720,7 +720,8 @@ resolver currently requires whole net authority; partial net grants fail before
 its native connection. PostgreSQL supports scoped net through its wire adapter.
 Owned close/drop still releases database resources after revocation. Already
 admitted kernel/native operations may finish; checks cannot undo sent packets or
-committed SQL. Live cross-process revocation propagation remains later work.
+committed SQL. Parent reductions propagate to active workers over their execution
+control channels and take effect at checkpoints after receipt.
 
 
 ### Permission prompt workflow
@@ -731,8 +732,10 @@ come from /dev/tty or the Windows console, not the script's input stream. No-opt
 execution still uses legacy automation; an explicit permission prefix selects a
 policy. `--no-prompt` disables terminal installation. Programmatic embedders use
 an injected PermissionPrompt service; arbitrary script/request data is never a
-service. Test/web workers retain noninteractive behavior until parent transport
-is implemented. Forking an execution drops its host prompt service.
+service. Test/web workers forward requests to that parent service; workers never
+read approval from script pipes or HTTP input. `--no-prompt` also disables parent
+approval for workers. Forking an execution drops its host prompt service; the host
+explicitly installs each new execution control service.
 
 For example, run [permissions.scripta](../examples/permissions.scripta) with
 `scripta run --allow-sys --no-prompt examples/permissions.scripta`: its ungranted env request

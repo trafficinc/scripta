@@ -1,4 +1,5 @@
 //! Native script tests: deterministic discovery, isolated workers, bounded reports.
+use std::io::Write;
 mod assertions;
 mod discovery;
 mod worker;
@@ -121,6 +122,7 @@ struct WorkerRequest {
     name: String,
     max_output_bytes: usize,
     permissions: crate::permissions::Prepared,
+    control: Vec<u8>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,27 +245,30 @@ fn run_case(
 ) -> Result<CaseResult, String> {
     let start = Instant::now();
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let request_path = directory.path().join("request.json");
     std::fs::create_dir(directory.path().join("tmp")).map_err(|e| e.to_string())?;
-    std::fs::write(
-        &request_path,
-        serde_json::to_vec(&WorkerRequest {
-            name: case.name.clone(),
-            max_output_bytes: config.max_output_bytes,
-            permissions: permissions.clone(),
-        })
-        .map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let factory = crate::permissions::control::Factory::new(permissions, &case.path, false)?;
+    let control = factory
+        .begin_for(&case.path)
+        .map_err(|_| "cannot start permission controller")?;
+    let request = serde_json::to_vec(&WorkerRequest {
+        name: case.name.clone(),
+        max_output_bytes: config.max_output_bytes,
+        permissions: permissions.clone(),
+        control: control.startup.clone(),
+    })
+    .map_err(|_| "cannot encode test startup")?;
+    if request.len() > crate::permissions::MAX_STARTUP_BYTES + 65_536 {
+        return Err("test startup exceeds limit".into());
+    }
     let capture = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut reader = capture.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     command
         .arg("__test-worker")
-        .arg(&request_path)
+        .arg(directory.path())
         .arg(&case.path)
         .current_dir(root)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(capture.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(capture));
     let mut command = StdCommandWrap::from(command);
@@ -277,6 +282,19 @@ fn run_case(
             .spawn()
             .map_err(|e| format!("cannot start test worker: {e}"))?,
     );
+    {
+        let mut input = child
+            .0
+            .inner_mut()
+            .stdin
+            .take()
+            .ok_or("missing private test startup pipe")?;
+        input
+            .write_all(&(request.len() as u32).to_be_bytes())
+            .and_then(|()| input.write_all(&request))
+            .map_err(|_| "cannot send private test startup")?;
+    }
+    let _control = control;
     let mut forced = None;
     let exit = loop {
         if interrupted.load(Ordering::Relaxed) {

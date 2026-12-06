@@ -3144,3 +3144,47 @@ fn permission_startup_reaches_web_workers_and_preserves_host_process_ban() {
         b"host-denied"
     );
 }
+
+#[test]
+fn selected_permission_authority_survives_worker_recycle_and_source_watch() {
+    let source = "echo str(permission_check('env','ORIGINAL'));echo str(permission_check('env','INJECTED'));echo str(permission_request('run'));";
+    let server = Server::start_with_permissions(
+        source,
+        None,
+        &[
+            "--watch",
+            "--watch-debounce-ms",
+            "100",
+            "--worker-max-requests",
+            "1",
+            "--log-format",
+            "json",
+        ],
+        &[("policy.toml", "[permissions]\nenv=['ORIGINAL']\n")],
+        &["--policy=policy.toml", "--no-prompt"],
+    );
+    assert_eq!(
+        server.request("GET", "/", b"", "text/plain").2,
+        b"truefalsefalse"
+    );
+    fs::write(
+        server.directory.path().join("policy.toml"),
+        "[permissions]\nenabled=false\n",
+    )
+    .unwrap();
+    // Recycling after every completed request must retain the selected authority.
+    assert_eq!(
+        server.request("GET", "/", b"", "text/plain").2,
+        b"truefalsefalse"
+    );
+    fs::write(
+        server.directory.path().join("app.scripta"),
+        format!("echo 'new-';{source}"),
+    )
+    .unwrap();
+    wait_event(&server, |event| event["event"] == "reload_ready");
+    assert_eq!(
+        server.request("GET", "/", b"", "text/plain").2,
+        b"new-truefalsefalse"
+    );
+}

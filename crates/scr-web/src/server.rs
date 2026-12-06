@@ -45,6 +45,8 @@ pub struct Config {
     pub worker_startup: Vec<u8>,
     /// Retain parent-owned directory objects while workers validate startup identities.
     pub worker_authority: Option<scr_runtime::PermissionConfig>,
+    /// Trusted per-request authority service; startup stays outside HTTP input.
+    pub execution_control: Option<Arc<dyn crate::ExecutionControlHost>>,
     pub host: IpAddr,
     pub port: u16,
     pub workers: usize,
@@ -78,6 +80,7 @@ impl Config {
             source: Arc::new(source),
             worker_startup: Vec::new(),
             worker_authority: None,
+            execution_control: None,
             host: IpAddr::from([127, 0, 0, 1]),
             port: 8080,
             workers: std::thread::available_parallelism()
@@ -315,6 +318,20 @@ impl Worker {
         Ok(worker)
     }
     async fn request(&mut self, job: &mut Job, config: &Config) -> io::Result<()> {
+        let control = config
+            .execution_control
+            .as_ref()
+            .map(|host| host.begin())
+            .transpose()?;
+        job.metadata.control = control
+            .as_ref()
+            .map(|lease| lease.startup.clone())
+            .unwrap_or_default();
+        if job.metadata.control.len() > crate::MAX_EXECUTION_CONTROL_BYTES {
+            return Err(io::Error::other("execution control exceeds startup limit"));
+        }
+        // Keep the private parent service alive through the entire response.
+        let _control = control;
         #[derive(serde::Serialize)]
         struct Message<'a> {
             kind: &'static str,
@@ -850,6 +867,7 @@ async fn handle(
             multipart,
             connection,
             request_id: trace.id.clone(),
+            control: Vec::new(),
         },
         body,
         spool,
@@ -1377,6 +1395,7 @@ mod tests {
                     multipart: None,
                     connection: Default::default(),
                     request_id: "test".into(),
+                    control: Vec::new(),
                 },
                 body: vec![],
                 spool: None,

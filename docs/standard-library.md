@@ -1042,16 +1042,18 @@ handle; trusted adapters must still enforce actual path/peer/executable identity
 Manager clones share one execution's grants, monotonic revocations and generation.
 PermissionConfig clones share that manager but copy their host setup switches.
 Use `PermissionConfig::fork()` for a distinct execution snapshot; worker threads
-of one execution share the manager to observe revocation. Embedders supply their own worker transport. The CLI serializes a bounded startup
-policy to test/web workers; each case/request uses an independent execution snapshot.
+of one execution share the manager to observe revocation. Embedders supply their
+own worker transport. The CLI sends a bounded startup policy and an authenticated
+parent control descriptor through private pipes to test/web workers. Each
+case/request uses an independent execution snapshot and control lifetime.
 `clear_legacy()` disables all old named checks; it does not rewrite the manager's
 policy. Every facade check continues to consult those switches.
 
 The pure manager distinguishes allowed, absent authority (`PromptRequired`) and
 explicit denial; it never opens a terminal or grants script requests. The CLI supports explicit prefix flags and trusted policy TOML; see
 [permission configuration](development.md#permission-configuration). The five script permission functions and foreground CLI terminal prompts are
-available; restricted-default migration and parent/worker prompt transport remain
-pending.
+available, including parent-owned worker prompts; restricted-default migration
+remains pending.
 Supported file, environment, outbound network and named database operations use
 scoped adapters; other operations fail closed for partial grants. See the [adapter matrix](development.md#scoped-filesystem-and-environment-adapters).
 See also [network/process/database adapters](development.md#network-process-and-database-adapters),
@@ -1144,8 +1146,12 @@ while waiting on host I/O. Unix file approvals pin new directory handles before
 grant publication and preserve existing pinned identities. Terminal reads use at
 most one host reader thread; cancellation promptly stops waiting/granting even
 if an OS read must remain until newline/EOF. Foreground CLI exit releases it.
-Test/web subprocess workers currently have no prompt transport and never open
-terminals. See [host workflow](development.md#permission-prompt-workflow).
+Test/web workers forward missing-authority requests to the parent over a separate
+authenticated channel and never open terminals. The parent rechecks its own policy;
+script stdin/stdout and HTTP data cannot approve a request. Dynamic grants last
+only for that case/request. Parent reductions are asynchronous: subsequent checks
+observe them after receipt, without undoing admitted I/O. Control failure invalidates
+the execution manager and signals interruption. See [host workflow](development.md#permission-prompt-workflow).
 
 ## Filesystem and paths
 
