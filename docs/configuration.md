@@ -200,6 +200,12 @@ and is fingerprinted with SHA-256. Do not change installed binaries or their
 native dependencies while a host is running; restart after upgrades. Fingerprints
 check captured artifact identity, not publisher authenticity or native-code safety.
 
+Setting names are case-sensitive and contain 1–64 ASCII letters, digits or
+underscores, starting with a letter. CamelCase names such as `maxInputBytes` and
+`maxOutputBytes` are accepted in manifests and INI settings sections; INI keys
+must match the manifest spelling exactly. Extension IDs retain the lowercase rules
+above.
+
 Settings have manifest-declared string, integer or boolean types with validated
 defaults. Strings are literal INI values capped by the declared UTF-8 byte length
 (up to 4096). Integers use decimal digits with an optional leading minus; they must

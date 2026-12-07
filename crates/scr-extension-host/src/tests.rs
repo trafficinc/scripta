@@ -18,6 +18,49 @@ fn manifest() -> Manifest {
     }
 }
 #[test]
+fn setting_names_allow_ascii_case_without_relaxing_extension_ids() {
+    for name in [
+        "maxInputBytes".to_owned(),
+        "maxOutputBytes".to_owned(),
+        "MaxBytes".to_owned(),
+        "max_bytes2".to_owned(),
+        "a".to_owned(),
+        format!("a{}", "B".repeat(63)),
+    ] {
+        let mut m = manifest();
+        m.settings
+            .insert(name.clone(), Setting::Bool { default: false });
+        m.validate().unwrap();
+    }
+    for (name, valid) in [
+        ("greeting", true),
+        ("extension_2", true),
+        ("Greeting", false),
+        ("maxInputBytes", false),
+        ("maxOutputBytes", false),
+    ] {
+        let mut m = manifest();
+        m.name = name.into();
+        assert_eq!(m.validate().is_ok(), valid, "{name}");
+    }
+    for name in [
+        "".to_owned(),
+        "1maxBytes".to_owned(),
+        "_maxBytes".to_owned(),
+        "max-bytes".to_owned(),
+        "max.bytes".to_owned(),
+        "max Bytes".to_owned(),
+        "maxBýtés".to_owned(),
+        format!("a{}", "B".repeat(64)),
+    ] {
+        let mut m = manifest();
+        m.settings
+            .insert(name.clone(), Setting::Bool { default: false });
+        assert!(m.validate().is_err(), "{name}");
+    }
+}
+
+#[test]
 fn metadata_bounds_and_typed_settings_validate_defaults_and_overrides() {
     for (count, valid) in [(256, true), (257, false)] {
         let mut m = manifest();

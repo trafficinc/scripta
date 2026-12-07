@@ -5,6 +5,23 @@ and execution-scoped resources on each system. Run commands from the repository
 root, using the same source revision on both machines. Commands build and test
 locally; they do not publish anything.
 
+## Validation status
+
+The user confirmed completion of both platform validations on 2026-12-06.
+
+| Platform | Native extension / SDK validation | Source |
+| --- | --- | --- |
+| Ubuntu Linux | Complete | User-reported successful local testing |
+| Windows | Complete | User-reported successful local testing |
+
+This records the user's completed runs. Exact tested revisions, OS/compiler
+versions and command logs were not supplied with the confirmation; the baseline
+table below describes the intended support targets. Release certification remains
+subject to the separate native candidate audit described at the end of this guide.
+Keep the procedures below for future regression validation.
+
+## Target platforms
+
 | System | Native target | Support baseline |
 | --- | --- | --- |
 | Ubuntu x86-64 | `x86_64-unknown-linux-gnu` | Ubuntu 22.04 |

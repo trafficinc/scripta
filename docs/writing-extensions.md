@@ -283,8 +283,13 @@ and SMTP requires network.connect. Existing process ceilings also intersect mail
 submission. Do not add mail transport code to scr-runtime.
 
 The CLI's optional versioned [scripta.ini](configuration.md) separates machine
-settings from project dependency and extension declarations. `[extension.mail]`
-configures compiled mail independently of schema-2 native load entries. An added compiled native consumer
+settings from project dependency and extension declarations. Native setting names
+are case-sensitive ASCII letters, digits or underscores, starting with a letter,
+with at most 64 characters (for example, `maxInputBytes` and `maxOutputBytes`).
+Use the same spelling in the manifest and INI; extension IDs remain lowercase.
+
+`[extension.mail]` configures compiled mail independently of schema-2 native load
+entries. An added compiled native consumer
 must define typed immutable settings, strict bounded schema validation and sanitized
 inspection, and propagate the parent's settings through test/web worker snapshots.
 Additional namespaces require an explicitly loaded extension and its manifest schema. Do not rediscover configuration

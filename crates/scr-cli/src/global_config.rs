@@ -250,7 +250,7 @@ fn parse(
                         (section, key)
                             if section.starts_with("extension.") && section != "extension.mail" =>
                         {
-                            if key.len() > 64 || value.len() > 4096 {
+                            if !scr_extension_host::valid_setting_name(key) || value.len() > 4096 {
                                 return Err(fail());
                             }
                             settings
@@ -361,4 +361,89 @@ pub(crate) fn snapshot(path: &Path) -> Result<NativeSettings, String> {
     let settings: NativeSettings = serde_json::from_slice(&bytes).map_err(|_| fail())?;
     settings.validate()?;
     Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scr_extension_host::SettingValue;
+
+    #[test]
+    fn camel_case_settings_preserve_defaults_overrides_and_snapshot_spelling() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("library.bin"), b"metadata only").unwrap();
+        let manifest = format!(
+            r#"schema_version=1
+name="limits"
+version="1.0.0"
+abi_version=2
+target="{}"
+library="library.bin"
+[[functions]]
+name="Limits::check"
+parameters=[]
+returns="null"
+[settings.maxInputBytes]
+type="int"
+min=0
+max=1024
+default=64
+[settings.maxOutputBytes]
+type="int"
+min=0
+max=2048
+default=128
+"#,
+            scr_extension_host::TARGET
+        );
+        let ini = "[scripta]\nschema_version=2\n[extensions]\ndirectory=.\nload.limits=extension.toml\n[extension.limits]\nmaxInputBytes=512\n";
+        for newline in ["\n", "\r\n"] {
+            fs::write(
+                root.path().join("extension.toml"),
+                manifest.replace('\n', newline),
+            )
+            .unwrap();
+            let ini = ini.replace('\n', newline);
+            let (mail, extensions, _) = parse(&ini, root.path()).unwrap();
+            let settings = NativeSettings { mail, extensions };
+            let snapshot_path = root.path().join("snapshot.json");
+            fs::write(&snapshot_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+            let restored = snapshot(&snapshot_path).unwrap();
+            for settings in [&settings, &restored] {
+                let values = &settings.extensions[0].settings;
+                assert!(matches!(values["maxInputBytes"], SettingValue::Int(512)));
+                assert!(matches!(values["maxOutputBytes"], SettingValue::Int(128)));
+            }
+            let overridden = ini.replace(
+                "maxInputBytes=512",
+                &format!("maxInputBytes=512{newline}maxOutputBytes=2048"),
+            );
+            let (_, extensions, _) = parse(&overridden, root.path()).unwrap();
+            assert!(matches!(
+                extensions[0].settings["maxOutputBytes"],
+                SettingValue::Int(2048)
+            ));
+            for bad in [
+                ini.replace("maxInputBytes=512", "maxinputbytes=512"),
+                ini.replace("maxInputBytes=512", "maxInputBytes=1025"),
+                ini.replace("maxInputBytes=512", "max-InputBytes=512"),
+                ini.replace(
+                    "maxInputBytes=512",
+                    &format!("maxInputBytes=512{newline}maxInputBytes=1"),
+                ),
+                ini.replace("load.limits=", "load.Limits="),
+                ini.replace("extension.limits", "extension.Limits"),
+            ] {
+                assert!(parse(&bad, root.path()).is_err());
+            }
+            fs::write(
+                root.path().join("extension.toml"),
+                manifest
+                    .replace("name=\"limits\"", "name=\"Limits\"")
+                    .replace('\n', newline),
+            )
+            .unwrap();
+            assert!(parse(&ini, root.path()).is_err());
+        }
+    }
 }

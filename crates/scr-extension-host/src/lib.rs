@@ -47,6 +47,12 @@ pub fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
+pub fn valid_setting_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 fn relative(path: &Path) -> NativeResult<()> {
     if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_)))
     {
@@ -266,7 +272,7 @@ impl Manifest {
             }
         }
         for (name, setting) in &self.settings {
-            if !valid_name(name) {
+            if !valid_setting_name(name) {
                 return Err(invalid());
             }
             setting.parse(None)?;

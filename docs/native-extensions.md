@@ -214,6 +214,10 @@ Types are null, bool, int, float, string, bytes and resource. The resource type
 maps to the host's ExtensionResource object; it never accepts script integers. Settings support string with
 max_bytes/default, int with inclusive min/max/default, and bool with default.
 At most 64 settings and 64 capability declarations are accepted per library.
+Setting names are case-sensitive, start with an ASCII letter and contain up to
+64 ASCII letters, digits or underscores. Names such as `maxInputBytes` and
+`maxOutputBytes` must use the same spelling in the manifest and INI. Extension
+IDs remain lowercase.
 All schema defaults must validate even when overridden. Settings values never
 appear in configuration/extension inspection. See [configuration limits](configuration.md#schema-version-2-installed-native-extensions).
 
@@ -263,8 +267,11 @@ cargo test -p scr-cli --test web_server native_extensions --locked --target TARG
 
 The fixture builds for rustc's host target. Follow the repository's complete
 formatting, default/all-feature testing and Clippy requirements for cross-crate
-changes. Linux and Windows need separate native validation before support claims
-or distribution. This prototype changes no release assets.
+changes. Ubuntu Linux and Windows native extension/SDK validation is complete,
+as confirmed by the user on 2026-12-06; see the
+[validation status](native-extension-validation.md#validation-status). Release
+distribution still requires the separate native candidate audit. This prototype
+changes no release assets.
 
 ## Opaque resources and execution cleanup
 
