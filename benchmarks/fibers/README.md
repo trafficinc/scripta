@@ -350,3 +350,8 @@ available only in feature-enabled builds, per run/check invocation. The
 binaries with startup, setup and cleanup included. It does not replace the
 private-lifecycle gate or the first public API measurements above. Scheduler,
 timers and production I/O integration remain deferred.
+
+The [public suspend/resume probe](suspension.md) measures already-started fibers,
+different resume orders, useful work between yields, separate setup/completion,
+and repeated cancellation/teardown resource and RSS observations. It retains the
+5% execution and separate 10 µs setup review budgets; it adds no runtime changes.

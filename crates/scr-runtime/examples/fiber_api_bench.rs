@@ -3,8 +3,14 @@ use scr_runtime::{
     NativeFunction, NativeSignature, NativeType, Runtime, Value, fibers::FiberOptions,
 };
 use std::{cell::RefCell, hint::black_box, rc::Rc, time::Instant};
+#[path = "fiber_api_bench/suspension.rs"]
+mod suspension;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "suspend") {
+        suspension::run(&args[1..]);
+        return;
+    }
     assert_eq!(
         args.len(),
         2,

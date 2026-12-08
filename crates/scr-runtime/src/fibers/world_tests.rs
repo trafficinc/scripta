@@ -146,3 +146,95 @@ fn suspension_output_service_preserves_fatal_interruption_kind() {
     session.shutdown(&mut context);
     shared.restore(&mut owner);
 }
+
+#[test]
+fn indexed_native_result_uses_proven_path_without_world_transfers() {
+    let mut owner = Runtime::new();
+    owner
+        .register(
+            "Host::decode",
+            NativeFunction::new(NativeSignature::new(vec![], NativeType::Map), |_, _| {
+                Ok(Value::map(vec![(
+                    crate::MapKey::String("answer".into()),
+                    Value::list(vec![Value::Int(42)]),
+                )]))
+            }),
+        )
+        .unwrap();
+    owner
+        .execute_source(
+            "function work(){ $row=Host::decode(); return $row['answer'][-1]; }",
+            &mut Vec::new(),
+        )
+        .unwrap();
+    assert!(Proof::prepare(&owner, &owner.get_callable("work").unwrap()).is_some());
+    let (shared, root) = Shared::new(&owner, 2).unwrap();
+    let session = session::Session::new_shared(&owner, Rc::new(root)).unwrap();
+    register_suspend(&mut owner, &shared).unwrap();
+    session.bind(&mut owner).unwrap();
+    let program = scr_parser::parse(
+        &scr_lexer::lex("$f=Fiber::create(work);$answer=Fiber::start($f,[]);Fiber::close($f);")
+            .unwrap(),
+    )
+    .unwrap();
+    session
+        .execute(&mut owner, &program, &mut Vec::new())
+        .unwrap();
+    assert_eq!(session.borrowed.get(), 1);
+    assert_eq!(session.owned.get(), 0);
+    assert_eq!(shared.transfers.get(), 0);
+    assert_eq!(shared.admitted_count.get(), 1);
+    assert_eq!(
+        owner.get_global("answer"),
+        Some(&Value::list(vec![
+            Value::String("completed".into()),
+            Value::Int(42)
+        ]))
+    );
+    shared.restore(&mut owner);
+}
+
+#[test]
+fn index_proof_checks_both_operands_and_revalidates_native_bindings() {
+    let mut owner = Runtime::new();
+    owner
+        .register(
+            "Host::key",
+            NativeFunction::new(NativeSignature::new(vec![], NativeType::Int), |_, _| {
+                Ok(Value::Int(0))
+            }),
+        )
+        .unwrap();
+    owner
+        .register(
+            "Host::dynamic",
+            NativeFunction::reentrant(NativeSignature::new(vec![], NativeType::Int), |_, _| {
+                Ok(Value::Int(0))
+            }),
+        )
+        .unwrap();
+    owner.execute_source("function key(){return 0;} function good(){return [42][Host::key()];} function badKey(){return [42][Host::dynamic()];} function badBase(){return Host::dynamic()[0];} function userKey(){return [42][key()];} function dynamicKey($f){return [42][$f()];}", &mut Vec::new()).unwrap();
+    let proof = Proof::prepare(&owner, &owner.get_callable("good").unwrap()).unwrap();
+    assert!(proof.valid(&owner));
+    for name in ["badKey", "badBase", "userKey", "dynamicKey"] {
+        assert!(
+            Proof::prepare(&owner, &owner.get_callable(name).unwrap()).is_none(),
+            "{name}"
+        );
+    }
+    // Simulate replacement of a retained binding; public registration rejects duplicates.
+    owner
+        .environments
+        .scope_mut(0)
+        .functions
+        .remove("Host::key");
+    owner
+        .register(
+            "Host::key",
+            NativeFunction::reentrant(NativeSignature::new(vec![], NativeType::Int), |_, _| {
+                Ok(Value::Int(0))
+            }),
+        )
+        .unwrap();
+    assert!(!proof.valid(&owner));
+}

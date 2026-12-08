@@ -21,6 +21,12 @@ parked cursors contribute collector roots to the installed cursor. No arena
 reference or RefCell guard is retained across suspension. Separate runtimes and
 2 MiB coroutine stacks retain each owned child's evaluation state. Proven
 non-suspending callables can run inline with caller-state isolation.
+Carrier and prepared-stack runtimes start with empty host context and no
+capabilities. Attaching the caller's world installs its context, permissions,
+limits, identity and streams before execution. Preparing storage therefore does
+not repeatedly snapshot the process environment or query its working directory.
+Runtime construction with supplied options initializes fields directly; ordinary
+default construction still captures the host context once.
 
 The [experimental embedding API](experimental-fibers.md) makes the execution driver
 and teardown inseparable. It registers execution-scoped bindings, validates parent

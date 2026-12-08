@@ -593,6 +593,12 @@ record any accepted experimental deviation explicitly. The default runtime/CLI
 must keep the coroutine dependency disabled. Rebuild the native CLI after runtime
 integration changes; do not commit or publish without authorization.
 
+The [public suspension benchmark](../benchmarks/fibers/suspension.md) extends
+`fiber_api_bench` with separate execution, preparation and cleanup measurements.
+Run its RSS and native profiling probes separately from timing, using frozen
+release workers. Benchmark-only edits need affected example tests/lints;
+runtime, feature, dependency or API changes still require the full checks above.
+
 For CLI trials, additionally enable the `scr-cli` feature `experimental-fibers`
 and run `cargo test -p scr-cli --features experimental-fibers --test fibers
 --locked --target TARGET`. Validate examples with ordinary `fmt --check`, then

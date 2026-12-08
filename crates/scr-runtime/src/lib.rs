@@ -33,6 +33,7 @@ mod field_read;
 #[cfg(test)]
 mod field_update_tests;
 mod float_loop;
+mod initialization;
 mod integer_loop;
 mod interface_contract;
 mod invocation;
@@ -123,11 +124,16 @@ pub struct RuntimeOptions {
 
 impl Default for RuntimeOptions {
     fn default() -> Self {
+        Self::with_context(ContextOptions::default())
+    }
+}
+impl RuntimeOptions {
+    fn with_context(context: ContextOptions) -> Self {
         Self {
             recursion_limit: 64,
             interrupt_flag: None,
             instruction_limit: None,
-            context: ContextOptions::default(),
+            context,
             max_value_bytes: None,
             max_scopes: None,
             max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
@@ -152,7 +158,6 @@ type Result<T> = std::result::Result<T, Signal>;
 const MAX_ARGUMENT_BUFFERS: usize = MAX_RECURSION_LIMIT;
 const MAX_ARGUMENT_CAPACITY: usize = 16;
 
-#[derive(Default)]
 pub struct Runtime {
     // Drop host resources before globals, including host-retained aliases.
     execution_cleanups: ExecutionCleanups,
@@ -371,13 +376,6 @@ impl Runtime {
 
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_options(options: RuntimeOptions) -> Self {
-        Self {
-            options,
-            ..Self::default()
-        }
     }
 
     fn checkpoint(&mut self, span: Span) -> Result<()> {

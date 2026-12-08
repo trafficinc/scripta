@@ -6,6 +6,12 @@ ABI commitment. Ordinary Runtime execution and CLI execution without an explicit
 register fibers. There is no scheduler, event loop, timer, async HTTP or database
 backend in this feature.
 
+The manually controlled core is implemented and available for opt-in trials.
+Lifecycle, suspension, cancellation, resource cleanup and performance limits are
+covered by the [public suspension benchmarks](../benchmarks/fibers/suspension.md).
+Tiny tasks retain measurable control overhead; this experimental status does not
+mean production performance acceptance or native support on unvalidated platforms.
+
 A host calls `Runtime::execute_with_fibers(program, options, output)` for a cached
 AST, or `Runtime::execute_source_with_fibers(source, options, output)` for parsed
 source with diagnostics. Both return `Result<ExecutionOutcome, RuntimeError>`.
@@ -20,6 +26,12 @@ closed. The execution prepares bounded metadata and one 2 MiB stack per configur
 handle. This reserves address space, not an equivalent amount of resident memory;
 it is not a host heap cap. Parked tracing roots have a separate 16,384-slot bound.
 These are current experimental limits, not a scaling guarantee.
+
+Prepared runtimes are inert storage with no host snapshot or capabilities. The
+caller's shared world supplies context, permissions, limits, identity and streams
+before execution. Supplied runtime options no longer cause an unused default host
+context to be constructed. Ordinary default construction still captures the host
+context once; live fibers keep the caller's context and its mutations across yields.
 
 ## Command-line trials
 
@@ -140,6 +152,9 @@ callback stack usage and recovery from stack overflow are not established.
 The current callable proof accepts only bounded, global, receiver-free functions
 with conservatively non-suspending expressions/control flow. Named ordinary native
 bindings are checked again at start; rebinding selects an owned coroutine.
+List/map index reads are eligible when both operands pass the same bounded proof;
+indexing itself has no script or native property callbacks. A suspending or
+unknown call in either operand still requires an owned stack.
 Unknown/dynamic calls, captures and methods use owned stacks. Output uses the
 parent's cumulative byte/health/cancellation policy via bounded synchronous proxy
 messages; no writer borrow crosses suspension. Logical limits are shared rather

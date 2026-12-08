@@ -89,3 +89,82 @@ dist checks, Rust 1.85 CLI all-target/all-feature checks, collection checks and
 and `scr` experimental commands run the lifecycle example; the ordinary binary
 rejects the opt-in. Native macOS 15 baseline, Linux and Windows remain pending.
 No commits, publishing or release packaging occurred.
+
+## JSON scaling and native sampling
+
+`json_profile.py` keeps the acceptance driver and its workloads unchanged. It
+runs 128, 1,024 and 4,096 tasks against exact 32-byte, 4-KiB and 64-KiB JSON
+inputs. Each task decodes its input and reads the `answer` map key. Both direct
+and fiber modes use the interpreter opt-in, paying the same group setup; only
+the fiber mode creates, starts and closes handles. Input loading and process
+startup are included. All stdout checksums must match the task count.
+
+```sh
+python3 -B benchmarks/fibers/cli/json_profile.py --worker FROZEN_CANDIDATE --reference FROZEN_PRE_CHANGE --output NEW_SCALE_DIRECTORY --rounds 7
+```
+
+The optional reference interleaves four modes on identical sources and inputs,
+rotating order and reversing case order between rounds. Two warmup rounds are
+excluded from medians. Reports retain raw timings, paired ratios, source/binary
+hashes and current checkout/compiler/platform information. Build provenance for
+frozen workers must be recorded separately; the current compiler need not be the
+one that produced an arbitrary supplied worker. Use native matching builds and
+keep builds/tests separate from timing. These process measurements do not isolate
+per-stack setup or prove an asynchronous I/O benefit.
+
+On native macOS, `--sample direct` or `--sample fiber` instead captures a three
+second `/usr/bin/sample` trace. Sampling may require host permission. A four
+million task hold must stay alive throughout sampling; these are diagnostic
+stack samples, never comparable timings. The worker must finish with its exact
+checksum. Raw traces and sampling commands remain in the selected output
+directory. Sampling and timing reports remain separate.
+
+The subsequent native profile found 1,898 of 2,318 main-thread samples inside
+`Environments::collect` in the pre-change fiber hold (about 82% inclusive), and
+none in the direct hold. The old JSON task's index read forced an owned stack,
+whose task completion collects environments. The focused candidate admits
+list/map index reads only when both operands pass the existing bounded
+non-suspension proof. It retains native binding revalidation and owned-stack
+fallback for unknown/suspending operands; collection policy is unchanged.
+These samples describe the held workload, not a general GC percentage for Scripta.
+
+The candidate's held fiber run recorded 0 of 2,113 main-thread samples in
+collection, with the proven inline invocation visible. Old and new holds have
+different task counts and supply attribution, not comparable durations.
+
+Seven measured scaling rounds interleaved the preserved old and new experimental
+workers on identical inputs, after two warmup rounds. Selected paired medians:
+
+| Tasks | JSON bytes | Old fiber/scoped-direct | New fiber/scoped-direct | New/old fiber |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | 32 | 1.267 | 1.030 | 0.815 |
+| 4,096 | 32 | 5.747 | 1.339 | 0.240 |
+| 4,096 | 4,096 | 4.379 | 1.284 | 0.296 |
+| 4,096 | 65,536 | 1.677 | 1.080 | 0.648 |
+
+At 4,096 small-payload tasks, added cost fell to about 1.1 µs/task from roughly
+15 µs/task. That fiber workload is 76% faster than the previous fiber build and
+still 34% slower than scoped synchronous execution. The full nine-case sweep
+retains 252 measured processes and 72 warmups. Apparent fiber speedups in the
+128-task larger-payload cells are process noise; these runs establish no
+synchronous or asynchronous I/O speedup.
+
+The unchanged seven-round CLI driver observed new fiber/default paired overheads
+of 9.81% startup, 8.77% CPU, 6.18% JSON and 2.10% file. The earlier 34.01% JSON
+observation is from a separate run; use the interleaved scaling ratios for paired
+old/new improvement. One initial direct scaling control was +5.2%. A subsequent
+21-round confirmation used the original driver with the old experimental binary
+as its baseline, without interpreter opt-in. Ordinary new/old paired changes
+were +0.79% startup, +0.08% CPU, +0.98% JSON and -0.52% file. These diagnostics
+support no sustained ordinary-path regression above 5%; they do not establish
+zero overhead or promote historical gates. All initial observations are retained.
+
+`target/fiber-json-optimization/` contains build hashes, all timing/sample reports,
+validation commands/logs and `review.md`. The source revision is
+`b4b3733e35522d7b621fb11905d95d293b29cd8d` plus the recorded working-tree change.
+Validation passed: 1,606 default and 1,640 all-feature workspace tests, 619 optimized
+runtime tests, all-target/all-feature Clippy, Rust 1.85 CLI checks, collection
+checks, formatting, 64 Python tests and 53 fixture checks, including LF/CRLF and
+both command names. Existing external-fixture ignores remain unchanged. This is
+native macOS 27.0.1 ARM64 evidence; native macOS 15, Linux and Windows remain
+pending. Fibers remain experimental and default-off. No commits or publication.

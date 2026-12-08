@@ -534,3 +534,96 @@ fn checking_signatures_are_typed_and_inert() {
             .contains("checking-only fiber signature cannot execute")
     );
 }
+
+#[test]
+fn index_operands_can_suspend_and_resume_on_owned_stacks() {
+    let mut r = Runtime::new();
+    execute(&mut r, "function key(){return [7,42][Fiber::suspend(0)];} function base(){return Fiber::suspend(0)[0];}$a=Fiber::create(key);$first=Fiber::start($a,[]);$one=Fiber::resume($a,1);Fiber::close($a);$b=Fiber::create(base);$second=Fiber::start($b,[]);$two=Fiber::resume($b,[42]);Fiber::close($b);", 1).unwrap();
+    for name in ["first", "second"] {
+        assert_eq!(r.get_global(name), Some(&event("suspended", 0)));
+    }
+    for name in ["one", "two"] {
+        assert_eq!(r.get_global(name), Some(&event("completed", 42)));
+    }
+}
+
+#[test]
+fn proven_index_reads_preserve_errors_and_do_not_call_native_properties() {
+    #[derive(Debug)]
+    struct Object(Rc<Cell<usize>>);
+    impl scr_runtime::NativeObject for Object {
+        fn type_name(&self) -> &str {
+            "IndexFixture"
+        }
+        fn get_property(&self, _: &str) -> Result<Value, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Value::Int(42))
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let counter = calls.clone();
+    let mut r = Runtime::new();
+    r.register(
+        "Host::object",
+        NativeFunction::new(
+            NativeSignature::new(vec![], NativeType::Object("IndexFixture")),
+            move |_, _| Ok(Value::NativeObject(Rc::new(Object(counter.clone())))),
+        ),
+    )
+    .unwrap();
+    execute(&mut r, "function read($v,$key){return $v[$key];} function object(){return Host::object()['answer'];}$valid=Fiber::create(read);$answer=Fiber::start($valid,[[7,42],-1]);Fiber::close($valid);$errors=0;$f=Fiber::create(read);try{Fiber::start($f,[[1],2]);}catch(IndexError $e){$errors+=1;}Fiber::close($f);$f=Fiber::create(read);try{Fiber::start($f,[[1],'x']);}catch(TypeError $e){$errors+=1;}Fiber::close($f);$f=Fiber::create(read);try{Fiber::start($f,[42,0]);}catch(TypeError $e){$errors+=1;}Fiber::close($f);$f=Fiber::create(object);try{Fiber::start($f,[]);}catch(TypeError $e){$errors+=1;}Fiber::close($f);", 1).unwrap();
+    assert_eq!(r.get_global("answer"), Some(&event("completed", 42)));
+    assert_eq!(r.get_global("errors"), Some(&Value::Int(4)));
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn storage_world_receives_owner_context_and_keeps_mutations_across_yields() {
+    let mut options = RuntimeOptions::default();
+    options.context.working_directory = "fixture-owner".into();
+    options.context.cli_arguments = vec!["é".into()];
+    options.context.environment.clear();
+    options
+        .context
+        .environment
+        .insert("FIBER_FIXTURE".into(), "0".into());
+    options.context.permissions.allowed.clear();
+    let mut runtime = Runtime::with_options(options);
+    let identity = runtime.native_identity();
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    runtime
+        .register(
+            "Host::context",
+            NativeFunction::new(
+                NativeSignature::new(vec![], NativeType::Int),
+                move |context, _| {
+                    assert_eq!(
+                        *context.working_directory,
+                        std::path::PathBuf::from("fixture-owner")
+                    );
+                    assert_eq!(context.cli_arguments, [std::ffi::OsString::from("é")]);
+                    assert!(context.permissions.require("filesystem.read").is_err());
+                    assert!(Rc::ptr_eq(
+                        context.runtime_identity.as_ref().unwrap(),
+                        &identity
+                    ));
+                    let expected = observed.get().to_string();
+                    assert_eq!(
+                        context.environment[std::ffi::OsStr::new("FIBER_FIXTURE")],
+                        std::ffi::OsStr::new(&expected)
+                    );
+                    observed.set(observed.get() + 1);
+                    context
+                        .environment
+                        .insert("FIBER_FIXTURE".into(), observed.get().to_string().into());
+                    Ok(Value::Int(42))
+                },
+            ),
+        )
+        .unwrap();
+    execute(&mut runtime, "function task(){Fiber::suspend(Host::context());return Host::context();}$f=Fiber::create(task);$first=Fiber::start($f,[]);Host::context();$last=Fiber::resume($f,null);Fiber::close($f);Host::context();",1).unwrap();
+    assert_eq!(calls.get(), 4);
+    assert_eq!(runtime.get_global("first"), Some(&event("suspended", 42)));
+    assert_eq!(runtime.get_global("last"), Some(&event("completed", 42)));
+}

@@ -172,6 +172,11 @@ impl Scan<'_> {
             ExprKind::Literal(_) | ExprKind::Variable(_) => true,
             ExprKind::Grouped(e) | ExprKind::Unary(_, e) => self.expr(e, depth + 1),
             ExprKind::Binary(a, _, b) => self.expr(a, depth + 1) && self.expr(b, depth + 1),
+            // List/map indexing has no callback hooks. Both operands must still
+            // prove non-suspending, including every native dependency they use.
+            ExprKind::IndexAccess(base, index) => {
+                self.expr(base, depth + 1) && self.expr(index, depth + 1)
+            }
             ExprKind::Assignment(a, _, b) => {
                 matches!(a.kind, ExprKind::Variable(_)) && self.expr(b, depth + 1)
             }

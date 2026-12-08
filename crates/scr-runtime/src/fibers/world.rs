@@ -111,7 +111,7 @@ impl Shared {
                 .or(owner.options.context.script_path.as_deref())
                 .and_then(|path| std::fs::canonicalize(path).ok()),
             state: RefCell::new(State {
-                carrier: Box::new(Runtime::new()),
+                carrier: Box::new(Runtime::fiber_storage()),
                 entries: (0..max_tasks)
                     .map(|index| Entry {
                         generation: if index == 0 { 1 } else { 0 },
@@ -438,7 +438,7 @@ struct PreparedFiber {
 impl PreparedFiber {
     fn new() -> crate::NativeResult<Box<Self>> {
         Ok(Box::new(Self {
-            runtime: Box::new(Runtime::new()),
+            runtime: Box::new(Runtime::fiber_storage()),
             stack: DefaultStack::new(STACK_BYTES)
                 .map_err(|_| limit("fiber stack allocation failed"))?,
         }))
