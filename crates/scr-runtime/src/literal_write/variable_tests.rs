@@ -410,7 +410,7 @@ fn variable_writes_keep_native_payload_owners_overflow_cancellation_and_cleanup(
                 output,
                 events.borrow().clone(),
                 handle.owner.strong_count(),
-                runtime.steps,
+                runtime.execution.steps,
             ));
             drop(runtime);
             drop(handle);

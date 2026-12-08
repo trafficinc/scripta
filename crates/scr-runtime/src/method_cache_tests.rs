@@ -133,7 +133,7 @@ fn inherited_hits_preserve_sources_gc_roots_and_do_not_retain_metadata() {
     runtime.execute_source(definition, &mut Vec::new()).unwrap();
     let base = runtime
         .environments
-        .scope(runtime.environments.current)
+        .scope(runtime.environments.cursor.current)
         .classes["Base"]
         .clone();
     let weak_method = Rc::downgrade(&base.declaration.methods[0]);
@@ -181,7 +181,7 @@ fn inherited_hits_preserve_sources_gc_roots_and_do_not_retain_metadata() {
     assert!(weak_class.upgrade().is_none());
     assert!(weak_method.upgrade().is_none());
     assert_eq!(runtime.environments.live, 1);
-    assert!(runtime.environments.temporary_roots.is_empty());
+    assert!(runtime.environments.cursor.temporary_roots.is_empty());
 }
 
 #[test]
@@ -268,7 +268,10 @@ fn warmed_argument_default_and_body_cancellation_unwinds_and_recovers() {
             Some(&Value::String("unchanged".into()))
         );
         assert_eq!(runtime.get_global("caught"), Some(&Value::Bool(false)));
-        assert!(runtime.stack.is_empty() && runtime.environments.temporary_roots.is_empty());
+        assert!(
+            runtime.execution.stack.is_empty()
+                && runtime.environments.cursor.temporary_roots.is_empty()
+        );
         flag.store(false, Ordering::Relaxed);
         armed.set(false);
         runtime

@@ -123,7 +123,7 @@ fn captured_names_are_checked_per_receiver_even_with_shared_warm_plans() {
                 .methods[0]
                 .clone();
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             runtime
                 .execute_source(
                     "$temp=99;class D{$x=0;function f():int{return 0;}}",
@@ -268,8 +268,8 @@ fn local_method_cancellation_unwinds_scopes_and_keeps_committed_fields() {
             panic!("field")
         };
         assert!(x == *i || x == i + 1);
-        assert!(runtime.stack.is_empty());
-        assert!(runtime.environments.temporary_roots.is_empty());
+        assert!(runtime.execution.stack.is_empty());
+        assert!(runtime.environments.cursor.temporary_roots.is_empty());
         assert_eq!(runtime.environments.live, 2);
         assert_eq!(runtime.method_local_plans_executed > 0, !disabled);
     }
@@ -311,7 +311,7 @@ fn captured_native_resources_release_at_the_same_assignment_or_collection() {
                 )
                 .unwrap();
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             let name = if collision { "temp" } else { "resource" };
             runtime.execute_source(&format!("${name}=probe();class C{{$x=0;function f():int{{$temp=1;$this->x=$temp;return $temp;}}}}$object=new C();"),&mut Vec::new()).unwrap();
             let object = runtime

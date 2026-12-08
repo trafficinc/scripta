@@ -56,7 +56,7 @@ impl Runtime {
         initializer: &Expr,
         output: &mut dyn ScriptOutput,
     ) -> Result<()> {
-        let scope = self.environments.scope(self.environments.current);
+        let scope = self.environments.scope(self.environments.cursor.current);
         if self.constants.contains_key(&name.name)
             || scope.constants.contains_key(&name.name)
             || scope.functions.contains_key(&name.name)
@@ -69,7 +69,7 @@ impl Runtime {
         let value = self.evaluate_constant(initializer, output)?;
         self.validate_value(&value, 0, initializer.span)?;
         self.environments
-            .scope_mut(self.environments.current)
+            .scope_mut(self.environments.cursor.current)
             .constants
             .insert(name.name.clone(), value);
         Ok(())

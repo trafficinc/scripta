@@ -96,7 +96,7 @@ fn vm_reaches_the_call_boundary_on_the_default_test_thread_stack() {
             .is_err()
     );
     assert_eq!(runtime.environments.live, 1);
-    assert!(runtime.stack.is_empty());
+    assert!(runtime.execution.stack.is_empty());
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn cancellation_before_vm_entry_preserves_results_and_recovers() {
         );
         assert_eq!(runtime.get_global("kept"), Some(&Value::Int(9)));
         assert_eq!(runtime.environments.live, 1);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
     }
     flag.store(false, Ordering::Relaxed);
     compare(&mut fast, &mut reference, "$seen=dive(4);").unwrap();

@@ -12,6 +12,14 @@ pub(crate) fn check_with_extensions(
     source: &str,
     configured: &[scr_extension_host::ResolvedExtension],
 ) -> Result<(), Vec<Diagnostic>> {
+    check_with_extensions_mode(source, configured, false)
+}
+
+pub(crate) fn check_with_extensions_mode(
+    source: &str,
+    configured: &[scr_extension_host::ResolvedExtension],
+    experimental_fibers: bool,
+) -> Result<(), Vec<Diagnostic>> {
     let tokens = scr_lexer::lex(source).map_err(|error| vec![error.into()])?;
     let program = scr_parser::parse_with_diagnostics(&tokens)?;
     let mut errors = crate::validation::validate(&program);
@@ -26,6 +34,16 @@ pub(crate) fn check_with_extensions(
                 .manifest
                 .register_signatures(&mut runtime)
                 .map_err(|error| vec![Diagnostic::new(error.to_string(), Default::default())])?;
+        }
+        if experimental_fibers {
+            #[cfg(feature = "experimental-fibers")]
+            scr_runtime::fibers::register_signatures(&mut runtime)
+                .map_err(|error| vec![Diagnostic::new(error.to_string(), Default::default())])?;
+            #[cfg(not(feature = "experimental-fibers"))]
+            return Err(vec![Diagnostic::new(
+                "experimental fibers are not enabled in this CLI build",
+                Default::default(),
+            )]);
         }
         errors.extend(runtime.check_program(&program));
     }
@@ -91,6 +109,26 @@ pub(crate) fn run_with_extensions(
     native: scr_stdlib::StdlibOptions,
     configured: Vec<scr_extension_host::ResolvedExtension>,
 ) -> Result<u8, scr_runtime::RuntimeError> {
+    run_with_extensions_mode(source, output, options, input, native, configured, false)
+}
+
+pub(crate) fn run_with_extensions_mode(
+    source: &str,
+    output: &mut impl Write,
+    options: scr_runtime::RuntimeOptions,
+    input: Option<Box<dyn std::io::BufRead>>,
+    native: scr_stdlib::StdlibOptions,
+    configured: Vec<scr_extension_host::ResolvedExtension>,
+    experimental_fibers: bool,
+) -> Result<u8, scr_runtime::RuntimeError> {
+    #[cfg(not(feature = "experimental-fibers"))]
+    if experimental_fibers {
+        return Err(Diagnostic::new(
+            "experimental fibers are not enabled in this CLI build",
+            Default::default(),
+        )
+        .into());
+    }
     let configured = std::sync::Arc::new(configured);
     let start = options
         .context
@@ -127,6 +165,25 @@ pub(crate) fn run_with_extensions(
             &configured,
         )
     });
+    if experimental_fibers {
+        #[cfg(feature = "experimental-fibers")]
+        return runtime
+            .execute_source_with_fibers(
+                source,
+                scr_runtime::fibers::FiberOptions::default(),
+                output,
+            )
+            .map(|outcome| match outcome {
+                scr_runtime::ExecutionOutcome::Completed => 0,
+                scr_runtime::ExecutionOutcome::Exited(code) => code,
+            });
+        #[cfg(not(feature = "experimental-fibers"))]
+        return Err(Diagnostic::new(
+            "experimental fibers are not enabled in this CLI build",
+            Default::default(),
+        )
+        .into());
+    }
     runtime.execute_source(source, output)
 }
 

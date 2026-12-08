@@ -66,7 +66,7 @@ impl Runtime {
                         self.options.interrupt_flag.as_deref(),
                     )
                     .map_err(|error| self.native_error(error, call.span));
-                    self.stack.pop();
+                    self.execution.stack.pop();
                     result
                 });
             self.recycle_arguments(values);

@@ -1,0 +1,18 @@
+// Cancellation unwinds host frames and may bypass script finally blocks.
+function task() {
+    try {
+        Fiber::suspend("ready");
+    } finally {
+        echo "script finally ran\n";
+    }
+}
+$fiber = Fiber::create(task);
+Fiber::start($fiber, []);
+Fiber::cancel($fiber);
+echo "status: " . Fiber::status($fiber) . "\n";
+Fiber::close($fiber);
+try {
+    Fiber::resume($fiber, null);
+} catch (FiberStateError $error) {
+    echo "closed handle rejected\n";
+}

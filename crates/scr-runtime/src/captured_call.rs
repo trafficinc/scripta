@@ -44,7 +44,7 @@ impl Runtime {
             return None;
         };
         if !std::rc::Rc::ptr_eq(owner, &self.identity)
-            || self.stack.len().saturating_sub(1)
+            || self.execution.stack.len().saturating_sub(1)
                 >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
             || self.options.max_scopes.is_some()
             || self.options.max_value_bytes.is_some()
@@ -84,21 +84,21 @@ impl Runtime {
         // No operation between the guards and the return expression can invoke
         // script code or mutate a binding. Preserve parameter annotations, the
         // return-statement checkpoint, arithmetic errors and return annotations.
-        let frame = crate::error::ActiveFrame::call(function, span, self.source.clone());
+        let frame = crate::error::ActiveFrame::call(function, span, self.execution.source.clone());
         #[cfg(test)]
         let frame = if self.disable_call_reuse {
             frame.snapshot().into()
         } else {
             frame
         };
-        self.stack.push(frame);
-        let caller_source = self.source.clone();
-        self.source = source.clone();
+        self.execution.stack.push(frame);
+        let caller_source = self.execution.source.clone();
+        self.execution.source = source.clone();
         let result = plan
             .numeric
             .invoke_captured_inputs(self, declaration, values, &inputs);
-        self.source = caller_source;
-        self.stack.pop();
+        self.execution.source = caller_source;
+        self.execution.stack.pop();
         Some(result)
     }
 }

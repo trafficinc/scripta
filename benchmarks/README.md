@@ -1,5 +1,11 @@
 # Repeatable interpreter benchmarks
 
+The [isolated fiber experiment](fibers/README.md) measures stack-coroutine and
+interpreter-wrapper costs before runtime, scheduler or I/O integration. Its
+separate benchmark gates use a 5% synchronous-overhead review threshold; it adds
+no production fiber API or dependency. A separate [local HTTP experiment](fibers/world/http-experiment.md)
+compares blocking calls with real non-blocking I/O through the private prototype.
+
 The [PHP/Python/Scripta comparison](comparison/README.md) adds verified numeric,
 recursive, collection, string, object, regex, JSON, call, and startup workloads
 and generates the README and [performance table](../docs/performance.md)

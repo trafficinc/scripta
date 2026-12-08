@@ -375,7 +375,7 @@ fn interruption_from_last_native_payload_keeps_the_completed_assignment() {
             Some(&Value::Int(7))
         );
         assert!(runtime.get_global("after").is_none());
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
     }
     assert_eq!(errors[0], errors[1]);
 }

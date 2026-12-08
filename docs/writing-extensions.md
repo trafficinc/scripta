@@ -226,7 +226,10 @@ Discovery metadata must describe the API actually registered.
   `Value::map(entries)`; preserve unique map keys and valid values. Use
   `Value::Bytes` / `NativeType::Bytes` for binary data. Write through
   `context.output` to share script output limits; flush only when the API promises
-  it, since flushing can commit an HTTP response.
+  it, since flushing can commit an HTTP response. Rust output adapters can call
+  `ScriptOutput::check()` to observe cancellation or a sticky writer failure
+  without writing or flushing. Custom policy writers should override the default
+  successful check to expose their own policy state.
 
 For script callbacks, use `NativeFunction::reentrant(signature, callback)`.
 Its `InvocationContext` provides `invoke`, `invoke_owned`, `checkpoint`,
@@ -314,3 +317,16 @@ execution-scoped, own their library destructors, and cannot move between runtime
 or extensions. See [resource lifetime rules](native-extensions.md#opaque-resources-and-execution-cleanup).
 ABI version 2 requires rebuilding version-1 prototype libraries; global INI schema
 version 2 remains unchanged.
+
+### Experimental fiber embedding
+
+Opt-in [core fiber execution](experimental-fibers.md) retains the runtime identity
+across children and unwinds all children before native execution cleanup. It
+introduces no native-extension ABI change or automatic async transport. Trusted
+reentrant Rust callbacks must not hold arena/RefCell/resource borrows across a
+callback that deliberately suspends. Arbitrary foreign/extension ABI suspension
+and compatibility with each resource backend remain outside the current feature.
+
+The experimental CLI opt-in uses the same host driver and does not change these
+ABI/resource boundaries. Fiber-aware checking uses only inert signatures and
+configured manifest declarations; it does not open configured native libraries.

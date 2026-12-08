@@ -466,7 +466,8 @@ impl Runtime {
                     break;
                 }
                 self.checkpoint(body.span)?;
-                let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+                let previous =
+                    self.enter_empty_scope(self.environments.cursor.current, block.span)?;
                 let result = (|| {
                     for assignment in &assignments {
                         self.checkpoint(assignment.checkpoint)?;

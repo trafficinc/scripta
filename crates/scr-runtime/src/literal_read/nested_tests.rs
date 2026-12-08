@@ -333,7 +333,7 @@ fn native_results_preserve_payload_observations_owner_counts_and_cleanup() {
             observations.push((
                 result,
                 output,
-                runtime.steps,
+                runtime.execution.steps,
                 events.borrow().clone(),
                 Rc::strong_count(&handle),
             ));

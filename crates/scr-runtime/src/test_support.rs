@@ -23,16 +23,26 @@ pub(crate) fn compare_execution(
     // RuntimeError equality includes diagnostics, source spans and stack frames.
     assert_eq!(result, execute(reference, &mut b), "{context}");
     assert_eq!(a, b, "{context}: output");
-    assert_eq!(fast.steps, reference.steps, "{context}: checkpoints");
+    assert_eq!(
+        fast.execution.steps, reference.execution.steps,
+        "{context}: checkpoints"
+    );
     assert_eq!(
         fast.environments.live, reference.environments.live,
         "{context}: live scopes"
     );
     for runtime in [&*fast, &*reference] {
-        assert_eq!(runtime.environments.current, 0, "{context}: active scope");
-        assert!(runtime.stack.is_empty(), "{context}: active frames");
+        assert_eq!(
+            runtime.environments.cursor.current, 0,
+            "{context}: active scope"
+        );
+        assert!(
+            runtime.execution.stack.is_empty(),
+            "{context}: active frames"
+        );
         assert!(
             runtime
+                .execution
                 .prepared_stack
                 .as_ref()
                 .is_none_or(|stack| stack.is_empty()),
@@ -40,21 +50,23 @@ pub(crate) fn compare_execution(
         );
         assert!(
             runtime
+                .execution
                 .compact_stack
                 .as_ref()
                 .is_none_or(|stack| stack.is_empty()),
             "{context}: compact operands"
         );
         assert!(
-            runtime.environments.temporary_roots.is_empty(),
+            runtime.environments.cursor.temporary_roots.is_empty(),
             "{context}: temporary roots"
         );
         assert!(
-            runtime.argument_buffers.len() <= crate::MAX_ARGUMENT_BUFFERS,
+            runtime.execution.argument_buffers.len() <= crate::MAX_ARGUMENT_BUFFERS,
             "{context}: argument buffer count"
         );
         assert!(
             runtime
+                .execution
                 .argument_buffers
                 .iter()
                 .all(|buffer| buffer.is_empty()

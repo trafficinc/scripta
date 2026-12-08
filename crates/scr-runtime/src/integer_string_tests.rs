@@ -214,7 +214,7 @@ fn integer_string_direct_native_cancellation_and_nonfinite_errors_match() {
                     span,
                     &mut Vec::new(),
                 ));
-                assert!(runtime.stack.is_empty());
+                assert!(runtime.execution.stack.is_empty());
             }
             match (&results[0], &results[1]) {
                 (Ok(a), Ok(b)) => assert_eq!(a, b),
@@ -240,7 +240,7 @@ fn integer_string_direct_native_cancellation_and_nonfinite_errors_match() {
                 panic!("expected TypeError")
             };
             errors.push(error);
-            assert!(runtime.stack.is_empty());
+            assert!(runtime.execution.stack.is_empty());
         }
         assert_eq!(errors[0], errors[1]);
         assert_eq!(fast.integer_string_calls_executed, 0);

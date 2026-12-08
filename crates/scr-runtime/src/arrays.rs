@@ -283,7 +283,8 @@ impl Runtime {
                 let mut bytes = std::mem::size_of::<Value>();
                 for item in items {
                     self.checkpoint(span)?;
-                    let previous = self.enter_empty_scope(self.environments.current, span)?;
+                    let previous =
+                        self.enter_empty_scope(self.environments.cursor.current, span)?;
                     let result = (|| {
                         #[cfg(test)]
                         if self.disable_scalar_comprehension_inputs {
@@ -328,10 +329,10 @@ impl Runtime {
         let name = Rc::new(binding.name.clone());
         for item in items {
             self.checkpoint(span)?;
-            let previous = self.enter_scope(self.environments.current, span)?;
+            let previous = self.enter_scope(self.environments.cursor.current, span)?;
             let variables = &mut self
                 .environments
-                .scope_mut(self.environments.current)
+                .scope_mut(self.environments.cursor.current)
                 .variables;
             #[cfg(not(test))]
             let shared = true;
@@ -393,7 +394,7 @@ impl Runtime {
             bindings.push((
                 self.environments
                     .find(name, false)
-                    .unwrap_or(self.environments.current),
+                    .unwrap_or(self.environments.cursor.current),
                 name.clone(),
             ));
         }

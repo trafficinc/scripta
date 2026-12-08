@@ -253,9 +253,9 @@ fn cancellation_releases_shared_parameter_values_and_allows_recovery() {
             &mut Vec::new(),
         ).unwrap_err());
         assert!(weak.upgrade().is_none());
-        assert!(runtime.argument_buffers.iter().all(Vec::is_empty));
+        assert!(runtime.execution.argument_buffers.iter().all(Vec::is_empty));
         assert_eq!(runtime.environments.live, 1);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         flag.store(false, Ordering::Relaxed);
         runtime.execute_source("$seen=7;", &mut Vec::new()).unwrap();
         assert_eq!(runtime.get_global("seen"), Some(&Value::Int(7)));

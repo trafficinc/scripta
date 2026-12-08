@@ -153,8 +153,8 @@ fn cancelled_entry_unwinds_and_prepared_plans_do_not_retain_callables() {
                 .execute_source("$seen=f(arm());", &mut Vec::new())
                 .is_err()
         );
-        assert_eq!(runtime.environments.current, 0);
-        assert!(runtime.stack.is_empty());
+        assert_eq!(runtime.environments.cursor.current, 0);
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.environments.live, 1);
     }
     flag.store(false, Ordering::Relaxed);

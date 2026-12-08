@@ -575,7 +575,7 @@ impl Runtime {
                     Code::Tick => self.checkpoint(span)?,
                     Code::Enter => {
                         scopes[scope_count] =
-                            self.enter_empty_scope(self.environments.current, span)?;
+                            self.enter_empty_scope(self.environments.cursor.current, span)?;
                         scope_count += 1;
                     }
                     Code::Leave => {

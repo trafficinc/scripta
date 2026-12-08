@@ -462,7 +462,7 @@ fn check_captured_resource_lifetime(method_body: &str) {
         // Model a loaded module: classes are top-level declarations in a
         // retained non-global lexical environment, never nested declarations.
         let previous = runtime.environments.enter(0);
-        let module = runtime.environments.current;
+        let module = runtime.environments.cursor.current;
         runtime.execute_source(&"$resource=probe();class C{$x=0;function next():int{$this->x+=1;return $this->x;}}$c=new C();".replace("$this->x+=1;return $this->x;", method_body), &mut Vec::new()).unwrap();
         let object = runtime
             .environments
@@ -515,7 +515,7 @@ fn check_cancelled_method_loop(method_body: &str) {
         let error=runtime.execute_source(&"class C{$x=0;function next():int{$this->x+=1;return $this->x;}}$c=new C();$i=0;$total=0;for($i=0;$i<9223372036854775807;$i+=1){$total+=$c->next();}".replace("$this->x+=1;return $this->x;", method_body),&mut Vec::new()).unwrap_err();
         worker.join().unwrap();
         assert!(error.message.contains("execution interrupted"));
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.environments.live, 2);
         let Some(Value::Int(i)) = runtime.get_global("i") else {
             panic!("counter")
@@ -547,7 +547,7 @@ fn module_methods_observe_live_caller_bindings_when_the_proof_rejects_captures()
         let (mut a, mut b) = pair(RuntimeOptions::default());
         for runtime in [&mut a, &mut b] {
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             runtime
                 .execute_source(
                     &format!("$total=0;$out=0;class C{{function next():int{{{body}}}}}$c=new C();"),
@@ -579,10 +579,10 @@ fn module_methods_observe_live_caller_bindings_when_the_proof_rejects_captures()
                     .unwrap()
                     .class
                     .environment;
-                runtime.environments.current = module;
+                runtime.environments.cursor.current = module;
                 let result = runtime
                     .execute_source("for($i=0;$i<128;$i+=1){$total+=1;$out=$c->next();}", output);
-                runtime.environments.current = 0;
+                runtime.environments.cursor.current = 0;
                 let values = &runtime.environments.scope(module).variables;
                 let observed = Value::list(vec![
                     values.get("total").unwrap().clone(),

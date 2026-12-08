@@ -387,7 +387,7 @@ impl Key<'_> {
                 let text = &texts[*i];
                 let (scope, slot) = text
                     .outer
-                    .unwrap_or((runtime.environments.current, text.slot));
+                    .unwrap_or((runtime.environments.cursor.current, text.slot));
                 let Some(Value::String(value)) = runtime
                     .environments
                     .scope(scope)
@@ -438,7 +438,7 @@ impl Prefix<'_> {
         let digits =
             native::format_integer_text(integer, runtime.options.interrupt_flag.as_deref())
                 .map_err(|e| runtime.native_error(e, self.call));
-        runtime.stack.pop();
+        runtime.execution.stack.pop();
         let digits = digits?;
         let len = self
             .text
@@ -496,7 +496,7 @@ impl Action<'_> {
                 let text = &mut texts[*slot];
                 let (scope, slot) = text
                     .outer
-                    .unwrap_or((runtime.environments.current, text.slot));
+                    .unwrap_or((runtime.environments.cursor.current, text.slot));
                 if text.outer.is_some() {
                     let place = Place {
                         root: Root::Variable {
@@ -655,7 +655,8 @@ impl Runtime {
                     break;
                 }
                 self.checkpoint(body.span)?;
-                let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+                let previous =
+                    self.enter_empty_scope(self.environments.cursor.current, block.span)?;
                 for text in &mut texts {
                     if text.outer.is_none() {
                         text.slot = usize::MAX;

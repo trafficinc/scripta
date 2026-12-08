@@ -118,7 +118,7 @@ fn recursive_reentrant_calls_cannot_overwrite_suspended_arguments() {
             .unwrap();
         runtime.execute_source("function step($x){if($x>0){return reenter(step,$x-1)+1;}return 0;}$observed=reenter(step,8);",&mut Vec::new()).unwrap();
         assert_eq!(runtime.get_global("observed"), Some(&Value::Int(8)));
-        assert!(runtime.argument_buffers.iter().all(Vec::is_empty));
+        assert!(runtime.execution.argument_buffers.iter().all(Vec::is_empty));
     }
 }
 
@@ -195,8 +195,8 @@ fn pooled_arguments_never_retain_values_after_success_failure_or_cancellation() 
         assert_eq!(result.is_ok(), source == "sink(make());");
         assert_eq!(count.get(), 1, "{source}");
         assert!(weak.upgrade().is_none());
-        assert!(runtime.argument_buffers.iter().all(Vec::is_empty));
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.argument_buffers.iter().all(Vec::is_empty));
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.environments.live, 1);
     }
 }
@@ -278,16 +278,17 @@ fn buffer_pool_is_bounded_and_discards_oversized_allocations() {
             &mut Vec::new(),
         )
         .unwrap();
-    assert_eq!(runtime.argument_buffers.len(), 25);
+    assert_eq!(runtime.execution.argument_buffers.len(), 25);
     runtime.options.recursion_limit = 25;
     let error = runtime
         .execute_source("recurse(25);", &mut Vec::new())
         .unwrap_err();
     assert!(error.message.contains("maximum call depth"));
-    assert!(runtime.argument_buffers.iter().all(Vec::is_empty));
+    assert!(runtime.execution.argument_buffers.iter().all(Vec::is_empty));
     // Exercise the pool ceiling directly without depending on the host test
     // thread's stack size for a 64-level general AST recursion.
     runtime
+        .execution
         .argument_buffers
         .resize_with(MAX_ARGUMENT_BUFFERS, || Vec::with_capacity(1));
     let Value::Callable(function) = runtime.get_callable("recurse").unwrap() else {
@@ -302,7 +303,10 @@ fn buffer_pool_is_bounded_and_discards_oversized_allocations() {
         )
         .ok()
         .unwrap();
-    assert_eq!(runtime.argument_buffers.len(), MAX_ARGUMENT_BUFFERS);
+    assert_eq!(
+        runtime.execution.argument_buffers.len(),
+        MAX_ARGUMENT_BUFFERS
+    );
     runtime
         .register(
             "sink",
@@ -316,6 +320,7 @@ fn buffer_pool_is_bounded_and_discards_oversized_allocations() {
     runtime.execute_source(&source, &mut Vec::new()).unwrap();
     assert!(
         runtime
+            .execution
             .argument_buffers
             .iter()
             .all(|buffer| buffer.is_empty() && buffer.capacity() <= MAX_ARGUMENT_CAPACITY)

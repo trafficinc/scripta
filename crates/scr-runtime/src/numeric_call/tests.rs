@@ -343,7 +343,7 @@ fn cancellation_at_numeric_return_matches_original_diagnostics_and_cleanup() {
             panic!()
         };
         errors.push(error);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.environments.live, 1);
         flag.store(false, Ordering::Relaxed);
         runtime

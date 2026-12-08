@@ -118,7 +118,14 @@ fn integer_proof_keeps_outer_argument_checks_and_rejects_fallthrough_shapes() {
         .unwrap_err();
     assert_eq!(error.exception_kind(), Some("TypeError"));
     assert_eq!(runtime.prepared_integer_calls_executed, before);
-    assert!(runtime.prepared_stack.as_ref().unwrap().is_empty());
+    assert!(
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     for source in [
         "function f($n:int):int{if($n===0)return 1;if($n>0)return f($n-1);}$answer=9;$answer=f(4);",
         "function f($n:int):int{if($n===0)return 1;return;}$answer=9;$answer=f(4);",
@@ -137,10 +144,28 @@ fn flat_recursion_reuses_reserved_storage_without_recursive_environments() {
     runtime
         .execute_source(&format!("{FIB} f(3);"), &mut Vec::new())
         .unwrap();
-    let values = runtime.prepared_stack.as_ref().unwrap().values.as_ptr();
-    let capacity = runtime.prepared_stack.as_ref().unwrap().values.capacity();
-    let frames = runtime.prepared_stack.as_ref().unwrap().frames.capacity();
-    let trace = runtime.stack.capacity();
+    let values = runtime
+        .execution
+        .prepared_stack
+        .as_ref()
+        .unwrap()
+        .values
+        .as_ptr();
+    let capacity = runtime
+        .execution
+        .prepared_stack
+        .as_ref()
+        .unwrap()
+        .values
+        .capacity();
+    let frames = runtime
+        .execution
+        .prepared_stack
+        .as_ref()
+        .unwrap()
+        .frames
+        .capacity();
+    let trace = runtime.execution.stack.capacity();
     let entries = runtime.environments.scope_entries;
     runtime
         .execute_source("$answer=f(20);", &mut Vec::new())
@@ -148,19 +173,44 @@ fn flat_recursion_reuses_reserved_storage_without_recursive_environments() {
     assert_eq!(runtime.get_global("answer"), Some(&Value::Int(6765)));
     assert_eq!(runtime.environments.scope_entries - entries, 1);
     assert_eq!(
-        runtime.prepared_stack.as_ref().unwrap().values.as_ptr(),
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .values
+            .as_ptr(),
         values
     );
     assert_eq!(
-        runtime.prepared_stack.as_ref().unwrap().values.capacity(),
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .values
+            .capacity(),
         capacity
     );
     assert_eq!(
-        runtime.prepared_stack.as_ref().unwrap().frames.capacity(),
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .frames
+            .capacity(),
         frames
     );
-    assert_eq!(runtime.stack.capacity(), trace);
-    assert!(runtime.prepared_stack.as_ref().unwrap().is_empty());
+    assert_eq!(runtime.execution.stack.capacity(), trace);
+    assert!(
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     runtime.options.instruction_limit = Some(20);
     assert!(
         runtime
@@ -168,7 +218,14 @@ fn flat_recursion_reuses_reserved_storage_without_recursive_environments() {
             .is_err()
     );
     assert_eq!(runtime.get_global("answer"), Some(&Value::Int(6765)));
-    assert!(runtime.prepared_stack.as_ref().unwrap().is_empty());
+    assert!(
+        runtime
+            .execution
+            .prepared_stack
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     runtime.options.instruction_limit = None;
     runtime
         .execute_source("$answer=f(4);", &mut Vec::new())
@@ -297,7 +354,7 @@ fn changed_global_binding_is_checked_for_cached_host_held_callables() {
             Value::Int(82)
         );
         assert_eq!(runtime.prepared_calls_executed, before);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.environments.live, 1);
     }
 }
@@ -340,7 +397,7 @@ fn host_and_native_reentry_preserve_exception_signals_and_shared_budgets() {
         assert_eq!(error.exception_kind(), Some("ArithmeticError"));
         assert!(error.diagnostic().unwrap().source.is_some());
         assert_eq!(runtime.environments.live, 1);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(runtime.prepared_calls_executed > 0, !disabled);
     }
 }
@@ -404,7 +461,7 @@ fn cancellation_inside_prepared_calls_unwinds_and_allows_recovery() {
     assert!(error.message.contains("interrupted"));
     assert!(runtime.prepared_calls_executed > 0);
     assert_eq!(runtime.environments.live, 1);
-    assert!(runtime.stack.is_empty());
+    assert!(runtime.execution.stack.is_empty());
     runtime
         .options
         .interrupt_flag
@@ -478,7 +535,7 @@ fn suspended_ast_resource_survives_collection_during_prepared_execution() {
     runtime.collect_garbage();
     assert_eq!(drops.get(), 1);
     assert_eq!(runtime.environments.live, 1);
-    assert!(runtime.stack.is_empty());
+    assert!(runtime.execution.stack.is_empty());
 }
 
 #[test]

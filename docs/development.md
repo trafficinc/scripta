@@ -578,3 +578,25 @@ Run native-greeting.scripta and native-digest.scripta through fmt --check, check
 run with explicit disposable INIs. Rebuild version-1 prototype libraries; don't
 change historical validation records. No new registry dependency pins are needed:
 sha2 and serde_json are reused for examples/tests.
+
+## Experimental core fibers
+
+The optional runtime feature and API are described in
+[experimental fibers](experimental-fibers.md). Start with native
+`cargo test -p scr-runtime --features experimental-fibers --locked --target TARGET`;
+then follow AGENTS.md's full default/all-feature tests and all-target/all-feature
+Clippy for feature/dependency/API changes. Set MACOSX_DEPLOYMENT_TARGET=15.0 on
+macOS. The examples `experimental_fibers` and `fiber_api_bench` require this feature;
+the latter is a diagnostic timing tool, not an acceptance test. Production
+scheduler/I/O work is separate. Preserve historical failed benchmark receipts and
+record any accepted experimental deviation explicitly. The default runtime/CLI
+must keep the coroutine dependency disabled. Rebuild the native CLI after runtime
+integration changes; do not commit or publish without authorization.
+
+For CLI trials, additionally enable the `scr-cli` feature `experimental-fibers`
+and run `cargo test -p scr-cli --features experimental-fibers --test fibers
+--locked --target TARGET`. Validate examples with ordinary `fmt --check`, then
+fiber-aware `check --experimental-fibers` and `run --experimental-fibers`.
+Default and all-feature workspace validation must run sequentially: the commands
+produce CLI binaries at the same target paths. Freeze the ordinary release binary
+before building the experimental one for [CLI timing](../benchmarks/fibers/cli/README.md).

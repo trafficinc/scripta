@@ -3431,3 +3431,13 @@ close at execution boundaries and teardown, including cancellation/fatal limits.
 The [incremental digest example](native-extensions.md#stateful-sha-256-example)
 registers Digest functions only when its native library is explicitly configured;
 it adds no default standard-library exports.
+
+## Experimental fiber embedding
+
+Fibers are not registered by `scr_stdlib::register` or ordinary CLI execution.
+Hosts may opt into the runtime's `experimental-fibers` Cargo feature and its
+execution API. Feature-enabled CLI builds require `run --experimental-fibers`
+before the source path; `check --experimental-fibers` uses inert signatures. See [experimental fibers](experimental-fibers.md) for temporary
+bindings and lifecycle. Existing blocking HTTP/database APIs remain blocking;
+this feature adds no production transport or scheduler and changes no TLS,
+capability, resource-ownership or filesystem policy.

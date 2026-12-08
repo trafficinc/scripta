@@ -62,7 +62,7 @@ fn structured_loop_limits_keep_checkpoints_scopes_partial_state_and_recovery() {
     let (mut a, mut b) = pair();
     test_support::compare_source(&mut a, &mut b, setup).unwrap();
     test_support::compare_source(&mut a, &mut b, source).unwrap();
-    let exact = a.steps;
+    let exact = a.execution.steps;
     let mut options = Vec::new();
     for steps in (0..85).chain([exact - 1, exact, exact + 1]) {
         options.push(RuntimeOptions {
@@ -171,7 +171,7 @@ fn captured_local_writes_reject_cached_caller_slots() {
     let (mut fast, mut reference) = pair();
     for runtime in [&mut fast, &mut reference] {
         let previous = runtime.environments.enter(0);
-        let module = runtime.environments.current;
+        let module = runtime.environments.cursor.current;
         runtime.execute_source("$total=0;$out=0;class C{$x=0;function f():int{$this->x+=1;$total=5;if($this->x>0){return $total;}return 0;}}$c=new C();$warm=$c->f();",&mut Vec::new()).unwrap();
         let object = runtime
             .environments
@@ -198,10 +198,10 @@ fn captured_local_writes_reject_cached_caller_slots() {
                 .unwrap()
                 .class
                 .environment;
-            runtime.environments.current = module;
+            runtime.environments.cursor.current = module;
             let result =
                 runtime.execute_source("for($i=0;$i<128;$i+=1){$total+=1;$out+=$c->f();}", output);
-            runtime.environments.current = 0;
+            runtime.environments.cursor.current = 0;
             let variables = &runtime.environments.scope(module).variables;
             let seen = Value::list(vec![
                 variables.get("total").unwrap().clone(),
@@ -231,7 +231,7 @@ fn shared_warm_declarations_recheck_local_capture_per_receiver() {
                 .methods[0]
                 .clone();
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             runtime
                 .execute_source("class D{$x=0;function f():int{return 0;}}", &mut Vec::new())
                 .unwrap();

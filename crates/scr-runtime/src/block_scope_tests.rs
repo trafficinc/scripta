@@ -154,8 +154,8 @@ fn cancellation_during_recursive_reentry_unwinds_reused_blocks() {
                 .unwrap_err(),
         );
         assert_eq!(runtime.environments.live, 1);
-        assert_eq!(runtime.environments.current, 0);
-        assert!(runtime.stack.is_empty());
+        assert_eq!(runtime.environments.cursor.current, 0);
+        assert!(runtime.execution.stack.is_empty());
         flag.store(false, Ordering::Relaxed);
         runtime
             .execute_source("$seen=f(5);", &mut Vec::new())

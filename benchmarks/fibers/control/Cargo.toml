@@ -1,0 +1,29 @@
+[package]
+name = "scripta-fiber-control"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+scr-runtime = { path = "../../../crates/scr-runtime" }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+incremental = false
+overflow-checks = true
+panic = "unwind"
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+debug = 0

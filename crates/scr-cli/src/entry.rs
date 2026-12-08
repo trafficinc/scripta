@@ -41,7 +41,12 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let (command, experimental_fibers) = match command {
+        Command::ExperimentalFibers(command) => (*command, true),
+        command => (command, false),
+    };
     let (path, check_only, format_only, arguments, source_stdin) = match command {
+        Command::ExperimentalFibers(_) => unreachable!("parser rejects repeated fiber opt-ins"),
         Command::Extensions => {
             print!("{}", crate::extensions::inspect(&native.extensions));
             return ExitCode::SUCCESS;
@@ -191,7 +196,7 @@ pub fn main() -> ExitCode {
     };
     let path = path.to_string_lossy();
     let result = if check_only {
-        pipeline::check_with_extensions(&source, &native.extensions)
+        pipeline::check_with_extensions_mode(&source, &native.extensions, experimental_fibers)
             .map(|()| 0)
             .map_err(|errors| {
                 errors
@@ -202,7 +207,7 @@ pub fn main() -> ExitCode {
     } else {
         let mut output = io::stdout().lock();
         let result = if source_stdin {
-            pipeline::run_with_extensions(
+            pipeline::run_with_extensions_mode(
                 &source,
                 &mut output,
                 options,
@@ -212,9 +217,10 @@ pub fn main() -> ExitCode {
                     ..Default::default()
                 },
                 native.extensions,
+                experimental_fibers,
             )
         } else {
-            pipeline::run_with_extensions(
+            pipeline::run_with_extensions_mode(
                 &source,
                 &mut output,
                 options,
@@ -224,6 +230,7 @@ pub fn main() -> ExitCode {
                     ..Default::default()
                 },
                 native.extensions,
+                experimental_fibers,
             )
         };
         result.map_err(|error| vec![error.render(&path, &source)])

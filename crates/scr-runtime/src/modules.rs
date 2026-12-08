@@ -68,7 +68,7 @@ impl Runtime {
         } else {
             std::env::current_dir().unwrap_or_default().join(path)
         };
-        let previous = self.source.replace(Arc::new(SourceFile {
+        let previous = self.execution.source.replace(Arc::new(SourceFile {
             path: path.clone(),
             text: text.into(),
         }));
@@ -79,7 +79,7 @@ impl Runtime {
             })?;
             self.execute_outcome(&program, output)
         })();
-        self.source = previous;
+        self.execution.source = previous;
         result
     }
     /// Execute a host-cached program with its original source for diagnostics and includes.
@@ -94,12 +94,12 @@ impl Runtime {
         if source.text.len() > self.options.max_source_bytes {
             return Err(*self.error("source byte limit exceeded", Span::default()));
         }
-        let previous = self.source.replace(source);
+        let previous = self.execution.source.replace(source);
         let result = self.execute(program, output);
-        self.source = previous;
+        self.execution.source = previous;
         result
     }
-    fn parse_source(&self, text: &str) -> Result<Program> {
+    pub(crate) fn parse_source(&self, text: &str) -> Result<Program> {
         let tokens = scr_lexer::lex(text).map_err(Diagnostic::from);
         tokens
             .and_then(|tokens| scr_parser::parse(&tokens))
@@ -142,6 +142,7 @@ impl Runtime {
                 path.to_owned()
             } else {
                 let base = self
+                    .execution
                     .source
                     .as_ref()
                     .map(|s| s.path.as_path())
@@ -199,7 +200,7 @@ impl Runtime {
                 }
             }
         }
-        if self.active_modules.contains(&result) {
+        if self.execution.active_modules.contains(&result) {
             return Err(self.native_error(
                 NativeError::new(
                     "CircularIncludeError",
@@ -215,7 +216,7 @@ impl Runtime {
             if let Some(alias) = alias {
                 if let Some(&scope) = self.environments.module_cache.get(&result) {
                     self.environments
-                        .scope_mut(self.environments.current)
+                        .scope_mut(self.environments.cursor.current)
                         .aliases
                         .insert(
                             alias.name.clone(),
@@ -235,7 +236,7 @@ impl Runtime {
                 return Ok(());
             }
         }
-        if self.stack.len().saturating_sub(1)
+        if self.execution.stack.len().saturating_sub(1)
             >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
         {
             return Err(self.native_error(
@@ -263,40 +264,40 @@ impl Runtime {
             // Native functions use a dedicated fallback; no caller/global script
             // names or variable writes cross this lexical root.
             self.environments
-                .scope_mut(self.environments.current)
+                .scope_mut(self.environments.cursor.current)
                 .parent = None;
-            Some((previous, self.environments.current))
+            Some((previous, self.environments.cursor.current))
         } else {
             None
         };
-        self.stack.push(
+        self.execution.stack.push(
             StackFrame {
                 function: if once { "require_once" } else { "require" }.into(),
                 span,
-                source: self.source.clone(),
+                source: self.execution.source.clone(),
             }
             .into(),
         );
-        let previous = self.source.replace(Arc::new(SourceFile {
+        let previous = self.execution.source.replace(Arc::new(SourceFile {
             path: result.clone(),
             text,
         }));
-        self.active_modules.push(result.clone());
+        self.execution.active_modules.push(result.clone());
         // Sharing variable bindings does not grant a loaded file its caller's
         // lexical private-field access, nor grant that access to its functions.
-        let previous_access = self.member_access.take();
-        let previous_initialization = self.readonly_initialization.take();
+        let previous_access = self.execution.member_access.take();
+        let previous_initialization = self.execution.readonly_initialization.take();
         let execution = (|| {
-            let program = self.parse_source(&self.source.as_ref().unwrap().text)?;
+            let program = self.parse_source(&self.execution.source.as_ref().unwrap().text)?;
             // No extra block: use the caller scope, or the isolated root for an alias.
             // Unlike the entry program, included declarations execute in source order.
             self.statements(&program.statements, output)
         })();
-        self.member_access = previous_access;
-        self.readonly_initialization = previous_initialization;
-        self.active_modules.pop();
-        self.source = previous;
-        self.stack.pop();
+        self.execution.member_access = previous_access;
+        self.execution.readonly_initialization = previous_initialization;
+        self.execution.active_modules.pop();
+        self.execution.source = previous;
+        self.execution.stack.pop();
         if let Some((previous, scope)) = isolated {
             if execution.is_ok() {
                 // Even a module with no functions must remain a valid cached scope.
@@ -309,7 +310,7 @@ impl Runtime {
             if execution.is_ok() {
                 let alias = alias.expect("isolated load has an alias");
                 self.environments
-                    .scope_mut(self.environments.current)
+                    .scope_mut(self.environments.cursor.current)
                     .aliases
                     .insert(
                         alias.name.clone(),

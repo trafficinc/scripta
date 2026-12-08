@@ -2,6 +2,81 @@ use scr_runtime::{
     ExecutionOutcome, NativeFunction, NativeSignature, NativeType, Runtime, RuntimeOptions, Value,
 };
 
+#[test]
+fn public_host_invocations_keep_independent_output_budgets_and_hints() {
+    let mut runtime = Runtime::with_options(RuntimeOptions {
+        max_output_bytes: Some(4),
+        ..Default::default()
+    });
+    runtime
+        .register(
+            "Host::metrics",
+            NativeFunction::new(
+                NativeSignature::new(vec![], NativeType::List),
+                |context, _| {
+                    Ok(Value::list(vec![
+                        Value::Int(context.output.generated_bytes().unwrap() as i64),
+                        Value::Int(context.output.remaining_bytes().unwrap() as i64),
+                    ]))
+                },
+            ),
+        )
+        .unwrap();
+    runtime
+        .execute_source(
+            "function work(){echo 'ab';return Host::metrics();}",
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let work = runtime.get_callable("work").unwrap();
+    let mut output = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            runtime.invoke(work.clone(), &[], &mut output).unwrap(),
+            Value::list(vec![Value::Int(2), Value::Int(2)])
+        );
+    }
+    assert_eq!(output, b"abab");
+}
+
+#[test]
+fn public_host_invocation_cannot_hide_a_swallowed_output_failure() {
+    let mut runtime = Runtime::with_options(RuntimeOptions {
+        max_output_bytes: Some(4),
+        ..Default::default()
+    });
+    runtime
+        .register(
+            "Host::ignore",
+            NativeFunction::new(
+                NativeSignature::new(vec![], NativeType::Int),
+                |context, _| {
+                    let _ = context.output.write_all(b"12345");
+                    Ok(Value::Int(7))
+                },
+            ),
+        )
+        .unwrap();
+    runtime
+        .execute_source(
+            "function work(){return Host::ignore();}function quiet(){return 42;}",
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let mut output = b"seed".to_vec();
+    let error = runtime
+        .invoke(runtime.get_callable("work").unwrap(), &[], &mut output)
+        .unwrap_err();
+    assert!(error.to_string().contains("output"));
+    assert_eq!(output, b"seed");
+    assert_eq!(
+        runtime
+            .invoke(runtime.get_callable("quiet").unwrap(), &[], &mut output)
+            .unwrap(),
+        Value::Int(42)
+    );
+}
+
 fn register_bridge(runtime: &mut Runtime) {
     runtime
         .register(

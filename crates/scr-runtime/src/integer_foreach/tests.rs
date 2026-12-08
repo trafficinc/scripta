@@ -218,8 +218,8 @@ fn concurrent_cancellation_publishes_progress_and_cleans_up() {
     assert!(*sum > 0);
     assert!(runtime.get_global("x").is_none());
     assert_eq!(runtime.environments.live, 1);
-    assert_eq!(runtime.environments.current, 0);
-    assert!(runtime.stack.is_empty());
+    assert_eq!(runtime.environments.cursor.current, 0);
+    assert!(runtime.execution.stack.is_empty());
     flag.store(false, Ordering::Relaxed);
     runtime
         .execute_source("$recovered=1;", &mut Vec::new())

@@ -1087,3 +1087,18 @@ and close automatically after top-level execution or runtime teardown. Explicit
 native close operations may close earlier; subsequent native access checks closed
 state. Runtime::invoke embedders retain resources until an execution cleanup
 boundary, explicit close or teardown. These rules add no language syntax.
+
+## Experimental fiber execution
+
+The opt-in runtime embedding feature provides manually controlled suspension
+through registered native functions; it adds no syntax or implicit concurrency.
+It preserves strict values, UTF-8 strings, error/control signals, private access
+and output/instruction limits. Handles are local to one execution and expire
+before native resource cleanup. Child-driven nested control and suspension during
+module initialization are refused. See [experimental fibers](experimental-fibers.md)
+for lifecycle, tagged event results, fatal cleanup policy and current limits.
+
+Feature-enabled CLI builds expose this same execution scope only for explicit
+`run --experimental-fibers <file|->` invocations. Matching `check` opt-ins provide
+signatures without execution. This adds no syntax or automatic scheduling; normal
+CLI execution remains synchronous. See [CLI trials](experimental-fibers.md#command-line-trials).

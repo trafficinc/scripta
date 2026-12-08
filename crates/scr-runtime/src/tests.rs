@@ -547,8 +547,8 @@ fn scope_and_stack_cleanup_after_errors_and_exit_allows_runtime_reuse() {
     run(&mut runtime, "$global = 1;", &mut Vec::new()).unwrap();
     assert_int(&runtime, "global", 1);
     assert!(runtime.get_global("local").is_none());
-    assert!(runtime.stack.is_empty());
-    assert_eq!(runtime.environments.current, 0);
+    assert!(runtime.execution.stack.is_empty());
+    assert_eq!(runtime.environments.cursor.current, 0);
     run(
         &mut runtime,
         "function stop() { { exit(9); } } stop();",

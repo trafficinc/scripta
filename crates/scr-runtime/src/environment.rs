@@ -10,6 +10,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod handoff_probe;
+#[cfg(test)]
 mod method_scope_tests;
 #[cfg(test)]
 mod parameter_scope_tests;
@@ -59,8 +61,29 @@ enum SpareScope {
     Reserved(usize),
 }
 
+/// Execution-local lookup position and the current call chain's collector roots.
+/// Experimental fibers park owned cursors while the shared arena traces their roots.
+pub(crate) struct ScopeCursor {
+    pub current: usize,
+    // Includes nested callers; experimental world transfer merges parked peer roots.
+    active: Vec<usize>,
+    // Lexical owners of direct methods awaiting argument evaluation/call entry.
+    pub temporary_roots: Vec<usize>,
+}
+
+impl Default for ScopeCursor {
+    fn default() -> Self {
+        Self {
+            current: 0,
+            active: vec![0],
+            temporary_roots: Vec::new(),
+        }
+    }
+}
+
 /// Owned arena: closures refer to scope IDs, so function/environment cycles
 /// cannot form Rc cycles. Transient scopes are released and their slots reused.
+/// The installed cursor traces active calls and any experimental parked peers.
 pub(crate) struct Environments {
     scopes: Vec<Option<Scope>>,
     #[cfg(test)]
@@ -76,8 +99,7 @@ pub(crate) struct Environments {
     // Dormant empty blocks retain their arena storage, not
     // lexical parents or Values. They do not count toward live scope limits.
     empty_scopes: Vec<usize>,
-    // Includes suspended callers, which need not be lexical parents of current.
-    active: Vec<usize>,
+    pub cursor: ScopeCursor,
     functions: Vec<Weak<Function>>,
     objects: Vec<Weak<dyn NativeObject>>,
     allocations_since_collection: usize,
@@ -86,9 +108,6 @@ pub(crate) struct Environments {
     last_collection: CollectionWork,
     #[cfg(test)]
     collections: usize,
-    // Lexical owners of direct methods awaiting argument evaluation/call entry.
-    pub temporary_roots: Vec<usize>,
-    pub current: usize,
     pub live: usize,
     // Successful isolated module instances are roots for this runtime's lifetime.
     pub module_cache: HashMap<PathBuf, usize>,
@@ -109,7 +128,7 @@ impl Default for Environments {
             free: Vec::new(),
             spare_scopes: Vec::new(),
             empty_scopes: Vec::new(),
-            active: vec![0],
+            cursor: ScopeCursor::default(),
             functions: Vec::new(),
             objects: Vec::new(),
             allocations_since_collection: 0,
@@ -118,8 +137,6 @@ impl Default for Environments {
             last_collection: CollectionWork::default(),
             #[cfg(test)]
             collections: 0,
-            temporary_roots: Vec::new(),
-            current: 0,
             live: 1,
             module_cache: HashMap::new(),
         }
@@ -159,9 +176,9 @@ impl Environments {
                 );
                 debug_assert!(scope.variables.iter().next().is_none());
                 scope.parent = Some(parent);
-                let previous = self.current;
-                self.current = id;
-                self.active.push(id);
+                let previous = self.cursor.current;
+                self.cursor.current = id;
+                self.cursor.active.push(id);
                 return previous;
             }
             Some(SpareScope::Storage(scope)) => scope,
@@ -179,16 +196,16 @@ impl Environments {
             self.scopes.push(Some(scope));
             self.scopes.len() - 1
         };
-        let previous = self.current;
-        self.current = id;
-        self.active.push(id);
+        let previous = self.cursor.current;
+        self.cursor.current = id;
+        self.cursor.active.push(id);
         previous
     }
     pub fn leave(&mut self, previous: usize) {
-        let id = self.current;
-        let active = self.active.pop();
+        let id = self.cursor.current;
+        let active = self.cursor.active.pop();
         debug_assert_eq!(active, Some(id));
-        self.current = previous;
+        self.cursor.current = previous;
         if !self.scope(id).captured {
             self.live -= 1;
             let scope = self.scopes[id].take().expect("live lexical scope");
@@ -203,7 +220,7 @@ impl Environments {
             self.leave(previous);
             return;
         }
-        let scope = self.scope(self.current);
+        let scope = self.scope(self.cursor.current);
         // A populated namespace or even its retained allocation uses ordinary
         // release. This bounds total retained capacity to the variable store.
         if scope.captured
@@ -219,10 +236,10 @@ impl Environments {
             self.leave(previous);
             return;
         }
-        let id = self.current;
-        let active = self.active.pop();
+        let id = self.cursor.current;
+        let active = self.cursor.active.pop();
         debug_assert_eq!(active, Some(id));
-        self.current = previous;
+        self.cursor.current = previous;
         self.live -= 1;
         let scope = self.scope_mut(id);
         scope.variables.clear();
@@ -248,9 +265,9 @@ impl Environments {
         }
         self.scope_mut(id).parent = Some(parent);
         self.live += 1;
-        let previous = self.current;
-        self.current = id;
-        self.active.push(id);
+        let previous = self.cursor.current;
+        self.cursor.current = id;
+        self.cursor.active.push(id);
         previous
     }
 
@@ -265,7 +282,7 @@ impl Environments {
             self.leave(previous);
             return;
         }
-        let id = self.current;
+        let id = self.cursor.current;
         let scope = self.scope_mut(id);
         debug_assert!(!scope.captured && !scope.function_boundary);
         debug_assert!(scope.variables.iter().next().is_none());
@@ -273,15 +290,15 @@ impl Environments {
         debug_assert!(scope.constants.is_empty());
         debug_assert!(scope.aliases.is_empty() && scope.loaded_modules.is_empty());
         scope.parent = None;
-        let active = self.active.pop();
+        let active = self.cursor.active.pop();
         debug_assert_eq!(active, Some(id));
-        self.current = previous;
+        self.cursor.current = previous;
         self.live -= 1;
         self.empty_scopes.push(id);
     }
 
     pub fn leave_block(&mut self, previous: usize) {
-        let scope = self.scope(self.current);
+        let scope = self.scope(self.cursor.current);
         if !scope.captured
             && !scope.function_boundary
             && scope.variables.iter().next().is_none()
@@ -328,7 +345,7 @@ impl Environments {
     }
 
     pub fn capture(&mut self) {
-        let mut id = Some(self.current);
+        let mut id = Some(self.cursor.current);
         while let Some(current) = id {
             let scope = self.scope_mut(current);
             scope.captured = true;
@@ -339,7 +356,7 @@ impl Environments {
         // Local includes can capture environments through types alone, without
         // creating a tracked function or object. Charge the new captured scope
         // once; repeated declarations in an already captured scope add no debt.
-        let newly_captured = self.current != 0 && !self.scope(self.current).captured;
+        let newly_captured = self.cursor.current != 0 && !self.scope(self.cursor.current).captured;
         self.capture();
         if newly_captured {
             self.allocations_since_collection = self.allocations_since_collection.saturating_add(1);
@@ -420,7 +437,7 @@ impl Environments {
         }
         let mut object_environments = HashMap::new();
         let mut environments = HashMap::new();
-        let mut pending = self.active.clone();
+        let mut pending = self.cursor.active.clone();
         // Dormant records are empty and have no parent. Keep their
         // storage reserved without counting them as live lexical scopes.
         pending.extend(self.empty_scopes.iter().copied());
@@ -428,7 +445,7 @@ impl Environments {
             SpareScope::Reserved(id) => Some(*id),
             SpareScope::Storage(_) => None,
         }));
-        pending.extend(self.temporary_roots.iter().copied());
+        pending.extend(self.cursor.temporary_roots.iter().copied());
         pending.extend(self.module_cache.values().copied());
         for object in &objects {
             let instance = object
@@ -550,7 +567,7 @@ impl Environments {
     }
 
     pub fn find_alias(&self, name: &str) -> Option<&ModuleAlias> {
-        let mut id = Some(self.current);
+        let mut id = Some(self.cursor.current);
         while let Some(current) = id {
             let scope = self.scope(current);
             if let Some(alias) = scope.aliases.get(name) {
@@ -562,7 +579,7 @@ impl Environments {
     }
 
     pub fn module_root(&self) -> usize {
-        let mut id = self.current;
+        let mut id = self.cursor.current;
         while let Some(parent) = self.scope(id).parent {
             id = parent;
         }
@@ -585,7 +602,7 @@ impl Environments {
     }
 
     pub fn resolve_variable(&self, name: &str) -> Option<(usize, usize, &Value)> {
-        let mut id = Some(self.current);
+        let mut id = Some(self.cursor.current);
         let mut in_function = false;
         while let Some(current) = id {
             if in_function && current == 0 {
@@ -630,7 +647,7 @@ impl Environments {
                 .resolve_variable(name)
                 .map(|(scope, _, value)| (scope, value));
         }
-        let mut id = Some(self.current);
+        let mut id = Some(self.cursor.current);
         while let Some(current) = id {
             let scope = self.scope(current);
             let value = scope
@@ -675,7 +692,7 @@ mod tests {
         let mut env = Environments::default();
         let mut previous = Vec::new();
         for _ in 0..12 {
-            previous.push(env.enter_empty(env.current));
+            previous.push(env.enter_empty(env.cursor.current));
         }
         assert_eq!(env.live, 13);
         for parent in previous.into_iter().rev() {
@@ -687,7 +704,7 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(env.collect(), 0);
             let previous = env.enter_empty(0);
-            assert_eq!(env.scope(env.current).parent, Some(0));
+            assert_eq!(env.scope(env.cursor.current).parent, Some(0));
             assert_eq!(env.live, 2);
             env.leave_empty(previous);
             for id in &env.empty_scopes {
@@ -699,7 +716,7 @@ mod tests {
             assert_eq!(env.live, 1);
         }
         let id = env.enter(0);
-        env.scope_mut(env.current)
+        env.scope_mut(env.cursor.current)
             .variables
             .insert("payload".into(), crate::Value::String("owned".into()));
         env.leave(id);
@@ -714,7 +731,7 @@ mod tests {
     fn dormant_numeric_records_do_not_keep_captured_parents_alive() {
         let mut env = Environments::default();
         let previous = env.enter(0);
-        let parent = env.current;
+        let parent = env.cursor.current;
         env.scope_mut(parent).captured = true;
         let caller = env.enter_empty(parent);
         env.leave_empty(caller);
@@ -724,7 +741,7 @@ mod tests {
         assert_eq!(env.live, 1);
         let previous = env.enter_empty(0);
         env.collect();
-        assert_eq!(env.scope(env.current).parent, Some(0));
+        assert_eq!(env.scope(env.cursor.current).parent, Some(0));
         env.leave_empty(previous);
         assert_eq!(env.live, 1);
     }
@@ -770,11 +787,11 @@ mod tests {
         for _ in 0..100 {
             for _ in 0..100 {
                 let outer = environments.enter(0);
-                let inner = environments.enter(environments.current);
+                let inner = environments.enter(environments.cursor.current);
                 environments.leave(inner);
                 environments.leave(outer);
             }
-            assert_eq!(environments.current, 0);
+            assert_eq!(environments.cursor.current, 0);
             assert_eq!(environments.live, 1);
             assert_eq!(environments.scopes.len(), 3);
             assert_eq!(environments.free.len(), 2);
@@ -1017,7 +1034,7 @@ mod tests {
             );
             assert_eq!(runtime.environments.live, 2);
             assert!(runtime.environments.functions.is_empty());
-            assert!(runtime.environments.temporary_roots.is_empty());
+            assert!(runtime.environments.cursor.temporary_roots.is_empty());
             eprintln!("{callee}: {collections} collections for 20000 calls");
             measurements.push(collections);
         }
@@ -1052,7 +1069,9 @@ mod tests {
         };
         let function_weak = Rc::downgrade(&function.0);
         let previous = runtime.environments.enter(0);
-        let scope = runtime.environments.scope_mut(runtime.environments.current);
+        let scope = runtime
+            .environments
+            .scope_mut(runtime.environments.cursor.current);
         scope
             .variables
             .insert("old".into(), Value::String("payload".into()));
@@ -1072,7 +1091,9 @@ mod tests {
         assert!(class_weak.upgrade().is_none());
         assert!(function_weak.upgrade().is_none());
         let previous = runtime.environments.enter(0);
-        let scope = runtime.environments.scope(runtime.environments.current);
+        let scope = runtime
+            .environments
+            .scope(runtime.environments.cursor.current);
         assert!(scope.variables.is_empty());
         assert!(scope.functions.is_empty());
         assert!(scope.classes.is_empty());
@@ -1089,7 +1110,7 @@ mod tests {
         let mut environments = Environments::default();
         let mut callers = Vec::new();
         for _ in 0..=super::MAX_SPARE_SCOPES {
-            callers.push(environments.enter(environments.current));
+            callers.push(environments.enter(environments.cursor.current));
         }
         for caller in callers.into_iter().rev() {
             environments.leave(caller);
@@ -1162,3 +1183,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "experimental-fibers")]
+#[path = "fibers/mod.rs"]
+pub mod fibers;

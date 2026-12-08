@@ -1,0 +1,16 @@
+// Errors retain their original kinds; the failed assignment keeps its value.
+function task() {
+    Fiber::suspend("ready");
+    return 1 / 0;
+}
+$fiber = Fiber::create(task);
+Fiber::start($fiber, []);
+$answer = 7;
+try {
+    $answer = Fiber::resume($fiber, null);
+} catch (ArithmeticError $error) {
+    echo $error->name . ": " . $error->message . "\n";
+}
+echo "answer: " . str($answer) . "\n";
+echo "status: " . Fiber::status($fiber) . "\n";
+Fiber::close($fiber);

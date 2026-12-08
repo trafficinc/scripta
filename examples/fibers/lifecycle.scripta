@@ -1,0 +1,11 @@
+// Requires run --experimental-fibers in a feature-enabled CLI.
+function task($n) {
+    $reply = Fiber::suspend($n);
+    return $n + $reply;
+}
+$fiber = Fiber::create(task);
+$first = Fiber::start($fiber, [7]);
+echo $first[0] . ": " . str($first[1]) . "\n";
+$last = Fiber::resume($fiber, 35);
+echo $last[0] . ": " . str($last[1]) . "\n";
+Fiber::close($fiber);

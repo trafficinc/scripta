@@ -25,6 +25,7 @@ Usage: scripta version
        scripta outdated [--offline]
        scripta search [query] [--index <source>] [--offline]
 
+Experimental: run/check --experimental-fibers <source> (requires experimental-fibers build feature)
 Global prefix: --config=<scripta.ini> (before the command; optional)
 Inspect machine settings: scripta config
 Inspect native extensions: scripta extensions [list|verify]
@@ -34,6 +35,7 @@ Arguments after the script path belong to the script; -- ends script option quer
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    ExperimentalFibers(Box<Command>),
     Config,
     Extensions,
     Test {
@@ -87,6 +89,42 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     let Some(first) = args.first() else {
         return Err(UsageError("expected a command or source file".into()));
     };
+    if matches!(first.to_str(), Some("run" | "check"))
+        && args
+            .get(1)
+            .is_some_and(|arg| arg == "--experimental-fibers")
+    {
+        if !cfg!(feature = "experimental-fibers") {
+            return Err(UsageError(
+                "--experimental-fibers requires a CLI built with --features experimental-fibers"
+                    .into(),
+            ));
+        }
+        if args
+            .get(2)
+            .is_some_and(|arg| arg == "--experimental-fibers")
+        {
+            return Err(UsageError(
+                "--experimental-fibers may only be supplied once".into(),
+            ));
+        }
+        let mut inner = args.clone();
+        inner.remove(1);
+        let command = parse(inner)?;
+        if !matches!(
+            command,
+            Command::Run { .. }
+                | Command::RunStdin { .. }
+                | Command::Check(_)
+                | Command::CommandHelp(_)
+        ) {
+            return Err(UsageError(
+                "--experimental-fibers is allowed once before the source path for run or check"
+                    .into(),
+            ));
+        }
+        return Ok(Command::ExperimentalFibers(Box::new(command)));
+    }
     if first == "extensions"
         && (args.len() == 1
             || (args.len() == 2 && matches!(args[1].to_str(), Some("list" | "verify"))))
@@ -128,10 +166,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
             ),
             "test" => Some(crate::testing::HELP),
             "run" => Some(
-                "Usage: scripta run <file|-> [arguments...]\nExecute a file, or read UTF-8 source from stdin through EOF with -.\nSource from stdin uses the working directory for relative includes.\nArguments after the source path belong to the script.\nUse -- before a literal dash-prefixed filename.",
+                "Usage: scripta run <file|-> [arguments...]\nExecute a file, or read UTF-8 source from stdin through EOF with -.\nOpt in with run --experimental-fibers <file|-> using a --features experimental-fibers build.\nSource from stdin uses the working directory for relative includes.\nArguments after the source path belong to the script.\nUse -- before a literal dash-prefixed filename.",
             ),
             "check" => Some(
-                "Usage: scripta check <file>\nCheck syntax, declarations and statically known types without executing or loading includes.\nDynamic values still require runtime checks.\nUse -- before a dash-prefixed filename.",
+                "Usage: scripta check <file>\nCheck syntax, declarations and statically known types without executing or loading includes.\nDynamic values still require runtime checks.\nUse check --experimental-fibers <file> to include checking-only fiber signatures in a feature-enabled build.\nUse -- before a dash-prefixed filename.",
             ),
             "serve" => Some(
                 "Usage: scripta serve <file> [--host <IP>] [--port <port>] [--workers <1..64>] [--worker-max-requests <0..1000000>] [--watch | --no-watch] [--watch-debounce-ms <50..5000>] [--queue <1..4096>] [--max-connections <1..4096>] [--max-body-bytes <0..67108864>] [--max-response-bytes <1..67108864>] [--timeout-ms <1..3600000>] [--connection-timeout-ms <1..3600000>] [--header-timeout-ms <1..3600000>] [--drain-timeout-ms <1..3600000>] [--log-format <text|json>] [--health-address <loopback-IP:port|off>] [--trusted-proxies <IP-or-CIDR,...>] [--allowed-hosts <host[:port],...>] [--config <file.toml>] [--check-config | --print-config] [--upload-temp-dir <private-directory>] [--upload-max-file-bytes <bytes>] [--upload-max-files <0..128>] [--upload-max-fields <0..1024>] [--upload-max-field-bytes <bytes>] [--upload-max-fields-bytes <bytes>] [--upload-max-header-bytes <bytes>] [--upload-max-disk-bytes <bytes>] [--session-dir <private-directory>] [--session-ttl-seconds <1..2592000>] [--session-max-records <1..100000>] [--session-max-bytes <1..1048576>] [--session-cookie-secure <true|false>]\nRun a fixed entry script for HTTP requests. Optional TOML config: CLI settings override file settings, then defaults. --check-config validates without listening; --print-config prints redacted effective settings without listening. Defaults: 127.0.0.1:8080, up to 4 workers, queue 32, connections 128, body 1 MiB, response 8 MiB, timeout 10 seconds.\nUse a reverse proxy for public HTTPS. Proxy headers are untrusted unless --trusted-proxies is configured; --allowed-hosts restricts resolved hosts. Empty comma lists clear these settings. Workers recover automatically; --worker-max-requests recycles after completed requests (0 disables). Restart to reload the cached entry script, or opt into local source snapshots with --watch; see docs/web-servers.md. Sessions use a private temporary store unless --session-dir is supplied; Secure session cookies default to true. Multipart uploads use private request spools; see docs/web-servers.md for upload defaults and hard limits.",
@@ -380,5 +418,39 @@ mod script_argument_tests {
             arguments,
             ["one", "--two=x", "--", "--literal"].map(OsString::from)
         );
+    }
+}
+
+#[cfg(test)]
+mod fiber_options_tests {
+    use super::*;
+    #[test]
+    fn fiber_flag_is_scoped_to_named_commands_before_the_path() {
+        let args = |words: &[&str]| parse(words.iter().map(OsString::from));
+        for words in [
+            vec!["run", "--experimental-fibers", "x.scripta"],
+            vec!["check", "--experimental-fibers", "x.scripta"],
+            vec!["run", "--experimental-fibers", "-"],
+        ] {
+            let parsed = args(&words);
+            if cfg!(feature = "experimental-fibers") {
+                assert!(matches!(parsed, Ok(Command::ExperimentalFibers(_))));
+            } else {
+                assert!(parsed.unwrap_err().0.contains("built with"));
+            }
+        }
+        assert!(
+            matches!(args(&["run","x.scripta","--experimental-fibers"]),Ok(Command::Run{arguments,..}) if arguments==[OsString::from("--experimental-fibers")])
+        );
+        assert!(
+            args(&[
+                "run",
+                "--experimental-fibers",
+                "--experimental-fibers",
+                "x.scripta"
+            ])
+            .is_err()
+        );
+        assert!(args(&["--experimental-fibers", "x.scripta"]).is_err());
     }
 }

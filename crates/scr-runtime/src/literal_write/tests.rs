@@ -374,7 +374,7 @@ fn native_payload_observations_owners_overflow_cancellation_and_cleanup_match() 
                 output,
                 events.borrow().clone(),
                 handle.owner.strong_count(),
-                runtime.steps,
+                runtime.execution.steps,
             ));
             drop(runtime);
             drop(handle);

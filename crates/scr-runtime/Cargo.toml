@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+experimental-fibers = ["dep:corosensei"]
+
 [dependencies]
+corosensei = { version = "=0.3.4", optional = true }
 scr-ast.workspace = true
 scr-diagnostics.workspace = true
 
@@ -14,3 +19,11 @@ scr-parser.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "experimental_fibers"
+required-features = ["experimental-fibers"]
+
+[[example]]
+name = "fiber_api_bench"
+required-features = ["experimental-fibers"]

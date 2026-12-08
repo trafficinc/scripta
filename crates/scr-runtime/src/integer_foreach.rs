@@ -201,7 +201,7 @@ impl Runtime {
             }
         }
         let mut slots = builder.slots;
-        let binding_scope = self.environments.current;
+        let binding_scope = self.environments.cursor.current;
         let mut input_slot = None;
         #[cfg(test)]
         {
@@ -228,7 +228,8 @@ impl Runtime {
                     );
                 }
                 self.checkpoint(body.span)?;
-                let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+                let previous =
+                    self.enter_empty_scope(self.environments.cursor.current, block.span)?;
                 let result = (|| {
                     for assignment in &assignments {
                         assignment.execute(*input, &mut slots, self)?;

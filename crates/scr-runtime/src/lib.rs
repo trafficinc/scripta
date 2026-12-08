@@ -26,6 +26,9 @@ mod copy_validation_tests;
 mod environment;
 mod error;
 mod exceptions;
+mod execution_state;
+#[cfg(feature = "experimental-fibers")]
+pub use environment::fibers;
 mod field_read;
 #[cfg(test)]
 mod field_update_tests;
@@ -224,14 +227,11 @@ pub struct Runtime {
     variable_key_writes_executed: usize,
     exception_classes:
         std::cell::RefCell<std::collections::HashMap<String, Rc<objects::ScriptClass>>>,
-    stack: Vec<error::ActiveFrame>,
-    argument_buffers: Vec<Vec<Value>>,
+    execution: execution_state::ExecutionState,
     #[cfg(test)]
     disable_argument_validation_reuse: bool,
     #[cfg(test)]
     argument_validations_reused: usize,
-    prepared_stack: Option<Box<prepared_call::Stack>>,
-    compact_stack: Option<Box<compact_call::Stack>>,
     #[cfg(test)]
     disable_call_reuse: bool,
     #[cfg(test)]
@@ -253,10 +253,7 @@ pub struct Runtime {
     #[cfg(test)]
     fail_map_literal_index_after: Option<usize>,
     identity: Rc<()>,
-    member_access: Option<std::rc::Weak<objects::ScriptClass>>,
-    readonly_initialization: Option<std::rc::Weak<dyn NativeObject>>,
     options: RuntimeOptions,
-    steps: u64,
     #[cfg(test)]
     disable_integer_loops: bool,
     #[cfg(test)]
@@ -317,15 +314,12 @@ pub struct Runtime {
     disable_prepared_method_calls: bool,
     #[cfg(test)]
     prepared_method_calls_executed: usize,
-    class_resolution_depth: usize,
     #[cfg(test)]
     disable_copy_validation: bool,
     #[cfg(test)]
     copy_validations_executed: usize,
     error_stream: Option<Box<dyn Write>>,
     input_stream: Option<Box<dyn std::io::BufRead>>,
-    source: Option<Arc<SourceFile>>,
-    active_modules: Vec<std::path::PathBuf>,
     module_policy: Option<Rc<modules::ModulePolicy>>,
     module_resolver: Option<Rc<modules::ModuleResolver>>,
 }
@@ -400,14 +394,14 @@ impl Runtime {
         if self
             .options
             .instruction_limit
-            .is_some_and(|limit| self.steps >= limit)
+            .is_some_and(|limit| self.execution.steps >= limit)
         {
             return Err(Signal::Interrupted(
                 self.error("execution instruction limit exceeded", span),
             ));
         }
         self.environments.collect_if_needed();
-        self.steps = self.steps.saturating_add(1);
+        self.execution.steps = self.execution.steps.saturating_add(1);
         Ok(())
     }
 
@@ -561,7 +555,7 @@ impl Runtime {
         output: &mut dyn ScriptOutput,
     ) -> std::result::Result<ExecutionOutcome, RuntimeError> {
         self.collect_garbage();
-        self.steps = 0;
+        self.execution.steps = 0;
         if self
             .options
             .max_scopes
@@ -570,18 +564,19 @@ impl Runtime {
             return Err(*self.error("execution scope limit exceeded", Span::default()));
         }
         let entry = self
+            .execution
             .source
             .as_ref()
             .map(|s| s.path.as_path())
             .or(self.options.context.script_path.as_deref())
             .and_then(|path| std::fs::canonicalize(path).ok());
         if let Some(path) = &entry {
-            self.active_modules.push(path.clone());
+            self.execution.active_modules.push(path.clone());
         }
-        self.stack.push(
+        self.execution.stack.push(
             StackFrame {
                 function: "<main>".into(),
-                source: self.source.clone(),
+                source: self.execution.source.clone(),
                 span: program
                     .statements
                     .first()
@@ -635,9 +630,9 @@ impl Runtime {
                 Span::default(),
             )),
         };
-        self.stack.pop();
+        self.execution.stack.pop();
         if let Some(path) = entry {
-            self.active_modules.pop();
+            self.execution.active_modules.pop();
             if result.is_ok() {
                 self.environments.scope_mut(0).loaded_modules.insert(path);
             }
@@ -665,6 +660,7 @@ impl Runtime {
             message: scr_diagnostics::redact_text(&message.into(), &secrets),
             span,
             trace: self
+                .execution
                 .stack
                 .iter()
                 .map(error::ActiveFrame::snapshot)
@@ -672,7 +668,7 @@ impl Runtime {
             code: "E0401",
             help: None,
             redacted_values: Arc::new(secrets),
-            source: self.source.clone(),
+            source: self.execution.source.clone(),
         })
     }
     fn fail<T>(&self, message: impl Into<String>, span: Span) -> Result<T> {
@@ -712,7 +708,7 @@ impl Runtime {
         Ok(())
     }
     fn block(&mut self, block: &Block, output: &mut dyn ScriptOutput) -> Result<()> {
-        let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+        let previous = self.enter_empty_scope(self.environments.cursor.current, block.span)?;
         let result = self.statements(&block.statements, output);
         self.environments.leave_block(previous);
         result
@@ -832,7 +828,8 @@ impl Runtime {
                 increment,
                 body,
             } => {
-                let previous = self.enter_scope(self.environments.current, statement.span)?;
+                let previous =
+                    self.enter_scope(self.environments.cursor.current, statement.span)?;
                 let result = (|| {
                     self.expressions(initializer, output)?;
                     if let Some(result) =
@@ -892,7 +889,8 @@ impl Runtime {
                         .collect(),
                     _ => return self.fail("foreach requires a list or map", iterable.span),
                 };
-                let previous = self.enter_scope(self.environments.current, statement.span)?;
+                let previous =
+                    self.enter_scope(self.environments.cursor.current, statement.span)?;
                 let result = (|| {
                     if let Some(result) =
                         self.integer_foreach(&entries, key.as_ref(), value, body, statement.span)
@@ -901,7 +899,9 @@ impl Runtime {
                     }
                     for (entry_key, entry_value) in entries {
                         self.checkpoint(statement.span)?;
-                        let scope = self.environments.scope_mut(self.environments.current);
+                        let scope = self
+                            .environments
+                            .scope_mut(self.environments.cursor.current);
                         if let Some(key) = key {
                             scope.variables.insert(key.name.clone(), entry_key);
                         }
@@ -926,7 +926,7 @@ impl Runtime {
                         declaration.name_span,
                     );
                 }
-                let scope = self.environments.current;
+                let scope = self.environments.cursor.current;
                 if self
                     .environments
                     .scope(scope)
@@ -996,10 +996,12 @@ impl Runtime {
                                         _ => unreachable!(),
                                     };
                                     self.validate_value(&value, 0, statement.span)?;
-                                    let previous = self
-                                        .enter_scope(self.environments.current, statement.span)?;
+                                    let previous = self.enter_scope(
+                                        self.environments.cursor.current,
+                                        statement.span,
+                                    )?;
                                     self.environments
-                                        .scope_mut(self.environments.current)
+                                        .scope_mut(self.environments.cursor.current)
                                         .variables
                                         .insert(catch.binding.name.clone(), value);
                                     let result = self.statements(&catch.body.statements, output);
@@ -1319,13 +1321,15 @@ impl Runtime {
         self.validate_function(declaration)?;
         self.environments.capture();
         let declaration = Rc::new(value::UserDeclaration::new(declaration.clone()));
-        let _ = declaration.access_class.set(self.member_access.clone());
+        let _ = declaration
+            .access_class
+            .set(self.execution.member_access.clone());
         let function = Rc::new(Function::User {
             declaration,
             receiver: None,
-            environment: self.environments.current,
+            environment: self.environments.cursor.current,
             owner: self.identity.clone(),
-            source: self.source.clone(),
+            source: self.execution.source.clone(),
         });
         self.environments.track_function(&function);
         Ok(Value::Callable(Callable(function)))
@@ -1373,9 +1377,9 @@ impl Runtime {
                 let reuse = !self.disable_call_reuse;
                 if reuse
                     && (1..=MAX_ARGUMENT_CAPACITY).contains(&values.capacity())
-                    && self.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
+                    && self.execution.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
                 {
-                    self.argument_buffers.push(values);
+                    self.execution.argument_buffers.push(values);
                 }
                 return result;
             }
@@ -1388,7 +1392,7 @@ impl Runtime {
         if self.disable_call_reuse {
             return Vec::new();
         }
-        self.argument_buffers.pop().unwrap_or_default()
+        self.execution.argument_buffers.pop().unwrap_or_default()
     }
 
     fn call_function(
@@ -1413,12 +1417,12 @@ impl Runtime {
             Function::User { declaration, .. } => declaration.access_class.get().cloned().flatten(),
             Function::Native { .. } => None,
         };
-        let previous_access = std::mem::replace(&mut self.member_access, access);
+        let previous_access = std::mem::replace(&mut self.execution.member_access, access);
         let previous_initialization =
-            std::mem::replace(&mut self.readonly_initialization, initialization);
+            std::mem::replace(&mut self.execution.readonly_initialization, initialization);
         let result = self.call_function_inner(function, &mut values, span, output);
-        self.member_access = previous_access;
-        self.readonly_initialization = previous_initialization;
+        self.execution.member_access = previous_access;
+        self.execution.readonly_initialization = previous_initialization;
         self.recycle_arguments(values);
         result
     }
@@ -1433,26 +1437,26 @@ impl Runtime {
         let reuse = !self.disable_call_reuse;
         if reuse
             && (1..=MAX_ARGUMENT_CAPACITY).contains(&values.capacity())
-            && self.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
+            && self.execution.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
         {
-            self.argument_buffers.push(values);
+            self.execution.argument_buffers.push(values);
         }
     }
 
     fn enter_call_frame(&mut self, function: &Function, span: Span) -> Result<()> {
-        if self.stack.len().saturating_sub(1)
+        if self.execution.stack.len().saturating_sub(1)
             >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
         {
             return self.fail("maximum call depth exceeded", span);
         }
-        let frame = error::ActiveFrame::call(function, span, self.source.clone());
+        let frame = error::ActiveFrame::call(function, span, self.execution.source.clone());
         #[cfg(test)]
         let frame = if self.disable_call_reuse {
             frame.snapshot().into()
         } else {
             frame
         };
-        self.stack.push(frame);
+        self.execution.stack.push(frame);
         Ok(())
     }
 
@@ -1531,7 +1535,7 @@ impl Runtime {
                 receiver,
             } => {
                 if !Rc::ptr_eq(owner, &self.identity) {
-                    self.stack.pop();
+                    self.execution.stack.pop();
                     return self.fail("user callable belongs to a different runtime", span);
                 }
                 let required = declaration.required;
@@ -1554,18 +1558,18 @@ impl Runtime {
                         ),
                         span,
                     );
-                    self.stack.pop();
+                    self.execution.stack.pop();
                     return Err(Signal::TypeError(error));
                 }
-                let caller_source = self.source.clone();
-                self.source = source.clone();
+                let caller_source = self.execution.source.clone();
+                self.execution.source = source.clone();
                 let reuse_parameters = receiver.is_none()
                     && self.options.max_value_bytes.is_none()
                     && self.can_reuse_numeric_parameter_scope(declaration, values);
                 if reuse_parameters && self.options.max_scopes.is_none() {
                     if let Some(result) = self.numeric_call_without_scopes(declaration, values) {
-                        self.source = caller_source;
-                        self.stack.pop();
+                        self.execution.source = caller_source;
+                        self.execution.stack.pop();
                         return result;
                     }
                 }
@@ -1592,13 +1596,13 @@ impl Runtime {
                 let previous = match parameter_scope {
                     Ok(previous) => previous,
                     Err(error) => {
-                        self.source = caller_source;
-                        self.stack.pop();
+                        self.execution.source = caller_source;
+                        self.execution.stack.pop();
                         return Err(error);
                     }
                 };
                 self.environments
-                    .scope_mut(self.environments.current)
+                    .scope_mut(self.environments.cursor.current)
                     .function_boundary = true;
                 let mut empty_method_parameters = false;
                 #[cfg(test)]
@@ -1639,7 +1643,7 @@ impl Runtime {
                     if let Some(receiver) = receiver {
                         let variables = &mut self
                             .environments
-                            .scope_mut(self.environments.current)
+                            .scope_mut(self.environments.cursor.current)
                             .variables;
                         if shared {
                             variables
@@ -1679,12 +1683,12 @@ impl Runtime {
                                 next_argument += 1;
                                 std::mem::replace(value, Value::Null)
                             } else {
-                                let initialization = self.readonly_initialization.take();
+                                let initialization = self.execution.readonly_initialization.take();
                                 let value = self.evaluate(
                                     parameter.default.as_ref().expect("validated arity"),
                                     output,
                                 );
-                                self.readonly_initialization = initialization;
+                                self.execution.readonly_initialization = initialization;
                                 value?
                             };
                             self.annotation(&parameter.annotation, &value, parameter.span, false)?;
@@ -1692,7 +1696,7 @@ impl Runtime {
                         };
                         let variables = &mut self
                             .environments
-                            .scope_mut(self.environments.current)
+                            .scope_mut(self.environments.cursor.current)
                             .variables;
                         let name = if shared {
                             declaration.parameter_name(index)
@@ -1727,17 +1731,17 @@ impl Runtime {
                         self.empty_method_parameter_scopes_released += 1;
                     }
                     self.environments
-                        .scope_mut(self.environments.current)
+                        .scope_mut(self.environments.cursor.current)
                         .function_boundary = false;
                     self.environments.leave_empty(previous);
                 } else {
                     self.environments.leave_parameter(previous);
                 }
-                self.source = caller_source;
+                self.execution.source = caller_source;
                 result
             }
         };
-        self.stack.pop();
+        self.execution.stack.pop();
         if self.options.max_value_bytes.is_some() {
             let value = result?;
             self.validate_value(&value, 0, span)?;
@@ -1834,7 +1838,7 @@ impl Runtime {
                     .environments
                     .resolve_variable(name)
                     .map(|(scope, slot, _)| (scope, slot))
-                    .unwrap_or((self.environments.current, usize::MAX));
+                    .unwrap_or((self.environments.cursor.current, usize::MAX));
                 Ok(Place {
                     root: Root::Variable { scope, name, slot },
                     path: Vec::new(),

@@ -197,7 +197,7 @@ fn shared_warm_declarations_keep_captured_binding_fallbacks() {
             .methods[0]
             .clone();
         let previous = runtime.environments.enter(0);
-        let module = runtime.environments.current;
+        let module = runtime.environments.cursor.current;
         runtime
             .execute_source(
                 "$temp=99;class D{$x=0;function f():int{return 0;}}",
@@ -354,8 +354,8 @@ fn cancellation_keeps_completed_writes_and_detaches_empty_parameter_records() {
         };
         assert!(x == *i || x == i + 1);
         assert_eq!(runtime.environments.live, 2);
-        assert!(runtime.stack.is_empty());
-        assert!(runtime.environments.temporary_roots.is_empty());
+        assert!(runtime.execution.stack.is_empty());
+        assert!(runtime.environments.cursor.temporary_roots.is_empty());
         clean_pool(&runtime);
         assert_eq!(runtime.method_parameter_scopes_reused > 0, !disabled);
     }
@@ -394,7 +394,7 @@ fn captured_module_resources_survive_collection_during_warm_scope_failure() {
             )
             .unwrap();
         let previous = runtime.environments.enter(0);
-        let module = runtime.environments.current;
+        let module = runtime.environments.cursor.current;
         runtime.execute_source("$resource=probe();class C{$x=0;function f():int{if(true){$this->x+=1;return $this->x;}return 0;}}$object=new C();",&mut Vec::new()).unwrap();
         let object = runtime
             .environments

@@ -470,8 +470,8 @@ impl Runtime {
         plan: &Plan,
         arguments: &[Value],
     ) -> Result<Value> {
-        let stack_depth = self.stack.len();
-        let mut storage = self.prepared_stack.take().unwrap_or_default();
+        let stack_depth = self.execution.stack.len();
+        let mut storage = self.execution.prepared_stack.take().unwrap_or_default();
         let values = &mut storage.values;
         let frames = &mut storage.frames;
         let count = declaration.parameters.len();
@@ -506,7 +506,7 @@ impl Runtime {
                     declaration.name_span,
                 ))
             })?;
-            self.stack.try_reserve(depth - 1).map_err(|_| {
+            self.execution.stack.try_reserve(depth - 1).map_err(|_| {
                 crate::Signal::Error(self.error(
                     "prepared trace stack allocation failed",
                     declaration.name_span,
@@ -562,13 +562,16 @@ impl Runtime {
                         }
                     }
                     Op::Call(span) => {
-                        if self.stack.len().saturating_sub(1)
+                        if self.execution.stack.len().saturating_sub(1)
                             >= self.options.recursion_limit.min(crate::MAX_RECURSION_LIMIT)
                         {
                             return self.fail("maximum call depth exceeded", *span);
                         }
-                        self.stack
-                            .push(ActiveFrame::call(function, *span, self.source.clone()));
+                        self.execution.stack.push(ActiveFrame::call(
+                            function,
+                            *span,
+                            self.execution.source.clone(),
+                        ));
                         let base = values.len() - count;
                         if !integer_calls {
                             for (parameter, value) in
@@ -599,17 +602,17 @@ impl Runtime {
                         if frames.is_empty() {
                             return Ok(value.value());
                         }
-                        self.stack.pop();
+                        self.execution.stack.pop();
                         values.push(value);
                     }
                 }
             }
         })();
         // Error snapshots are taken while the logical trace is still intact.
-        self.stack.truncate(stack_depth);
+        self.execution.stack.truncate(stack_depth);
         values.clear();
         frames.clear();
-        self.prepared_stack = Some(storage);
+        self.execution.prepared_stack = Some(storage);
         result
     }
 }

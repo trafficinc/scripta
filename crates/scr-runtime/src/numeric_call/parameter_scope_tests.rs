@@ -122,9 +122,11 @@ fn numeric_parameter_records_restore_boundary_flags_after_success_and_type_failu
             let mut runtime = prepared(disabled, definition, warm);
             assert!(runtime.execute_source(call, &mut Vec::new()).is_err());
             assert_eq!(runtime.environments.live, 1);
-            assert!(runtime.stack.is_empty());
+            assert!(runtime.execution.stack.is_empty());
             let previous = runtime.enter_empty_scope(0, Span::default()).ok().unwrap();
-            let scope = runtime.environments.scope(runtime.environments.current);
+            let scope = runtime
+                .environments
+                .scope(runtime.environments.cursor.current);
             assert!(!scope.function_boundary);
             assert!(!scope.captured);
             assert!(scope.variables.is_empty());
@@ -157,8 +159,8 @@ fn cancellation_at_a_warm_return_preserves_diagnostics_and_releases_both_scopes(
         };
         errors.push(error);
         assert_eq!(runtime.environments.live, 1);
-        assert_eq!(runtime.environments.current, 0);
-        assert!(runtime.stack.is_empty());
+        assert_eq!(runtime.environments.cursor.current, 0);
+        assert!(runtime.execution.stack.is_empty());
         assert_eq!(
             runtime.numeric_parameter_scopes_reused,
             usize::from(!disabled)

@@ -1,0 +1,16 @@
+function task($input) {
+    return len(File::readBytes($input));
+}
+$input = Cli::option("input");
+$total = 0;
+for ($n = 0; $n < 64; $n += 1) {
+    if (Cli::has("fiber")) {
+        $fiber = Fiber::create(task);
+        $event = Fiber::start($fiber, [$input]);
+        $total += $event[1];
+        Fiber::close($fiber);
+    } else {
+        $total += task($input);
+    }
+}
+echo str($total) . "\n";

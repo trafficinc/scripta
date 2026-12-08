@@ -1,0 +1,38 @@
+[package]
+name = "scripta-world-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[lib]
+name = "scr_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+scr-ast = { path = "@ROOT@/crates/scr-ast" }
+scr-diagnostics = { path = "@ROOT@/crates/scr-diagnostics" }
+scr-lexer = { path = "@ROOT@/crates/scr-lexer" }
+scr-parser = { path = "@ROOT@/crates/scr-parser" }
+
+[dev-dependencies]
+corosensei = "=0.3.4"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+incremental = false
+overflow-checks = true
+panic = "unwind"
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+debug = 0

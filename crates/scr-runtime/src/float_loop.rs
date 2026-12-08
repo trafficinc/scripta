@@ -281,7 +281,7 @@ impl Numeric {
                 // Argument evaluation precedes the call-depth check. This
                 // private converter always accepts one int and returns a finite
                 // float, with no callbacks or instruction checkpoints.
-                if runtime.stack.len().saturating_sub(1)
+                if runtime.execution.stack.len().saturating_sub(1)
                     >= runtime
                         .options
                         .recursion_limit
@@ -301,10 +301,10 @@ impl Numeric {
                 if cancelled || interrupted() {
                     // Match native-call diagnostics without re-reading a flag
                     // already observed set (a host may subsequently reset it).
-                    runtime.stack.push(
+                    runtime.execution.stack.push(
                         StackFrame {
                             function: callable.name().into(),
-                            source: runtime.source.clone(),
+                            source: runtime.execution.source.clone(),
                             span: *span,
                         }
                         .into(),
@@ -313,7 +313,7 @@ impl Numeric {
                         NativeError::new("Interrupted", "execution interrupted"),
                         *span,
                     );
-                    runtime.stack.pop();
+                    runtime.execution.stack.pop();
                     return Err(error);
                 }
                 Ok(result)
@@ -422,7 +422,8 @@ impl Runtime {
                     break;
                 }
                 self.checkpoint(body.span)?;
-                let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+                let previous =
+                    self.enter_empty_scope(self.environments.cursor.current, block.span)?;
                 let result = (|| {
                     for assignment in &assignments {
                         self.checkpoint(assignment.checkpoint)?;
@@ -837,8 +838,8 @@ mod tests {
                 | (crate::Signal::Error(a), crate::Signal::Error(b)) => assert_eq!(a, b),
                 _ => panic!("different failure kinds"),
             }
-            assert!(fast.stack.is_empty());
-            assert!(slow.stack.is_empty());
+            assert!(fast.execution.stack.is_empty());
+            assert!(slow.execution.stack.is_empty());
         }
     }
 

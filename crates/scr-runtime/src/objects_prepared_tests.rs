@@ -60,7 +60,7 @@ fn prepared_dispatch_retains_base_function_owners_and_lexical_roots_during_argum
                     &mut Vec::new(),
                 )
                 .unwrap();
-            let environment = runtime.environments.current;
+            let environment = runtime.environments.cursor.current;
             let object = runtime
                 .environments
                 .scope_mut(environment)
@@ -84,7 +84,7 @@ fn prepared_dispatch_retains_base_function_owners_and_lexical_roots_during_argum
                             history.borrow_mut().push((
                                 receiver.strong_count(),
                                 receiver.weak_count(),
-                                context.runtime.environments.temporary_roots.clone(),
+                                context.runtime.environments.cursor.temporary_roots.clone(),
                             ));
                             context
                                 .runtime
@@ -146,11 +146,11 @@ fn prepared_dispatch_retains_base_function_owners_and_lexical_roots_during_argum
             } else {
                 assert!(matches!(result, Ok(Value::Int(7))));
             }
-            assert!(runtime.environments.temporary_roots.is_empty());
-            assert!(runtime.stack.is_empty());
+            assert!(runtime.environments.cursor.temporary_roots.is_empty());
+            assert!(runtime.execution.stack.is_empty());
             assert_eq!(events.borrow()[0], (3, 2, vec![environment]));
             histories.push(events.borrow().clone());
-            steps.push(runtime.steps);
+            steps.push(runtime.execution.steps);
             runtime.collect_garbage();
             assert_eq!(runtime.environments.live, 1);
         }
@@ -217,7 +217,7 @@ fn stale_prepared_metadata_falls_back_before_argument_or_proxy_effects() {
         );
         assert_eq!(casts.get(), 0);
         assert_eq!(runtime.prepared_method_calls_executed, 0);
-        assert!(runtime.environments.temporary_roots.is_empty());
+        assert!(runtime.environments.cursor.temporary_roots.is_empty());
     }
 }
 

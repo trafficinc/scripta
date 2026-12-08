@@ -126,10 +126,10 @@ fn parameter_records_are_bounded_clear_values_and_survive_collection() {
     let mut previous = Vec::new();
     let mut values = Vec::new();
     for _ in 0..=MAX_SPARE_SCOPES {
-        previous.push(env.enter(env.current));
+        previous.push(env.enter(env.cursor.current));
         let payload: Rc<[u8]> = Rc::from(&b"payload"[..]);
         values.push(Rc::downgrade(&payload));
-        let scope = env.scope_mut(env.current);
+        let scope = env.scope_mut(env.cursor.current);
         scope.function_boundary = true;
         scope
             .variables
@@ -152,7 +152,7 @@ fn parameter_records_are_bounded_clear_values_and_survive_collection() {
             assert!(!env.free.contains(&id));
         }
         let previous = env.enter(0);
-        assert_eq!(env.scope(env.current).parent, Some(0));
+        assert_eq!(env.scope(env.cursor.current).parent, Some(0));
         assert_eq!(env.live, 2);
         env.leave_parameter(previous);
     }
@@ -163,7 +163,7 @@ fn parameter_records_are_bounded_clear_values_and_survive_collection() {
 fn reserved_parameter_records_do_not_keep_captured_parents_alive() {
     let mut env = Environments::default();
     let outer = env.enter(0);
-    let parent = env.current;
+    let parent = env.cursor.current;
     env.scope_mut(parent).captured = true;
     let previous = env.enter(parent);
     env.leave_parameter(previous);
@@ -179,7 +179,7 @@ fn exact_capacity_and_namespace_storage_bound_reserved_records() {
     for capacity in [MAX_SPARE_SCOPE_SLOTS, MAX_SPARE_SCOPE_SLOTS + 1] {
         let mut env = Environments::default();
         let previous = env.enter(0);
-        let id = env.current;
+        let id = env.cursor.current;
         env.scope_mut(id).variables =
             crate::bindings::Bindings::Slots(Vec::with_capacity(capacity));
         env.scope_mut(id)
@@ -196,7 +196,7 @@ fn exact_capacity_and_namespace_storage_bound_reserved_records() {
     for namespace in 0..4 {
         let mut env = Environments::default();
         let previous = env.enter(0);
-        let id = env.current;
+        let id = env.cursor.current;
         let scope = env.scope_mut(id);
         match namespace {
             0 => scope.functions = HashMap::with_capacity(1),
@@ -276,9 +276,9 @@ fn reentrant_cancellation_releases_arguments_and_recovers() {
             .unwrap();
         errors.push(runtime.execute_source("function f($n:int,$data):int{if($n===0){trip();return 0;}return reenter(f,$n-1,$data);}$seen=f(5,make());",&mut Vec::new()).unwrap_err());
         assert!(weak.upgrade().is_none());
-        assert!(runtime.argument_buffers.iter().all(Vec::is_empty));
+        assert!(runtime.execution.argument_buffers.iter().all(Vec::is_empty));
         assert_eq!(runtime.environments.live, 1);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         flag.store(false, Ordering::Relaxed);
         runtime
             .execute_source("$seen=warm(7);", &mut Vec::new())

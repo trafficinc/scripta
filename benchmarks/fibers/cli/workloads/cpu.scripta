@@ -1,0 +1,20 @@
+function task($input) {
+    $sum = 0;
+    for ($i = 0; $i < 10000; $i += 1) {
+        $sum += $i;
+    }
+    return $sum;
+}
+$input = Cli::option("input");
+$total = 0;
+for ($n = 0; $n < 32; $n += 1) {
+    if (Cli::has("fiber")) {
+        $fiber = Fiber::create(task);
+        $event = Fiber::start($fiber, [$input]);
+        $total += $event[1];
+        Fiber::close($fiber);
+    } else {
+        $total += task($input);
+    }
+}
+echo str($total) . "\n";

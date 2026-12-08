@@ -31,6 +31,7 @@ process-wrap = { version = "8.2.2", features = ["std"] }
 
 [features]
 default = ["sqlite"]
+experimental-fibers = ["scr-runtime/experimental-fibers"]
 curl = ["dep:scr-ext-curl"]
 sqlite = ["dep:scr-ext-sqlite"]
 mysql = ["dep:scr-ext-mysql"]

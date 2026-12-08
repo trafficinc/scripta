@@ -286,6 +286,25 @@ impl Runtime {
         arguments: &[Value],
         output: &mut impl Write,
     ) -> InvocationResult {
+        let mut output = output::ExecutionOutput::new(output, &self.options);
+        self.invoke_with_output(
+            callee,
+            arguments,
+            &mut output,
+            output::ExecutionOutput::finish,
+        )
+    }
+
+    // Internal callers may supply a scope-owned output policy. Keep host frames,
+    // control signals, successful-output finalization and collection in one path.
+    // The finisher must check cancellation and any sticky writer failure.
+    pub(crate) fn invoke_with_output<O: ScriptOutput>(
+        &mut self,
+        callee: Value,
+        arguments: &[Value],
+        output: &mut O,
+        finish: impl FnOnce(&O) -> NativeResult<()>,
+    ) -> InvocationResult {
         let span = match &callee {
             Value::Callable(callable) => match callable.0.as_ref() {
                 Function::User { declaration, .. } => declaration.name_span,
@@ -293,29 +312,28 @@ impl Runtime {
             },
             _ => Span::default(),
         };
-        let mut output = output::ExecutionOutput::new(output, &self.options);
-        let host_frame = self.stack.is_empty();
+        let host_frame = self.execution.stack.is_empty();
         if host_frame {
-            self.stack.push(
+            self.execution.stack.push(
                 StackFrame {
                     function: "<host>".into(),
                     span,
-                    source: self.source.clone(),
+                    source: self.execution.source.clone(),
                 }
                 .into(),
             );
         }
         let result = InvocationContext {
             runtime: self,
-            output: &mut output,
+            output,
             span,
         }
         .invoke(callee, arguments);
         if host_frame {
-            self.stack.pop();
+            self.execution.stack.pop();
         }
         if result.is_ok() {
-            output.finish().map_err(|error| InvocationError {
+            finish(output).map_err(|error| InvocationError {
                 signal: self.native_error(error, span),
             })?;
         }

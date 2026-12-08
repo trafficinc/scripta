@@ -218,7 +218,7 @@ impl Runtime {
         };
         self.check_exception_size(&data, span)?;
         let previous = self.enter_scope(0, span)?;
-        let scope = self.environments.current;
+        let scope = self.environments.cursor.current;
         let root = self.environments.scope_mut(scope);
         root.parent = None;
         root.captured = true;

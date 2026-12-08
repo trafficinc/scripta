@@ -425,8 +425,8 @@ fn warm_return_checkpoint_interrupts_and_recovers_without_entering_scopes() {
         };
         errors.push(error);
         assert_eq!(runtime.environments.live, live);
-        assert_eq!(runtime.environments.current, 0);
-        assert!(runtime.stack.is_empty());
+        assert_eq!(runtime.environments.cursor.current, 0);
+        assert!(runtime.execution.stack.is_empty());
         flag.store(false, Ordering::Relaxed);
     }
     assert_eq!(errors[0], errors[1]);

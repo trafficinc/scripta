@@ -259,9 +259,9 @@ fn branch_cancellation_unwinds_blocks_and_keeps_committed_state() {
             panic!("field")
         };
         assert!(x == *i || x == i + 1);
-        assert!(runtime.stack.is_empty());
-        assert!(runtime.environments.temporary_roots.is_empty());
-        assert_eq!(runtime.environments.current, 0);
+        assert!(runtime.execution.stack.is_empty());
+        assert!(runtime.environments.cursor.temporary_roots.is_empty());
+        assert_eq!(runtime.environments.cursor.current, 0);
         assert_eq!(runtime.environments.live, 2);
         assert_eq!(runtime.method_branch_plans_executed > 0, !disabled);
     }
@@ -303,7 +303,7 @@ fn captured_resources_survive_branch_scope_failures_and_drop_after_receiver_rele
                 )
                 .unwrap();
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             runtime.execute_source("$resource=probe();class C{$x=0;function f():int{if(true){{$this->x=1;return 1;}}return 0;}}$object=new C();",&mut Vec::new()).unwrap();
             let object = runtime
                 .environments
@@ -402,7 +402,7 @@ fn branched_root_locals_preserve_captured_binding_writes() {
         let mut modules = Vec::new();
         for runtime in [&mut a, &mut b] {
             let previous = runtime.environments.enter(0);
-            let module = runtime.environments.current;
+            let module = runtime.environments.cursor.current;
             let name = if collision { "temp" } else { "other" };
             runtime.execute_source(&format!("${name}=99;class C{{$x=0;function f():int{{$temp=1;if(true){{$this->x=$temp;return $temp;}}return 0;}}}}$object=new C();"),&mut Vec::new()).unwrap();
             let object = runtime

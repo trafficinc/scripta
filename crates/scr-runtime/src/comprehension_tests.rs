@@ -308,7 +308,7 @@ fn direct_scalar_inputs_keep_exact_limits_sources_scopes_and_destinations() {
     let (mut a, mut b) = scalar_input_pair();
     crate::test_support::compare_source(&mut a, &mut b, setup).unwrap();
     crate::test_support::compare_source(&mut a, &mut b, source).unwrap();
-    let exact = a.steps;
+    let exact = a.execution.steps;
     let mut options = Vec::new();
     for limit in 0..=exact + 1 {
         options.push(RuntimeOptions {

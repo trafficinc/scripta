@@ -358,8 +358,8 @@ fn concurrent_cancellation_publishes_progress_and_unwinds_string_scopes() {
     assert!(count == *total || count == *total + 1);
     assert!(runtime.get_global("key").is_none());
     assert_eq!(runtime.environments.live, 1);
-    assert_eq!(runtime.environments.current, 0);
-    assert!(runtime.stack.is_empty());
+    assert_eq!(runtime.environments.cursor.current, 0);
+    assert!(runtime.execution.stack.is_empty());
     flag.store(false, Ordering::Relaxed);
     runtime
         .execute_source("$recovered=1;", &mut Vec::new())

@@ -269,7 +269,8 @@ impl Action {
                 statements,
             } => {
                 runtime.checkpoint(*checkpoint)?;
-                let previous = runtime.enter_empty_scope(runtime.environments.current, *scope)?;
+                let previous =
+                    runtime.enter_empty_scope(runtime.environments.cursor.current, *scope)?;
                 let result = (|| {
                     for statement in statements {
                         statement.execute(slots, runtime)?;
@@ -441,7 +442,8 @@ impl Runtime {
                     break;
                 }
                 self.checkpoint(body.span)?;
-                let previous = self.enter_empty_scope(self.environments.current, block.span)?;
+                let previous =
+                    self.enter_empty_scope(self.environments.cursor.current, block.span)?;
                 let result = (|| {
                     for assignment in &assignments {
                         self.checkpoint(assignment.checkpoint)?;

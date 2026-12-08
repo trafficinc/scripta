@@ -492,10 +492,10 @@ impl Plan {
                 kind.check(runtime, &parameter.annotation, value, parameter.span, false)?;
             }
             let previous = if SCOPED {
-                Some(
-                    runtime
-                        .enter_empty_scope(runtime.environments.current, declaration.body.span)?,
-                )
+                Some(runtime.enter_empty_scope(
+                    runtime.environments.cursor.current,
+                    declaration.body.span,
+                )?)
             } else {
                 None
             };

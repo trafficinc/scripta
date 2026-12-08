@@ -162,7 +162,7 @@ fn cancellation_publishes_completed_caller_writes_and_releases_scopes() {
         worker.join().unwrap();
         assert!(error.message.contains("execution interrupted"));
         assert_eq!(runtime.environments.live, 1);
-        assert!(runtime.stack.is_empty());
+        assert!(runtime.execution.stack.is_empty());
         let Value::Int(i) = runtime.get_global("i").unwrap() else {
             panic!()
         };

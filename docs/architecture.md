@@ -10,6 +10,45 @@ ancestry remain runtime decisions. Checking does not load or execute modules.
 Local interface method signatures also inform call arguments, bound method
 references and annotated return types without selecting a concrete implementation.
 
+Runtime identity and owned storage are distinct from inline `ExecutionState`
+bookkeeping: active frames, argument/operand scratch storage, lexical access and
+readonly initialization rights, instruction progress, and source/module traversal.
+The environment arena retains a `ScopeCursor` for the current lexical position,
+active caller roots and temporary receiver roots. Ordinary evaluation exclusively
+borrows one Runtime. The opt-in `experimental-fibers` feature adds a serialized
+world registry: only the running Runtime owns script data and host services;
+parked cursors contribute collector roots to the installed cursor. No arena
+reference or RefCell guard is retained across suspension. Separate runtimes and
+2 MiB coroutine stacks retain each owned child's evaluation state. Proven
+non-suspending callables can run inline with caller-state isolation.
+
+The [experimental embedding API](experimental-fibers.md) makes the execution driver
+and teardown inseparable. It registers execution-scoped bindings, validates parent
+ownership/generations, unwinds children before native resource cleanup, then
+removes its bindings. Entry-file ancestry is inherited by children for circular
+include detection; active module initialization cannot control or suspend fibers.
+Parent-driven manual lifecycle is the only scheduling model. The CLI requires both its build feature and an explicit run/check opt-in; there
+is no scheduler, timer service or production I/O adapter.
+
+The optional dependency is pinned to corosensei 0.3.4 (MIT OR Apache-2.0,
+upstream MSRV 1.59). Its safe stack/coroutine API supplies stack switching and
+forced unwinding; upstream implementation contains platform-specific unsafe code.
+All Scripta runtime code retains `unsafe_code = "forbid"`. The dependency is
+absent from the default CLI/runtime graph. Native Linux/Windows and the macOS 15
+baseline are pending; the local experiment does not establish release support.
+
+Host invocation uses one crate-private path for frames, dispatch, output
+finalization and collection. Public `Runtime::invoke` supplies its existing
+per-invocation `ExecutionOutput`; internal callers can supply another
+`ScriptOutput` policy with a finisher that checks cancellation and sticky writer
+failure. Successful output finalization still precedes collection. The isolated
+coroutine experiment uses this boundary to expose shared byte accounting to
+native callbacks without adding a public task or invocation API.
+`ScriptOutput::check()` exposes policy health through borrowed output trait
+objects without emitting bytes or flushing the host stream. The default is
+successful; `ExecutionOutput` reports its existing cancellation and sticky failure
+state, with cancellation taking precedence. This does not create a new budget.
+
 Dynamic member expressions have a separate AST variant, leaving literal member
 plans intact. They evaluate their receiver and string name once and share normal
 object resolution, bound call dispatch and field validation. Assignment places

@@ -358,7 +358,7 @@ impl Runtime {
                 self.annotation(&parameter.annotation, value, parameter.span, false)?;
             }
             let previous =
-                self.enter_empty_scope(self.environments.current, declaration.body.span)?;
+                self.enter_empty_scope(self.environments.cursor.current, declaration.body.span)?;
             let result = (|| {
                 let fields = MethodFields {
                     object,
@@ -500,7 +500,8 @@ impl Runtime {
                     }
                     Flow::Jump(next) => ip = *next,
                     Flow::Enter(span) => {
-                        scopes[depth] = self.enter_empty_scope(self.environments.current, *span)?;
+                        scopes[depth] =
+                            self.enter_empty_scope(self.environments.cursor.current, *span)?;
                         depth += 1;
                     }
                     Flow::Leave => {
@@ -531,10 +532,10 @@ impl Runtime {
         span: Span,
     ) -> Result<()> {
         let field = &instance.class.declaration.fields[0];
-        let previous = self.environments.current;
-        self.environments.current = instance.class.environment;
+        let previous = self.environments.cursor.current;
+        self.environments.cursor.current = instance.class.environment;
         let annotation = self.annotation(&field.annotation, &value, span, false);
-        self.environments.current = previous;
+        self.environments.cursor.current = previous;
         annotation?;
         self.checkpoint(span)?;
         // Reborrow storage after the checkpoint/collector, preserving the

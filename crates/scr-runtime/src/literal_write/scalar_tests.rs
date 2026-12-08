@@ -293,7 +293,7 @@ fn scalar_map_addition_keeps_native_owners_hooks_and_cleanup() {
             output,
             events.borrow().clone(),
             handle.owner.strong_count(),
-            runtime.steps,
+            runtime.execution.steps,
         ));
         assert_eq!(runtime.scalar_map_updates_executed, usize::from(!general));
         drop(runtime);

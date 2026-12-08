@@ -258,7 +258,7 @@ impl Runtime {
         }
         if self
             .environments
-            .scope(self.environments.current)
+            .scope(self.environments.cursor.current)
             .classes
             .contains_key(&declaration.name.name)
         {
@@ -304,9 +304,9 @@ impl Runtime {
                 declaration.fields.len(),
                 declaration.parent.is_none() && !is_interface,
             ),
-            environment: self.environments.current,
+            environment: self.environments.cursor.current,
             owner: self.identity.clone(),
-            source: self.source.clone(),
+            source: self.execution.source.clone(),
         });
         if class.declaration.has_private_fields || class.declaration.has_readonly_fields {
             for method in &class.declaration.methods {
@@ -315,7 +315,7 @@ impl Runtime {
             }
         }
         self.environments
-            .scope_mut(self.environments.current)
+            .scope_mut(self.environments.cursor.current)
             .classes
             .insert(declaration.name.name.clone(), class.clone());
         self.environments.capture_type();
@@ -331,17 +331,17 @@ impl Runtime {
         if class.interfaces.get().is_some() {
             return Ok(());
         }
-        if self.class_resolution_depth >= MAX_RECURSION_LIMIT {
+        if self.execution.class_resolution_depth >= MAX_RECURSION_LIMIT {
             return self.fail("exception inheritance exceeds 64 classes", span);
         }
         if class.resolving.replace(true) {
             return self.fail("cyclic exception inheritance", span);
         }
-        self.class_resolution_depth += 1;
-        let previous = self.environments.current;
-        let previous_source = self.source.clone();
-        self.environments.current = class.environment;
-        self.source = class.source.clone();
+        self.execution.class_resolution_depth += 1;
+        let previous = self.environments.cursor.current;
+        let previous_source = self.execution.source.clone();
+        self.environments.cursor.current = class.environment;
+        self.execution.source = class.source.clone();
         let result = (|| {
             if class.parent.get().is_none() {
                 let parent = if let Some(annotation) = &class.declaration.parent {
@@ -442,10 +442,10 @@ impl Runtime {
             let _ = class.interfaces.set(interfaces);
             Ok(())
         })();
-        self.environments.current = previous;
-        self.source = previous_source;
+        self.environments.cursor.current = previous;
+        self.execution.source = previous_source;
         class.resolving.set(false);
-        self.class_resolution_depth -= 1;
+        self.execution.class_resolution_depth -= 1;
         result
     }
 
@@ -459,9 +459,9 @@ impl Runtime {
         let (Some(left), Some(right)) = (left, right) else {
             return left.is_none() && right.is_none();
         };
-        let previous = self.environments.current;
+        let previous = self.environments.cursor.current;
         let mut resolve = |annotation: &TypeAnnotation, env| {
-            self.environments.current = env;
+            self.environments.cursor.current = env;
             let (namespace, name) = annotation
                 .name
                 .split_once("::")
@@ -472,7 +472,7 @@ impl Runtime {
         };
         let left_type = resolve(left, left_env);
         let right_type = resolve(right, right_env);
-        self.environments.current = previous;
+        self.environments.cursor.current = previous;
         match (left_type, right_type) {
             (Some(left), Some(right)) => Rc::ptr_eq(&left, &right),
             (None, None) => left.name == right.name,
@@ -546,8 +546,8 @@ impl Runtime {
                     )
                     .map(|mismatch| format!(": {}", mismatch.detail))
                     .unwrap_or_default();
-                    let previous_source = self.source.clone();
-                    self.source = owner.expect("method owner").source.clone();
+                    let previous_source = self.execution.source.clone();
+                    self.execution.source = owner.expect("method owner").source.clone();
                     let error = self.native_error(
                         NativeError::new(
                             "ClassError",
@@ -561,7 +561,7 @@ impl Runtime {
                         ),
                         method.name_span,
                     );
-                    self.source = previous_source;
+                    self.execution.source = previous_source;
                     return Err(error);
                 }
             }
@@ -577,7 +577,7 @@ impl Runtime {
                 .and_then(|alias| self.environments.scope(alias.scope).classes.get(name))
                 .cloned();
         }
-        let mut id = Some(self.environments.current);
+        let mut id = Some(self.environments.cursor.current);
         while let Some(current) = id {
             let scope = self.environments.scope(current);
             if let Some(class) = scope.classes.get(name) {
@@ -867,12 +867,12 @@ impl Runtime {
         // The receiver remains an external object root via `function`. Its class
         // environment can differ from an inherited method's lexical environment,
         // so protect the latter explicitly across argument evaluation and entry.
-        self.environments.temporary_roots.push(*environment);
+        self.environments.cursor.temporary_roots.push(*environment);
         let result = (|| {
             let values = self.evaluate_arguments(arguments, call_span, output)?;
             self.call_function(function, values, call_span, output)
         })();
-        self.environments.temporary_roots.pop();
+        self.environments.cursor.temporary_roots.pop();
         result
     }
 
@@ -970,7 +970,8 @@ impl Runtime {
     }
 
     fn has_field_access(&self, owner: &ScriptClass) -> bool {
-        self.member_access
+        self.execution
+            .member_access
             .as_ref()
             .and_then(std::rc::Weak::upgrade)
             .is_some_and(|class| std::ptr::eq(class.as_ref(), owner))
@@ -1143,6 +1144,7 @@ impl Runtime {
             if field.readonly
                 && (!self.has_field_access(owner)
                     || !self
+                        .execution
                         .readonly_initialization
                         .as_ref()
                         .and_then(std::rc::Weak::upgrade)
@@ -1159,10 +1161,10 @@ impl Runtime {
                     span,
                 ));
             }
-            let previous = self.environments.current;
-            self.environments.current = owner.environment;
+            let previous = self.environments.cursor.current;
+            self.environments.cursor.current = owner.environment;
             let annotation = self.annotation(&field.annotation, &value, span, false);
-            self.environments.current = previous;
+            self.environments.cursor.current = previous;
             annotation?;
             let track_handles = !instance.requires_snapshot.get();
             let snapshot = !track_handles;
@@ -1258,7 +1260,7 @@ impl Runtime {
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
         self.checkpoint(span)?;
-        if self.stack.len().saturating_sub(1)
+        if self.execution.stack.len().saturating_sub(1)
             >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
         {
             return self.fail("maximum construction depth exceeded", span);
@@ -1277,21 +1279,21 @@ impl Runtime {
         }
         self.ensure_implementation(&class, span)?;
         let arguments = self.evaluate_arguments(arguments, span, output)?;
-        self.stack.push(
+        self.execution.stack.push(
             StackFrame {
                 function: format!("new {name}"),
                 span,
-                source: self.source.clone(),
+                source: self.execution.source.clone(),
             }
             .into(),
         );
         let result = (|| {
-            let previous = self.environments.current;
-            let previous_source = self.source.clone();
-            self.environments.current = class.environment;
-            self.source = class.source.clone();
-            let previous_access = self.member_access.take();
-            let previous_initialization = self.readonly_initialization.take();
+            let previous = self.environments.cursor.current;
+            let previous_source = self.execution.source.clone();
+            self.environments.cursor.current = class.environment;
+            self.execution.source = class.source.clone();
+            let previous_access = self.execution.member_access.take();
+            let previous_initialization = self.execution.readonly_initialization.take();
             let defaults = (|| {
                 let mut values = Vec::new();
                 let mut measured = self
@@ -1300,8 +1302,8 @@ impl Runtime {
                     .checked_add(std::mem::size_of::<Value>())
                     .ok_or_else(|| Signal::Error(self.error("object size overflow", span)))?;
                 for (owner, field) in class.fields() {
-                    self.environments.current = owner.environment;
-                    self.source = owner.source.clone();
+                    self.environments.cursor.current = owner.environment;
+                    self.execution.source = owner.source.clone();
                     self.checkpoint(span)?;
                     let value = if let Some(default) = &field.default {
                         Some(self.evaluate(default, output)?)
@@ -1332,10 +1334,10 @@ impl Runtime {
                 }
                 Ok(values)
             })();
-            self.environments.current = previous;
-            self.source = previous_source;
-            self.member_access = previous_access;
-            self.readonly_initialization = previous_initialization;
+            self.environments.cursor.current = previous;
+            self.execution.source = previous_source;
+            self.execution.member_access = previous_access;
+            self.execution.readonly_initialization = previous_initialization;
             let values = defaults?;
             let measured =
                 self.object_size::<true>(&class, FieldValues::PendingSlots(&values), None, span)?;
@@ -1367,7 +1369,7 @@ impl Runtime {
                     variables
                 };
                 let previous = self.enter_scope(0, span)?;
-                let scope = self.environments.current;
+                let scope = self.environments.cursor.current;
                 let root = self.environments.scope_mut(scope);
                 root.parent = None;
                 root.captured = true;
@@ -1412,7 +1414,7 @@ impl Runtime {
             }
             Ok(Value::NativeObject(object))
         })();
-        self.stack.pop();
+        self.execution.stack.pop();
         result
     }
 }
@@ -1435,7 +1437,7 @@ mod tests {
                 ).unwrap();
                 let base = runtime
                     .environments
-                    .scope(runtime.environments.current)
+                    .scope(runtime.environments.cursor.current)
                     .classes["Base"]
                     .clone();
                 runtime.environments.leave(previous);
@@ -1487,7 +1489,7 @@ mod tests {
                     outcome.unwrap();
                     assert_eq!(runtime.get_global("result"), Some(&Value::Int(85)));
                 }
-                assert!(runtime.environments.temporary_roots.is_empty());
+                assert!(runtime.environments.cursor.temporary_roots.is_empty());
                 runtime.collect_garbage();
                 assert_eq!(
                     runtime.environments.live, 1,

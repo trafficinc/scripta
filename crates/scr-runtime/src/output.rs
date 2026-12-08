@@ -10,6 +10,11 @@ use std::{
 
 /// Native output exposes byte accounting without downcasting a host writer.
 pub trait ScriptOutput: Write {
+    /// Check cancellation and sticky output failures without emitting or flushing.
+    /// Hosts without an output policy may keep the default successful check.
+    fn check(&self) -> NativeResult<()> {
+        Ok(())
+    }
     fn generated_bytes(&self) -> Option<usize> {
         None
     }
@@ -81,6 +86,9 @@ impl<W: Write> Write for ExecutionOutput<'_, W> {
     }
 }
 impl<W: Write> ScriptOutput for ExecutionOutput<'_, W> {
+    fn check(&self) -> NativeResult<()> {
+        ExecutionOutput::check(self)
+    }
     fn generated_bytes(&self) -> Option<usize> {
         Some(self.generated)
     }
@@ -113,5 +121,43 @@ mod tests {
         assert_eq!(output.finish().unwrap_err().kind, "Interrupted");
         drop(output);
         assert_eq!(target, b"1234");
+    }
+
+    #[test]
+    fn borrowed_policy_check_reports_failure_and_cancellation_without_host_io() {
+        struct Target {
+            writes: usize,
+            flushes: usize,
+        }
+        impl Write for Target {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                Err(io::Error::other("fixture writer failure"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        let options = RuntimeOptions {
+            interrupt_flag: Some(flag.clone()),
+            ..Default::default()
+        };
+        let mut target = Target {
+            writes: 0,
+            flushes: 0,
+        };
+        let mut output = ExecutionOutput::new(&mut target, &options);
+        let borrowed: &mut dyn ScriptOutput = &mut output;
+        borrowed.check().unwrap();
+        assert!(borrowed.write_all(b"x").is_err());
+        assert_eq!(borrowed.check().unwrap_err().kind, "OutputError");
+        flag.store(true, Ordering::Release);
+        assert_eq!(borrowed.check().unwrap_err().kind, "Interrupted");
+        assert_eq!(borrowed.generated_bytes(), Some(0));
+        drop(output);
+        assert_eq!(target.writes, 1);
+        assert_eq!(target.flushes, 0);
     }
 }
