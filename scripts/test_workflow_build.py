@@ -84,22 +84,35 @@ class WorkflowBuildTests(unittest.TestCase):
         self.assertEqual(set(targets), expected)
         self.assertEqual(targets.count('x86_64-pc-windows-msvc'), 2)
         self.assertEqual(targets.count('x86_64-unknown-linux-gnu'), 1)
-        self.assertEqual(targets.count('aarch64-apple-darwin'), 1)
+        self.assertEqual(targets.count('aarch64-apple-darwin'), 2)
 
-    def test_windows_phases_gate_packaging_and_assembly_without_changing_dispatch(self):
+    def test_parallel_phases_gate_packaging_and_assembly_without_changing_dispatch(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/native-validation.yml').read_text()
         sections = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
-        checks = sections['windows-checks']
-        package = sections['windows-package']
-        self.assertIn('phase: [debug, dist-default, dist-all-features]', checks)
-        self.assertNotIn('needs:', checks)
         self.assertNotIn('needs:', sections['validate'])
-        self.assertIn('needs: windows-checks', package)
-        self.assertIn('--phase package', package)
-        self.assertIn('needs: [validate, windows-package]', sections['assemble'])
-        for job in (checks, package):
-            self.assertIn('runs-on: windows-2022', job)
-            self.assertIn('timeout-minutes: 120', job)
+        self.assertIn('timeout-minutes: 60', sections['validate'])
+        for platform, runner in (('windows', 'windows-2022'), ('macos', 'macos-15')):
+            with self.subTest(platform=platform):
+                checks = sections[platform + '-checks']
+                package = sections[platform + '-package']
+                self.assertIn('phase: [debug, dist-default, dist-all-features]', checks)
+                self.assertNotIn('needs:', checks)
+                self.assertIn('needs: ' + platform + '-checks', package)
+                self.assertIn('--phase package', package)
+                self.assertIn('name: native-checks-' + platform + '-${{ matrix.phase }}', checks)
+                self.assertIn('pattern: native-checks-' + platform + '-*', package)
+                self.assertIn('--inputs dist/' + platform + '-test-inputs', package)
+                self.assertIn('${{ matrix.phase }}-${{ hashFiles', checks)
+                self.assertIn('-dist-default-${{ hashFiles', package)
+                for job in (checks, package):
+                    self.assertIn('runs-on: ' + runner, job)
+                    self.assertIn('timeout-minutes: 120', job)
+        self.assertIn('needs: [validate, windows-package, macos-package]', sections['assemble'])
+        cache_conditions = re.findall(r'^        if: (.*steps.cargo-cache.*)$', workflow, re.M)
+        self.assertEqual(len(cache_conditions), 3)
+        for condition in cache_conditions:
+            self.assertIn('!cancelled()', condition)
+            self.assertNotIn('always()', condition)
         self.assertNotIn('continue-on-error', workflow)
         self.assertEqual(re.findall(r'^on:\n(.*?)(?=^\S)', workflow, re.M | re.S), ['  workflow_dispatch:\n\n'])
 

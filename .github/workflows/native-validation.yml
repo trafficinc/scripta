@@ -23,9 +23,6 @@ jobs:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             python: python3
-          - os: macos-15
-            target: aarch64-apple-darwin
-            python: python3
     steps:
       - name: Check out selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +57,7 @@ jobs:
           --output "dist/native-validation/${{ matrix.target }}"
 
       - name: Save Cargo build cache
-        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -125,7 +122,7 @@ jobs:
           --output "dist/native-checks/${{ matrix.phase }}"
 
       - name: Save Cargo build cache
-        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -198,9 +195,126 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  macos-checks:
+    name: macOS checks / ${{ matrix.phase }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: aarch64-apple-darwin
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [debug, dist-default, dist-all-features]
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check candidate version is available
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/workflow_build.py inspect
+
+      - name: Restore Cargo build cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-${{ matrix.phase }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-${{ matrix.phase }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Validate native test phase
+        shell: bash
+        run: >-
+          python3 scripts/validate_native.py
+          --target "${{ env.NATIVE_TARGET }}"
+          --phase "${{ matrix.phase }}"
+          --output "dist/native-checks/${{ matrix.phase }}"
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Save native test phase evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-checks-macos-${{ matrix.phase }}
+          overwrite: true
+          path: dist/native-checks/${{ matrix.phase }}/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
+  macos-package:
+    name: aarch64-apple-darwin
+    needs: macos-checks
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: aarch64-apple-darwin
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download successful macOS test phases
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-checks-macos-*
+          path: dist/macos-test-inputs
+          merge-multiple: false
+
+      - name: Restore tested default dist build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-dist-default-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-dist-default-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Verify native test reports and validate package
+        shell: bash
+        run: >-
+          python3 scripts/validate_native.py
+          --target "${{ env.NATIVE_TARGET }}"
+          --phase package
+          --inputs dist/macos-test-inputs
+          --output "dist/native-validation/${{ env.NATIVE_TARGET }}"
+
+      - name: Save test logs, packages, and native evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-validation-${{ env.NATIVE_TARGET }}
+          overwrite: true
+          path: dist/native-validation/${{ env.NATIVE_TARGET }}/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
   assemble:
     name: Assemble validated downloads
-    needs: [validate, windows-package]
+    needs: [validate, windows-package, macos-package]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:

@@ -343,17 +343,17 @@ python3 -m unittest discover -s scripts -p 'test_scan_sensitive.py'
 ## Native candidate builds
 
 The manually dispatched **Build release candidate** workflow keeps Linux x86-64
-and macOS ARM64 native validation independent. Windows Server 2022 runs three
-parallel test jobs: debug (default, all features, minimal SQLite registration,
-formatting, Python tooling tests and Clippy), dist-default (default features and
-minimal SQLite registration), and dist-all-features. Windows test and packaging
-jobs have 120-minute timeouts; Linux/macOS retain 60-minute timeouts. Cold optimized
-test linking can still take considerable time on Windows. Parallel jobs reduce
-elapsed build time but can increase total runner minutes.
+and macOS ARM64 native validation independent. macOS ARM64 and Windows Server
+2022 each run three parallel test jobs: debug (default, all features, minimal SQLite
+registration, formatting, Python tooling tests and Clippy), dist-default (default features and
+minimal SQLite registration), and dist-all-features. macOS and Windows test and
+packaging jobs have 120-minute timeouts; Linux retains a 60-minute timeout. Cold
+optimized test linking can still take considerable time on macOS and Windows.
+Parallel jobs reduce elapsed build time but can increase total runner minutes.
 
-Windows packaging starts only after all three test jobs pass. It checks phase
-identity, revision, compiler, native target, epoch, required commands and test
-results against their logs. It copies the reports and logs into the native
+macOS and Windows packaging each start only after their three test jobs pass.
+Each packaging job checks phase identity, revision, compiler, native target, epoch,
+required commands and test results against their logs. It copies the reports and logs into the native
 package evidence, then performs the usual standard SQLite-enabled build,
 dependency inspection, archive verification, extracted-package smoke, checksums
 and identical-input repack checks. Assembly still requires all three platforms;
@@ -365,7 +365,8 @@ cached separately by OS, architecture, target, phase, lockfile, manifests, pinne
 toolchain and Cargo configuration, with a source-revision suffix. Compatible
 earlier revisions can seed a build; Cargo still checks freshness and all tests
 run again. Packaging can restore the default dist job's cache. Cache saves are
-attempted after failed checks too; cancellation or timeout may interrupt saving.
+attempted after failed checks too, but skipped when a job is canceled or times out
+to avoid archiving outputs still being modified by compiler processes.
 Cache eviction or misses cause compilation, never a validation bypass. Native
 evidence and packages are artifacts, not cache entries. Step durations are recorded
 in `validation.json` and printed in the job log.

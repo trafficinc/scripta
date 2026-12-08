@@ -32,12 +32,14 @@ def successful_run(api, repository, run_id):
     original = set(TARGETS) | {'Assemble validated downloads'}
     parallel = original | {'Windows checks / ' + phase
                            for phase in ('debug', 'dist-default', 'dist-all-features')}
-    # Successful build-only runs from the previous workflow remain usable.
+    parallel_macos = parallel | {'macOS checks / ' + phase
+                                 for phase in ('debug', 'dist-default', 'dist-all-features')}
+    # Successful build-only runs from previous workflows remain usable.
     items = jobs.get('jobs', [])
     names = {job.get('name') for job in items}
-    allowed = (original, original | {'Publish release downloads'}, parallel)
+    allowed = (original, original | {'Publish release downloads'}, parallel, parallel_macos)
     if names not in allowed:
-        raise ValueError('All native jobs, Windows test phases and artifact assembly must have passed')
+        raise ValueError('All native jobs, required test phases and artifact assembly must have passed')
     expected = names
     if (jobs.get('total_count') != len(expected) or len(items) != len(expected)
             or {job.get('name') for job in items} != expected
