@@ -152,6 +152,8 @@ impl Runtime {
             #[cfg(test)]
             prepared_calls_executed: Default::default(),
             #[cfg(test)]
+            interrupt_prepared_after_ticks: None,
+            #[cfg(test)]
             disable_prepared_integer_proof: Default::default(),
             #[cfg(test)]
             prepared_integer_calls_executed: Default::default(),

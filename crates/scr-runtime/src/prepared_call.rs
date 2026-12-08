@@ -528,7 +528,21 @@ impl Runtime {
                 frame.ip += 1;
                 let base = frame.base;
                 match op {
-                    Op::Tick(span) => self.checkpoint(*span)?,
+                    Op::Tick(span) => {
+                        #[cfg(test)]
+                        if let Some(ticks) = &mut self.interrupt_prepared_after_ticks {
+                            *ticks = ticks.saturating_sub(1);
+                            if *ticks == 0 {
+                                self.options
+                                    .interrupt_flag
+                                    .as_ref()
+                                    .expect("prepared cancellation test requires an interrupt flag")
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                self.interrupt_prepared_after_ticks = None;
+                            }
+                        }
+                        self.checkpoint(*span)?;
+                    }
                     Op::Constant(value) => values.push(*value),
                     Op::Parameter(index) => values.push(values[base + index]),
                     Op::Unary(op, span) => {

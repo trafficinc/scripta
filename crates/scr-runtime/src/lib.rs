@@ -302,6 +302,8 @@ pub struct Runtime {
     #[cfg(test)]
     prepared_calls_executed: usize,
     #[cfg(test)]
+    interrupt_prepared_after_ticks: Option<usize>,
+    #[cfg(test)]
     disable_prepared_integer_proof: bool,
     #[cfg(test)]
     prepared_integer_calls_executed: usize,

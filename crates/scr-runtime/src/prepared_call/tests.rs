@@ -443,35 +443,43 @@ fn cancellation_inside_prepared_calls_unwinds_and_allows_recovery() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    let flag = Arc::new(AtomicBool::new(false));
-    let mut runtime = Runtime::with_options(RuntimeOptions {
-        interrupt_flag: Some(flag.clone()),
-        ..Default::default()
-    });
-    runtime.force_numeric_calls = true;
-    runtime.execute_source(FIB, &mut Vec::new()).unwrap();
-    let worker = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        flag.store(true, Ordering::Relaxed);
-    });
-    let error = runtime
-        .execute_source("$answer=f(28);", &mut Vec::new())
-        .unwrap_err();
-    worker.join().unwrap();
-    assert!(error.message.contains("interrupted"));
-    assert!(runtime.prepared_calls_executed > 0);
-    assert_eq!(runtime.environments.live, 1);
-    assert!(runtime.execution.stack.is_empty());
-    runtime
-        .options
-        .interrupt_flag
-        .as_ref()
-        .unwrap()
-        .store(false, Ordering::Relaxed);
-    runtime
-        .execute_source("$answer=f(5);", &mut Vec::new())
-        .unwrap();
-    assert_eq!(runtime.get_global("answer"), Some(&Value::Int(5)));
+    // Interrupt at known prepared checkpoints rather than racing a finite
+    // calculation against thread scheduling or optimized build speed.
+    for ticks in [1, 32, 128] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut runtime = Runtime::with_options(RuntimeOptions {
+            interrupt_flag: Some(flag.clone()),
+            ..Default::default()
+        });
+        runtime.force_numeric_calls = true;
+        runtime
+            .execute_source(&format!("{FIB} $answer=9;"), &mut Vec::new())
+            .unwrap();
+        runtime.interrupt_prepared_after_ticks = Some(ticks);
+        let error = runtime
+            .execute_source("$answer=f(28);", &mut Vec::new())
+            .unwrap_err();
+        assert!(error.message.contains("interrupted"));
+        assert!(flag.load(Ordering::Relaxed));
+        assert_eq!(runtime.interrupt_prepared_after_ticks, None);
+        assert!(runtime.prepared_calls_executed > 0);
+        assert_eq!(runtime.get_global("answer"), Some(&Value::Int(9)));
+        assert_eq!(runtime.environments.live, 1);
+        assert!(runtime.execution.stack.is_empty());
+        assert!(
+            runtime
+                .execution
+                .prepared_stack
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        flag.store(false, Ordering::Relaxed);
+        runtime
+            .execute_source("$answer=f(5);", &mut Vec::new())
+            .unwrap();
+        assert_eq!(runtime.get_global("answer"), Some(&Value::Int(5)));
+    }
 }
 
 #[test]
