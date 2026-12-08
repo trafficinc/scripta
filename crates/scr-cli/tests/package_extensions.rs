@@ -298,7 +298,11 @@ fn mysql_disabled_binary_reports_the_source_feature_hint_during_install() {
     package(
         temp.path(),
         "app",
-        "[extensions]\nmysql={version='^0.2',capabilities=['prepare.native']}",
+        concat!(
+            "[extensions]\nmysql={version='^",
+            env!("CARGO_PKG_VERSION"),
+            "',capabilities=['prepare.native']}"
+        ),
     );
     failure(command(temp.path(), &["install"]), "--features mysql");
 }
@@ -316,7 +320,11 @@ fn native_requirements_are_revalidated_when_an_installed_project_moves_to_anothe
     package(
         &temp.path().join("library"),
         "library",
-        "[extensions]\nmysql={version='^0.2',capabilities=['prepare.native','transactions']}",
+        concat!(
+            "[extensions]\nmysql={version='^",
+            env!("CARGO_PKG_VERSION"),
+            "',capabilities=['prepare.native','transactions']}"
+        ),
     );
     package(&app, "app", "[dependencies]\nlibrary={path='../library'}");
     fs::write(
@@ -457,7 +465,11 @@ fn postgres_manifest_uses_actual_compiled_version_and_capabilities() {
     package(
         root.path(),
         "postgres-consumer",
-        "[extensions]\npgsql={version='^0.2', capabilities=['prepare.native','dml.returning','lastInsertId.sequence']}",
+        concat!(
+            "[extensions]\npgsql={version='^",
+            env!("CARGO_PKG_VERSION"),
+            "', capabilities=['prepare.native','dml.returning','lastInsertId.sequence']}"
+        ),
     );
     let output = command(root.path(), &["install", "--offline"]);
     if cfg!(feature = "postgres") {

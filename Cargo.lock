@@ -1754,14 +1754,14 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scr-ast"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "scr-diagnostics",
 ]
 
 [[package]]
 name = "scr-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ctrlc",
  "process-wrap",
@@ -1789,18 +1789,18 @@ dependencies = [
 
 [[package]]
 name = "scr-db"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "scr-runtime",
 ]
 
 [[package]]
 name = "scr-diagnostics"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "scr-ext-curl"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "curl",
  "rcgen",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "scr-ext-mysql"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "mysql",
  "mysql_common",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "scr-ext-postgres"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "fallible-iterator 0.2.0",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "scr-ext-sqlite"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "fallible-iterator 0.3.0",
  "rusqlite",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "scr-extension-ffi"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "libloading",
  "scr-lexer",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "scr-extension-host"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "scr-extension-ffi",
  "scr-runtime",
@@ -1878,14 +1878,14 @@ dependencies = [
 
 [[package]]
 name = "scr-lexer"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "scr-diagnostics",
 ]
 
 [[package]]
 name = "scr-parser"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "scr-ast",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "scr-release"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "serde_json",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "scr-runtime"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "scr-ast",
  "scr-diagnostics",
@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "scr-stdlib"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "scr-web"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "http-body-util",
  "hyper",

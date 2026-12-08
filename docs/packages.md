@@ -229,7 +229,7 @@ top-level table, independently of script `[dependencies]`:
 
 ```toml
 [extensions]
-mysql = { version = "^0.2", capabilities = ["prepare.native", "parameters.named", "transactions"] }
+mysql = { version = "^0.3", capabilities = ["prepare.native", "parameters.named", "transactions"] }
 ```
 
 The expanded `[extensions.mysql]` table spelling works too. `version` is required;
@@ -244,7 +244,7 @@ supported.
 
 MySQL is opt-in in source builds (`--features mysql`); SQLite remains default.
 The optional [cURL extension](curl.md) uses `--features curl` and can be required
-with `curl = { version = "^0.2", capabilities = ["easy", "multi"] }` inside
+with `curl = { version = "^0.3", capabilities = ["easy", "multi"] }` inside
 `[extensions]`. Its script package requirements do not install libcurl or rebuild
 the executable.
 A script library named mysql does not supply the compiled mysql connector. Use a

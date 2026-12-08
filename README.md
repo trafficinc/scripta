@@ -49,8 +49,6 @@ Scripta bridges the gap between shell scripts that become difficult to maintain 
   and Apple Silicon macOS. Linux ARM64 is available from source. See
   [compatibility](docs/compatibility.md) for architectures and OS baselines.
 
-*Please do not use this in professional use, but only for hobby projects, we are still experimental.
-
 ## Benchmarks
 
 <!-- BEGIN LANGUAGE BENCHMARKS -->
@@ -93,10 +91,16 @@ The playground is optional and is not included in normal Scripta installations.
 ## Releases and platforms
 
 Get platform archives from [release downloads](https://github.com/trafficinc/scripta/releases).
-Standard packages include SQLite, reference documentation, and runnable examples.
+Standard packages contain `scripta`, the compatible `scr` command, required
+non-system runtime libraries, and license notices. SQLite is compiled in.
+Documentation, examples, and Playground are available separately in the source
+repository; they are not included in the platform archives.
 See [installation and uninstallation](docs/install.md) for checksum verification
 and PATH setup, and [compatibility](docs/compatibility.md) for target architectures
 and OS baselines.
+
+See the [0.3.0 release notes](docs/releases/0.3.0.md) for changes since `v0.2.2`,
+optional features, and compatibility considerations.
 
 ## What Scripta provides
 

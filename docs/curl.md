@@ -23,7 +23,7 @@ cURL dependency. Discovery reports extension `curl`, its API version and capabil
 
 ```toml
 [extensions]
-curl = { version = "^0.2", capabilities = ["easy", "multi"] }
+curl = { version = "^0.3", capabilities = ["easy", "multi"] }
 ```
 
 Installing a script package cannot install native extensions. Embedders call
