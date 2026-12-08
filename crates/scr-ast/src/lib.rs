@@ -84,17 +84,26 @@ pub enum ExprKind {
         iterable: Box<Expr>,
         condition: Option<Box<Expr>>,
     },
-    New {
-        namespace: Option<String>,
-        name: String,
-        arguments: Vec<Expr>,
-    },
+    New(Box<Construction>),
     /// A write-only list append target, valid only with plain assignment.
     AppendAccess(Box<Expr>),
     List(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
     Grouped(Box<Expr>),
     Function(Box<FunctionDeclaration>),
+}
+
+/// Construction metadata is boxed so adding labels does not enlarge every
+/// expression or recursive parser frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Construction {
+    pub namespace: Option<String>,
+    pub name: String,
+    pub arguments: Vec<Expr>,
+    /// Empty for positional calls; otherwise parallel to arguments.
+    pub argument_names: Vec<Option<Binding>>,
+    /// Braced, direct field initialization rather than a constructor call.
+    pub initialize_fields: bool,
 }
 
 /// A statement's span includes its semicolon or complete braced body.
@@ -256,8 +265,8 @@ impl Expr {
                 visit(base);
                 visit(name);
             }
-            ExprKind::New { arguments, .. } => {
-                for arg in arguments {
+            ExprKind::New(construction) => {
+                for arg in &construction.arguments {
                     visit(arg);
                 }
             }

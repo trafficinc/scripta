@@ -62,6 +62,63 @@ does not automatically serialize instances: explicitly project fields into maps
 or lists. No built-in list methods are added; existing helpers and `$items[]`
 remain available.
 
+## Named construction and data initialization
+
+Constructor calls accept parameter names without `$`:
+
+```scripta
+$users = new UserService(notifier: new EmailNotifier());
+```
+
+Names match the concrete `__construct` declaration exactly. Positional arguments
+may precede named arguments; positional arguments after a named argument, repeated
+names, unknown names, and supplying a parameter both positionally and by name are
+errors. Expressions evaluate once in source order, then bind to parameters by
+name. Omitted optional parameters evaluate their ordinary defaults in parameter
+order, with earlier parameter bindings available. Explicit null remains a supplied
+value. Renaming a constructor parameter therefore changes its named-call API.
+
+Named construction cannot be combined with argument spread and cannot supply a
+variadic parameter or positional variadic tail. A variadic constructor may still
+receive named fixed parameters, with an empty variadic tail. Positional calls and
+spread remain available. Exception construction retains positional arguments.
+Names and required parameters are validated before argument expressions execute;
+argument types are checked during parameter binding. Constructor argument lists
+accept a trailing comma. Ordinary function and method calls remain positional.
+
+For plain data, a class without a constructor can use a braced initializer:
+
+```scripta
+class User {
+    readonly $name: string;
+    $tags: list = [];
+}
+
+$user = new User { name: "Ada", tags: ["developer"] };
+```
+
+`new Alias::User { ... }` also works. Every field without a declaration default
+must be supplied, including untyped fields. Omitted fields with defaults evaluate
+those defaults independently for each instance; supplied fields skip their defaults.
+Empty initializers and trailing commas are accepted. Field names use member-name
+spellings, without `$`, and must be unique. Unknown fields, missing required fields,
+and unauthorized private fields raise `PropertyError` before initializer values
+execute. Supplied expressions evaluate once in source order, followed by omitted
+defaults in declaration order. Field types and normal object budgets are enforced.
+
+Braced initialization is limited to non-exception classes without `__construct`;
+it cannot bypass constructor validation. Private fields require the existing
+lexical access of the declaring class; omitted private fields with defaults need
+no external access. Readonly fields are initialized directly once, and subsequent
+writes remain forbidden. No constructor initialization privilege is granted to
+initializer expressions or defaults. Instances retain reference identity.
+
+Failed construction preserves the assignment destination; earlier expression
+side effects are not rolled back. `scripta check` diagnoses known local argument
+names, missing required parameters/fields, and primitive type mismatches. Private
+access, imported declarations, and nominal type compatibility remain runtime checks.
+See [the runnable construction example](../examples/construction.scripta).
+
 ## Private fields
 
 Prefix a field declaration with `private` to restrict reads and writes to methods
@@ -118,9 +175,9 @@ class Service {
 
 A declaration default initializes the field for each instance, including an
 explicit `null` default. Without a default, a readonly field is uninitialized,
-even without a type annotation. Its first successful assignment must occur
+even without a type annotation. For ordinary constructor calls, its first successful assignment must occur
 directly in its declaring class's constructor invoked by `new`, on that call's
-receiver. Reads before initialization raise `PropertyError`. Construction does
+receiver. Braced data initialization can instead initialize the field directly. Reads before initialization raise `PropertyError`. Construction does
 not require every field to be initialized; any field left unset remains unreadable.
 
 Helpers, nested/escaping functions, callbacks, required files and field/parameter defaults

@@ -236,6 +236,16 @@ fn malformed_and_deep_input_is_rejected_without_panics() {
     for source in [
         format!("<?scr {}1{};", "(".repeat(10000), ")".repeat(10000)),
         format!("<?scr {}1;", "!".repeat(10000)),
+        format!(
+            "{}1{};",
+            "new Data(value: ".repeat(10000),
+            ")".repeat(10000)
+        ),
+        format!(
+            "{}1{};",
+            "new Data { value: ".repeat(10000),
+            "}".repeat(10000)
+        ),
         format!("<?scr {}{}", "{".repeat(10000), "}".repeat(10000)),
         format!("<?scr {};", vec!["1"; 10000].join(" + ")),
         format!("<?scr {}echo 'x';", "if (true) ".repeat(10000)),

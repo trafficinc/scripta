@@ -99,6 +99,10 @@ impl Layout {
         self.block(&function.body);
     }
     fn expression(&mut self, expression: &Expr) {
+        if matches!(&expression.kind, ExprKind::New(construction) if construction.initialize_fields)
+        {
+            self.expression_ends.insert(expression.span.end);
+        }
         if let ExprKind::Function(function) = &expression.kind {
             self.function(function, true);
         } else {

@@ -56,6 +56,13 @@ typed dependency failures and failed external replacement. The `release_examples
 test `every_example_parses_and_simple_examples_run_without_external_runtimes`
 executes it and checks its output without external services.
 
+Named constructor arguments and braced data initialization are covered by
+`crates/scr-runtime/tests/construction.rs` and `crates/scr-cli/tests/construction.rs`.
+Coverage includes evaluation order, defaults, required fields, private/readonly
+access, imported types, failed destinations, value-byte boundaries and cancellation.
+Run `examples/construction.scripta` through CLI `fmt --check`, `check`, and `run`;
+`release_examples` also executes its assertions without external services.
+
 Switch parsing and recovery are covered in `scr-parser` statement tests. The
 `switch` integration targets in `scr-runtime` and `scr-cli` cover strict equality,
 single subject evaluation, label side effects, block scopes, nested control flow,

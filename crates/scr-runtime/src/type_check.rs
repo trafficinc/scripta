@@ -981,11 +981,14 @@ impl Checker {
                 };
                 self.call(callable, arguments, expr.span)
             }
-            ExprKind::New {
-                namespace,
-                name,
-                arguments,
-            } => {
+            ExprKind::New(construction) => {
+                let scr_ast::Construction {
+                    namespace,
+                    name,
+                    arguments,
+                    argument_names,
+                    initialize_fields,
+                } = construction.as_ref();
                 let class = if namespace.is_none() {
                     self.class(name)
                 } else {
@@ -1007,7 +1010,122 @@ impl Checker {
                             Type::unknown()
                         }
                     });
-                self.call(constructor, arguments, expr.span);
+                if *initialize_fields || !argument_names.is_empty() {
+                    let actuals: Vec<_> = arguments
+                        .iter()
+                        .map(|argument| self.expression(argument))
+                        .collect();
+                    self.invalidate_calls();
+                    if let Some(class) = &class {
+                        if *initialize_fields {
+                            if class.parent.is_some()
+                                || class.methods.iter().any(|m| m.name == "__construct")
+                            {
+                                self.error("field initialization requires a non-exception class without a constructor", expr.span);
+                            }
+                            for ((label, actual), argument) in
+                                argument_names.iter().zip(&actuals).zip(arguments)
+                            {
+                                let label = label.as_ref().expect("field label");
+                                if let Some(field) =
+                                    class.fields.iter().find(|f| f.binding.name == label.name)
+                                {
+                                    if let Some(annotation) = &field.annotation {
+                                        self.expect(
+                                            actual,
+                                            &Type::annotation(annotation, false),
+                                            argument.span,
+                                            "field initializer",
+                                        );
+                                    }
+                                } else {
+                                    self.error(format!("unknown field {}", label.name), label.span);
+                                }
+                            }
+                            for field in &class.fields {
+                                if field.default.is_none()
+                                    && !argument_names
+                                        .iter()
+                                        .flatten()
+                                        .any(|label| label.name == field.binding.name)
+                                {
+                                    self.error(
+                                        format!("missing required field {}", field.binding.name),
+                                        expr.span,
+                                    );
+                                }
+                            }
+                        } else if class.parent.is_some() {
+                            self.error(
+                                "exception construction requires positional arguments",
+                                expr.span,
+                            );
+                        } else if let Some(method) =
+                            class.methods.iter().find(|m| m.name == "__construct")
+                        {
+                            let mut supplied = HashSet::new();
+                            for (index, ((label, actual), argument)) in argument_names
+                                .iter()
+                                .zip(&actuals)
+                                .zip(arguments)
+                                .enumerate()
+                            {
+                                let position = label.as_ref().map_or(Some(index), |label| {
+                                    method
+                                        .parameters
+                                        .iter()
+                                        .position(|p| p.binding.name == label.name)
+                                });
+                                if let Some(position) =
+                                    position.filter(|position| *position < method.parameters.len())
+                                {
+                                    let parameter = &method.parameters[position];
+                                    if parameter.variadic {
+                                        self.error("named construction accepts only fixed constructor parameters", argument.span);
+                                    }
+                                    if !supplied.insert(position) {
+                                        self.error(
+                                            "constructor parameter supplied more than once",
+                                            argument.span,
+                                        );
+                                    }
+                                    if let Some(annotation) = &parameter.annotation {
+                                        self.expect(
+                                            actual,
+                                            &Type::annotation(annotation, false),
+                                            argument.span,
+                                            "constructor argument",
+                                        );
+                                    }
+                                } else {
+                                    self.error(
+                                        "unknown constructor argument",
+                                        label.as_ref().map_or(argument.span, |label| label.span),
+                                    );
+                                }
+                            }
+                            for (index, parameter) in method.parameters.iter().enumerate() {
+                                if !supplied.contains(&index)
+                                    && parameter.default.is_none()
+                                    && !parameter.variadic
+                                {
+                                    self.error(
+                                        format!(
+                                            "missing constructor argument {}",
+                                            parameter.binding.name
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                            }
+                        } else {
+                            self.error("class without constructor accepts no arguments", expr.span);
+                        }
+                    }
+                } else {
+                    self.call(constructor, arguments, expr.span);
+                }
+
                 Type::of(Kind::Object(
                     namespace
                         .as_ref()

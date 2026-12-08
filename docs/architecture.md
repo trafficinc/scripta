@@ -65,6 +65,16 @@ Private-field access carries a weak nominal class identity on method declaration
 and lexically created functions. Calls switch and restore this access context;
 native calls, required files and field defaults do not inherit caller privileges. Field reads and
 writes check the field's declaring owner before exposing or replacing values.
+Construction AST nodes box their metadata to keep ordinary expression size and
+recursive parser frames bounded. They retain argument labels separately from
+expression children.
+Named constructor calls validate and map fixed parameter positions before evaluating
+arguments in source order. The ordinary call binder consumes that map, evaluating
+omitted defaults in the same parameter scope; positional-only fast paths are not
+used for mapped calls. Braced initializers validate field shape and caller access,
+then populate ordinary field slots, skipping supplied fields' defaults. They grant
+no constructor privileges and reuse field annotation, payload, and scope checks.
+
 Readonly initialization additionally uses a weak receiver identity scoped only
 to the constructor call issued by `new`. Ordinary calls, includes and field/parameter defaults
 clear it; returning from a nested call restores it. Field storage presence tracks

@@ -70,6 +70,7 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         "switch.scripta",
         "functions.scripta",
         "interfaces.scripta",
+        "construction.scripta",
         "dynamic-members.scripta",
         "private-fields.scripta",
         "readonly-fields.scripta",
@@ -143,6 +144,10 @@ fn every_example_parses_and_simple_examples_run_without_external_runtimes() {
         (
             "exceptions.scripta",
             "MissingEmail: Email is required\nCannot create account\nCause: MissingEmail: Email is required\nValidation complete\n",
+        ),
+        (
+            "construction.scripta",
+            "Email: Welcome, Ada\nConstruction checks passed\n",
         ),
         (
             "interfaces.scripta",

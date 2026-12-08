@@ -476,3 +476,30 @@ fn equality_aliases_share_precedence_and_preserve_spans() {
         );
     }
 }
+
+#[test]
+fn construction_labels_braces_and_invalid_argument_mixtures() {
+    for source in [
+        "new User(name: 'Ada', age: 42)",
+        "new Models::User { name: 'Ada', age: 42, }",
+        "new User {}",
+        "new User(1, age: 42)",
+        "new User(...[1, 2])",
+    ] {
+        expression(source);
+    }
+    for source in [
+        "new User(name: 1, name: 2)",
+        "new User(name: 1, 2)",
+        "new User(...[1], age: 2)",
+        "new User { 1 }",
+        "new User { name: 1, name: 2 }",
+        "new User { ...[1] }",
+        "f(name: 1)",
+    ] {
+        assert!(
+            parse_expression(&scr_lexer::lex(source).unwrap()).is_err(),
+            "{source}"
+        );
+    }
+}

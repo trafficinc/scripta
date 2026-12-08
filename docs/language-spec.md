@@ -242,13 +242,15 @@ Identifiers represent constant or callable/native
 names and remain distinct from variables in the AST. Prefix operators accept
 any expression at their binding power. A call has an expression callee and zero
 or more comma-separated arguments; calls may chain, for example `$f()(1)`.
-Call argument lists do not accept trailing commas.
+Ordinary call argument lists do not accept trailing commas; constructor calls do.
 
 Qualified calls use `Identifier::name(arguments)`, for example
 `Process::run("git", ["status"])` or `Helpers::greet("Ada")`. The namespace must be
 a bare identifier naming a registered native module or a require alias, and the
 member must be followed by an argument list. Class construction uses
-`new Class(...)` or `new Alias::Class(...)`; instance members use `->`. Property members use identifier spelling, including keyword spellings after
+`new Class(...)` or `new Alias::Class(...)`, optionally with named constructor
+arguments. Constructor-free data classes also accept `new Class { field: value }`
+and its module-qualified form; instance members use `->`. Property members use identifier spelling, including keyword spellings after
 `->`. Dynamic members use a variable's string value (`$object->$name`) or a braced
 expression (`$object->{expression}`). Names are strict strings with exact lookup;
 they are not converted or parsed as source. The receiver is evaluated and checked
@@ -328,6 +330,10 @@ interface_declaration = "interface" identifier "{" { method_signature } "}"
 method_signature = "function" identifier "(" parameters ")" [ ":" type ] ";"
 field = [ "private" [ "readonly" ] | "readonly" [ "private" ] ] variable [ ":" type ] [ "=" expression ] ";"
 method = "function" identifier "(" parameters ")" [ ":" type ] block
+construction = "new" type ( "(" [ constructor_arguments ] ")" | "{" [ field_initializers ] "}" )
+constructor_arguments = constructor_argument { "," constructor_argument } [ "," ]
+constructor_argument = [ identifier ":" ] expression | "..." expression
+field_initializers = identifier ":" expression { "," identifier ":" expression } [ "," ]
 block = "{" { statement } "}"
 switch_case = "case" expression { "," expression } ":" { statement }
 switch_default = "default" ":" { statement }
@@ -1026,7 +1032,18 @@ interfaces use lexical identity, like classes.
 The non-executing checker additionally diagnoses definite entry-file contract
 mismatches; imported or otherwise unresolved contracts still require runtime checks.
 `new Name(...)` or `new Alias::Name(...)` creates an instance and invokes
-`__construct`. Fields are public unless declared `private`; methods remain public.
+`__construct`. Constructor arguments may name fixed parameters, with positional
+arguments first; duplicate/unknown names, spread mixed with names, and named
+exception construction are rejected. Supplied values evaluate in source order;
+omitted defaults run in parameter order. Names refer to the concrete constructor.
+`new Name { field: value }` directly initializes constructor-free non-exception
+classes. All fields without declaration defaults are required; supplied fields skip
+default evaluation. Names, required fields, and private access are checked before
+values execute. Supplied values run in source order, then omitted defaults in
+field order. Types, readonly initialization, object budgets, reference identity,
+and failed-assignment guarantees remain enforced. See
+[named construction and data initialization](objects.md#named-construction-and-data-initialization).
+Fields are public unless declared `private`; methods remain public.
 Private fields permit reads and writes only from their declaring class's methods
 and functions lexically created within them. Access uses nominal class identity,
 not the caller or receiver's spelling; same-class peer instances are accessible.
@@ -1039,8 +1056,10 @@ files do not inherit caller privileges; unaliased includes still share variable
 bindings. `check` does not certify private-field access.
 `readonly` fields are initialized by a declaration default (including null) or
 one successful direct assignment in their declaring constructor invoked by `new`,
-on its own receiver. Without a default they remain uninitialized, including
-untyped fields; construction need not initialize every field. Helpers, closures,
+on its own receiver, or directly by a braced field initializer. With ordinary
+parenthesized construction, fields without defaults may remain uninitialized,
+including untyped readonly fields; braced initialization requires every field
+without a default. Helpers, closures,
 callbacks, includes, defaults and explicit later `__construct` calls gain no
 initialization rights. These rights are restored across nested construction and
 errors, and are never captured by escaping functions. Inherited exception

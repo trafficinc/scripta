@@ -1171,11 +1171,7 @@ impl Runtime {
                 "spread is only valid inside lists, call arguments, or destructuring",
                 expr.span,
             ),
-            ExprKind::New {
-                namespace,
-                name,
-                arguments,
-            } => self.construct(namespace.as_deref(), name, arguments, expr.span, output),
+            ExprKind::New(construction) => self.construct(construction, expr.span, output),
             ExprKind::Assignment(target, op, rhs) => {
                 self.assignment(target, *op, rhs, true, output)
             }
@@ -1400,7 +1396,7 @@ impl Runtime {
         span: Span,
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
-        self.call_function_with_initialization(function, values, span, output, None)
+        self.call_function_with_initialization(function, values, span, output, None, None)
     }
 
     fn call_function_with_initialization(
@@ -1410,6 +1406,7 @@ impl Runtime {
         span: Span,
         output: &mut dyn ScriptOutput,
         initialization: Option<std::rc::Weak<dyn NativeObject>>,
+        positions: Option<&[Option<usize>]>,
     ) -> Result<Value> {
         let access = match function {
             Function::User { declaration, .. } => declaration.access_class.get().cloned().flatten(),
@@ -1418,7 +1415,7 @@ impl Runtime {
         let previous_access = std::mem::replace(&mut self.execution.member_access, access);
         let previous_initialization =
             std::mem::replace(&mut self.execution.readonly_initialization, initialization);
-        let result = self.call_function_inner(function, &mut values, span, output);
+        let result = self.call_function_inner(function, &mut values, span, output, positions);
         self.execution.member_access = previous_access;
         self.execution.readonly_initialization = previous_initialization;
         self.recycle_arguments(values);
@@ -1464,6 +1461,7 @@ impl Runtime {
         values: &mut Vec<Value>,
         span: Span,
         output: &mut dyn ScriptOutput,
+        positions: Option<&[Option<usize>]>,
     ) -> Result<Value> {
         self.enter_call_frame(function, span)?;
         let result = match function {
@@ -1539,7 +1537,9 @@ impl Runtime {
                 let required = declaration.required;
                 let variadic = declaration.variadic;
                 let maximum = declaration.parameters.len();
-                if values.len() < required || (!variadic && values.len() > maximum) {
+                if positions.is_none()
+                    && (values.len() < required || (!variadic && values.len() > maximum))
+                {
                     let expected = if variadic {
                         format!("at least {required} arguments")
                     } else if required != maximum {
@@ -1561,7 +1561,8 @@ impl Runtime {
                 }
                 let caller_source = self.execution.source.clone();
                 self.execution.source = source.clone();
-                let reuse_parameters = receiver.is_none()
+                let reuse_parameters = positions.is_none()
+                    && receiver.is_none()
                     && self.options.max_value_bytes.is_none()
                     && self.can_reuse_numeric_parameter_scope(declaration, values);
                 if reuse_parameters && self.options.max_scopes.is_none() {
@@ -1574,8 +1575,9 @@ impl Runtime {
                 // Only a warm cache selects the cheap storage path. This is a
                 // storage hint, not admission: receiver/argument/capture guards
                 // still run after the ordinary logical scope-limit check.
-                let method_scope_reuse =
-                    receiver.is_some() && self.options.max_value_bytes.is_none();
+                let method_scope_reuse = positions.is_none()
+                    && receiver.is_some()
+                    && self.options.max_value_bytes.is_none();
                 #[cfg(test)]
                 let method_scope_reuse = method_scope_reuse
                     && !self.disable_empty_method_scopes
@@ -1612,7 +1614,7 @@ impl Runtime {
                     if reuse_parameters {
                         self.numeric_parameter_scopes_reused += 1;
                     }
-                    if let Some(receiver) = receiver {
+                    if let Some(receiver) = receiver.as_ref().filter(|_| positions.is_none()) {
                         if let Some(result) = self.method_call(declaration, receiver, values) {
                             // A completed admission (including a returned error)
                             // proves no parameter bindings/captures were created.
@@ -1621,7 +1623,10 @@ impl Runtime {
                             return result;
                         }
                     }
-                    if receiver.is_none() && self.options.max_value_bytes.is_none() {
+                    if positions.is_none()
+                        && receiver.is_none()
+                        && self.options.max_value_bytes.is_none()
+                    {
                         if let Some(result) = self.numeric_call(declaration, values) {
                             return result;
                         }
@@ -1677,7 +1682,11 @@ impl Runtime {
                             self.validate_value(&value, 0, parameter.span)?;
                             value
                         } else {
-                            let value = if let Some(value) = values.get_mut(next_argument) {
+                            let position =
+                                positions.map_or(Some(next_argument), |positions| positions[index]);
+                            let value = if let Some(value) =
+                                position.and_then(|position| values.get_mut(position))
+                            {
                                 next_argument += 1;
                                 std::mem::replace(value, Value::Null)
                             } else {

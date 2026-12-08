@@ -1,0 +1,42 @@
+interface Notifier {
+    function send($message: string): string;
+}
+class EmailNotifier implements Notifier {
+    function send($message: string): string {
+        return "Email: " . $message;
+    }
+}
+class User {
+    readonly $name: string;
+    $tags: list = [];
+}
+class UserService {
+    private readonly $notifier: Notifier;
+    private readonly $greeting: string;
+    function __construct($notifier: Notifier, $greeting: string = "Welcome, ") {
+        $this->notifier = $notifier;
+        $this->greeting = $greeting;
+    }
+    function register($user: User): string {
+        return $this->notifier->send($this->greeting . $user->name);
+    }
+}
+$user = new User {
+    name: "Ada"
+};
+$service = new UserService(notifier: new EmailNotifier());
+$message = $service->register($user);
+if ($message !== "Email: Welcome, Ada") {
+    throw "Named constructor dependency was not used";
+}
+echo $message . "\n";
+$custom = new UserService(greeting: "Hello, ", notifier: new EmailNotifier());
+if ($custom->register($user) !== "Email: Hello, Ada") {
+    throw "Reordered constructor arguments were not bound by name";
+}
+try {
+    $user->name = "Grace";
+    throw "Readonly field was changed";
+} catch (PropertyError $error) {
+}
+echo "Construction checks passed\n";

@@ -1253,12 +1253,15 @@ impl Runtime {
 
     pub(super) fn construct(
         &mut self,
-        namespace: Option<&str>,
-        name: &str,
-        arguments: &[Expr],
+        construction: &scr_ast::Construction,
         span: Span,
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
+        let namespace = construction.namespace.as_deref();
+        let name = construction.name.as_str();
+        let arguments = construction.arguments.as_slice();
+        let argument_names = construction.argument_names.as_slice();
+        let initialize_fields = construction.initialize_fields;
         self.checkpoint(span)?;
         if self.execution.stack.len().saturating_sub(1)
             >= self.options.recursion_limit.min(MAX_RECURSION_LIMIT)
@@ -1278,7 +1281,136 @@ impl Runtime {
             ));
         }
         self.ensure_implementation(&class, span)?;
-        let arguments = self.evaluate_arguments(arguments, span, output)?;
+        if (initialize_fields || !argument_names.is_empty())
+            && argument_names.len() != arguments.len()
+        {
+            return self.fail("invalid construction argument metadata", span);
+        }
+        let mut labels = std::collections::HashSet::new();
+        for label in argument_names.iter().flatten() {
+            self.checkpoint(span)?;
+            if !labels.insert(label.name.as_str()) {
+                return Err(self.native_error(
+                    NativeError::type_error("duplicate argument or field name"),
+                    label.span,
+                ));
+            }
+        }
+        if initialize_fields && argument_names.iter().any(Option::is_none) {
+            return self.fail("field initialization requires field names", span);
+        }
+        let mut positions = None;
+        if initialize_fields {
+            if class.is_exception() || class.method_owner("__construct").is_some() {
+                return Err(self.native_error(
+                    NativeError::type_error(
+                        "field initialization requires a non-exception class without a constructor",
+                    ),
+                    span,
+                ));
+            }
+            for label in argument_names {
+                self.checkpoint(span)?;
+                let label = label.as_ref().expect("field label");
+                let Some(field) = class
+                    .declaration
+                    .fields
+                    .iter()
+                    .find(|f| f.binding.name == label.name)
+                else {
+                    return Err(self.native_error(
+                        NativeError::new("PropertyError", format!("unknown field {}", label.name)),
+                        label.span,
+                    ));
+                };
+                self.check_field_access(&class, field, label.span)?;
+            }
+            for field in &class.declaration.fields {
+                self.checkpoint(span)?;
+                if field.default.is_none()
+                    && !argument_names
+                        .iter()
+                        .flatten()
+                        .any(|label| label.name == field.binding.name)
+                {
+                    return Err(self.native_error(
+                        NativeError::new(
+                            "PropertyError",
+                            format!("missing required field {}", field.binding.name),
+                        ),
+                        span,
+                    ));
+                }
+            }
+        } else if !argument_names.is_empty() {
+            if class.is_exception() {
+                return Err(self.native_error(
+                    NativeError::type_error("exception construction requires positional arguments"),
+                    span,
+                ));
+            }
+            let constructor = class
+                .declaration
+                .methods
+                .iter()
+                .find(|m| m.name == "__construct")
+                .ok_or_else(|| {
+                    self.native_error(
+                        NativeError::type_error("class without constructor accepts no arguments"),
+                        span,
+                    )
+                })?;
+            let mut mapped = vec![None; constructor.parameters.len()];
+            for (index, label) in argument_names.iter().enumerate() {
+                self.checkpoint(span)?;
+                let position = if let Some(label) = label {
+                    constructor
+                        .parameters
+                        .iter()
+                        .position(|p| p.binding.name == label.name)
+                        .ok_or_else(|| {
+                            self.native_error(
+                                NativeError::type_error(format!(
+                                    "unknown constructor argument {}",
+                                    label.name
+                                )),
+                                label.span,
+                            )
+                        })?
+                } else {
+                    index
+                };
+                if position >= mapped.len() || constructor.parameters[position].variadic {
+                    return Err(self.native_error(
+                        NativeError::type_error(
+                            "named construction accepts only fixed constructor parameters",
+                        ),
+                        span,
+                    ));
+                }
+                if mapped[position].replace(index).is_some() {
+                    return Err(self.native_error(
+                        NativeError::type_error("constructor parameter supplied more than once"),
+                        span,
+                    ));
+                }
+            }
+            for (parameter, position) in constructor.parameters.iter().zip(&mapped) {
+                self.checkpoint(span)?;
+                if position.is_none() && parameter.default.is_none() && !parameter.variadic {
+                    return Err(self.native_error(
+                        NativeError::type_error(format!(
+                            "missing constructor argument {}",
+                            parameter.binding.name
+                        )),
+                        span,
+                    ));
+                }
+            }
+            positions = Some(mapped);
+        }
+        let mut arguments = self.evaluate_arguments(arguments, span, output)?;
+
         self.execution.stack.push(
             StackFrame {
                 function: format!("new {name}"),
@@ -1305,7 +1437,18 @@ impl Runtime {
                     self.environments.cursor.current = owner.environment;
                     self.execution.source = owner.source.clone();
                     self.checkpoint(span)?;
-                    let value = if let Some(default) = &field.default {
+                    let supplied = if initialize_fields {
+                        argument_names.iter().position(|label| {
+                            label
+                                .as_ref()
+                                .is_some_and(|label| label.name == field.binding.name)
+                        })
+                    } else {
+                        None
+                    };
+                    let value = if let Some(index) = supplied {
+                        Some(std::mem::replace(&mut arguments[index], Value::Null))
+                    } else if let Some(default) = &field.default {
                         Some(self.evaluate(default, output)?)
                     } else if field.annotation.is_none() && !field.readonly {
                         Some(Value::Null)
@@ -1313,7 +1456,15 @@ impl Runtime {
                         None
                     };
                     if let Some(value) = value {
-                        self.annotation(&field.annotation, &value, span, false)?;
+                        // Resolve the annotation in the declaring environment,
+                        // but attribute supplied values to the caller's source.
+                        let value_span = if let Some(index) = supplied {
+                            self.execution.source = previous_source.clone();
+                            construction.arguments[index].span
+                        } else {
+                            span
+                        };
+                        self.annotation(&field.annotation, &value, value_span, false)?;
                         let extra = self.field_measure::<false>(&value, 1, span)?.bytes
                             - std::mem::size_of::<Value>();
                         measured = measured.checked_add(extra).ok_or_else(|| {
@@ -1399,6 +1550,7 @@ impl Runtime {
                     span,
                     output,
                     Some(Rc::downgrade(&object)),
+                    positions.as_deref(),
                 )?;
                 if result != Value::Null {
                     return Err(self.native_error(
@@ -1406,7 +1558,7 @@ impl Runtime {
                         span,
                     ));
                 }
-            } else if !class.is_exception() && !arguments.is_empty() {
+            } else if !initialize_fields && !class.is_exception() && !arguments.is_empty() {
                 return Err(self.native_error(
                     NativeError::type_error("class without constructor accepts no arguments"),
                     span,

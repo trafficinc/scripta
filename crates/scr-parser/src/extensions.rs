@@ -202,11 +202,68 @@ impl Parser<'_> {
         } else {
             (None, first)
         };
-        Ok(ExprKind::New {
+        let initialize_fields = self.take(TokenKind::LeftBrace);
+        if !initialize_fields {
+            self.expect(TokenKind::LeftParen)?;
+        }
+        let end = if initialize_fields {
+            TokenKind::RightBrace
+        } else {
+            TokenKind::RightParen
+        };
+        let mut arguments = Vec::new();
+        let mut argument_names = Vec::new();
+        let mut names = std::collections::HashSet::new();
+        let mut named = false;
+        let mut spread = false;
+        while self.current().kind != end {
+            let label = if self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::Colon)
+            {
+                let span = self.current().span;
+                let name = self.member_name()?;
+                self.expect(TokenKind::Colon)?;
+                if !names.insert(name.clone()) {
+                    return Err(Diagnostic::new("duplicate argument or field name", span));
+                }
+                named = true;
+                Some(Binding { name, span })
+            } else {
+                if named || initialize_fields {
+                    return Err(Diagnostic::new(
+                        "expected a named argument or field",
+                        self.current().span,
+                    ));
+                }
+                None
+            };
+            let argument = self.collection_item()?;
+            spread |= matches!(argument.kind, ExprKind::Spread(_));
+            if spread && (named || initialize_fields) {
+                return Err(Diagnostic::new(
+                    "spread cannot be combined with named arguments or field initialization",
+                    argument.span,
+                ));
+            }
+            arguments.push(argument);
+            argument_names.push(label);
+            if !self.take(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(end)?;
+        if !named && !initialize_fields {
+            argument_names = Vec::new();
+        }
+        Ok(ExprKind::New(Box::new(scr_ast::Construction {
             namespace,
             name,
-            arguments: self.arguments()?,
-        })
+            arguments,
+            argument_names,
+            initialize_fields,
+        })))
     }
 
     pub(super) fn collection_item(&mut self) -> Result<Expr, Diagnostic> {
