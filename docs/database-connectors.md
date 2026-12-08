@@ -31,8 +31,8 @@ extension, for example a default build plus MySQL reports:
 
 ```text
 extensions: sqlite, mysql
-extension sqlite: version=0.2.1 capabilities=open,execute,query.assoc,close,transactions.sql
-extension mysql: version=0.2.1 capabilities=tls.verifyIdentity,prepare.native,parameters.positional,parameters.named,fetch.assoc,fetch.column,exec,rowCount,lastInsertId,transactions,transactions.state,errorInfo
+extension sqlite: version=0.3.0 capabilities=open,execute,query.assoc,close,transactions.sql
+extension mysql: version=0.3.0 capabilities=tls.verifyIdentity,prepare.native,parameters.positional,parameters.named,fetch.assoc,fetch.column,exec,rowCount,lastInsertId,transactions,transactions.state,errorInfo
 ```
 
 Versions identify the compiled connector API, not a live server or the underlying

@@ -497,13 +497,17 @@ HTTP workloads. Benchmark timings are observations, not CI performance threshold
 Runtime limits and redaction are documented in the
 [standard-library reference](standard-library.md#distribution-and-resource-behavior);
 collector roots and resource ownership are described in
-[architecture](architecture.md#execution-hot-paths-and-limits).
+[architecture](architecture.md#runtime-ownership).
 
 ## Release package outputs
 
 Release archives contain the interpreter, compatible command and legal notices;
 SQLite is compiled in. Runtime dependencies are checked natively before publication.
 Docs, examples, playground files and validation metadata stay outside the archive.
+Dependency notices include license files from crate roots and immediate
+`LICENSES`/`licenses` directories. Directory entries are flattened with a
+`LICENSES-` prefix, preserving their bytes; missing license texts still fail
+packaging and require reviewed supplemental notices.
 The archive builder writes `.package.json`, checksums and smoke records beside the
 archive for local verification. Smoke probes are generated in a temporary extracted
 directory, never shipped to users.

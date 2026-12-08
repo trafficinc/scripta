@@ -189,6 +189,47 @@ fn license_file(name: &str) -> bool {
             .iter()
             .any(|suffix| lower.ends_with(suffix))
 }
+fn dependency_notices(
+    directory: &Path,
+    prefix: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<usize> {
+    let mut notices = BTreeMap::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let filename = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type()?;
+        if kind.is_file() && license_file(&filename) {
+            if notices.insert(filename, fs::read(entry.path())?).is_some() {
+                return Err(fail("duplicate dependency notice filename"));
+            }
+        } else if kind.is_dir() && filename.eq_ignore_ascii_case("licenses") {
+            for license in fs::read_dir(entry.path())? {
+                let license = license?;
+                let filename = license.file_name().to_string_lossy().into_owned();
+                let lower = filename.to_ascii_lowercase();
+                if !license.file_type()?.is_file()
+                    || !(license_file(&filename)
+                        || lower.ends_with(".txt")
+                        || lower.ends_with(".md"))
+                {
+                    continue;
+                }
+                if notices
+                    .insert(format!("LICENSES-{filename}"), fs::read(license.path())?)
+                    .is_some()
+                {
+                    return Err(fail("duplicate dependency notice filename"));
+                }
+            }
+        }
+    }
+    let count = notices.len();
+    for (filename, bytes) in notices {
+        files.insert(format!("{prefix}/{filename}"), bytes);
+    }
+    Ok(count)
+}
 fn notices(
     files: &mut BTreeMap<String, Vec<u8>>,
     target: &str,
@@ -281,18 +322,8 @@ fn notices(
             .collect::<Vec<_>>()
             .join(", ");
         index.push_str(&format!("  Authors (as declared upstream): {authors}\n"));
-        let mut count = 0;
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let filename = entry.file_name().to_string_lossy().into_owned();
-            if entry.file_type()?.is_file() && license_file(&filename) {
-                files.insert(
-                    format!("third-party/{name}-{version}/{filename}"),
-                    fs::read(entry.path())?,
-                );
-                count += 1;
-            }
-        }
+        let mut count =
+            dependency_notices(directory, &format!("third-party/{name}-{version}"), files)?;
         if let Some(license) = package["license_file"].as_str() {
             let path = directory.join(license);
             files.insert(
@@ -924,6 +955,50 @@ fn smoke(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dependency_license_directories_preserve_bytes_in_runtime_archives() -> Result<()> {
+        for spelling in ["LICENSES", "licenses"] {
+            let directory = tempfile::tempdir()?;
+            let licenses = directory.path().join(spelling);
+            fs::create_dir(&licenses)?;
+            fs::write(directory.path().join("NOTICE"), b"upstream attribution\n")?;
+            fs::write(licenses.join("MIT.txt"), b"MIT license\r\nexact bytes\r\n")?;
+            fs::write(licenses.join("Apache-2.0.txt"), b"Apache license\n")?;
+            fs::write(licenses.join("metadata.json"), b"{}")?;
+            fs::create_dir(licenses.join("examples"))?;
+            fs::write(licenses.join("examples/demo.txt"), b"not a license")?;
+            let mut files = BTreeMap::new();
+            let prefix = "third-party/mail-fixture-1.0.0";
+            assert_eq!(dependency_notices(directory.path(), prefix, &mut files)?, 3);
+            assert_eq!(
+                files[&format!("{prefix}/LICENSES-MIT.txt")],
+                b"MIT license\r\nexact bytes\r\n"
+            );
+            assert_eq!(
+                files[&format!("{prefix}/LICENSES-Apache-2.0.txt")],
+                b"Apache license\n"
+            );
+            assert!(files.keys().all(|name| runtime_file(name, false)));
+            for windows in [false, true] {
+                let path = directory.path().join(if windows {
+                    "notices.zip"
+                } else {
+                    "notices.tar.gz"
+                });
+                fs::write(&path, archive(&files, "fixture", windows, 0)?)?;
+                assert_eq!(
+                    read_archive(&path)?,
+                    files
+                        .iter()
+                        .map(|(name, bytes)| (format!("fixture/{name}"), bytes.clone()))
+                        .collect()
+                );
+            }
+            fs::write(directory.path().join("LICENSES-MIT.txt"), b"conflict")?;
+            assert!(dependency_notices(directory.path(), prefix, &mut BTreeMap::new()).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn archive_output_is_deterministic_and_inventory_detects_corruption() -> Result<()> {
         for target in TARGETS.into_iter().chain(["aarch64-unknown-linux-gnu"]) {

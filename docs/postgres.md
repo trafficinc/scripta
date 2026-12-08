@@ -159,7 +159,7 @@ A package can require the compiled operations without requiring a live server:
 
 ```toml
 [extensions]
-pgsql = { version = "^0.2", capabilities = ["prepare.native", "dml.returning", "lastInsertId.sequence", "transactions.state"] }
+pgsql = { version = "^0.3", capabilities = ["prepare.native", "dml.returning", "lastInsertId.sequence", "transactions.state"] }
 ```
 
 ## Examples and native validation

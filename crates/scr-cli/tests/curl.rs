@@ -33,7 +33,15 @@ fn feature_registration_constants_discovery_and_package_requirements_agree() {
         );
     }
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("scripta.toml"), "[package]\nname='curl-check'\nversion='1.0.0'\nentry='main.scripta'\n[extensions]\ncurl={version='^0.2',capabilities=['easy','multi']}\n").unwrap();
+    std::fs::write(
+        directory.path().join("scripta.toml"),
+        concat!(
+            "[package]\nname='curl-check'\nversion='1.0.0'\nentry='main.scripta'\n[extensions]\ncurl={version='^",
+            env!("CARGO_PKG_VERSION"),
+            "',capabilities=['easy','multi']}\n"
+        ),
+    )
+    .unwrap();
     std::fs::write(
         directory.path().join("main.scripta"),
         "echo CURLOPT_TIMEOUT;",

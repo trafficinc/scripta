@@ -68,7 +68,7 @@ fn would_block_is_distinct_from_eof_and_poll_preserves_input_order_without_dupli
     let second = TcpStream::connect(address).unwrap();
     run(
         &mut runtime,
-        "$a=Socket::accept($server);$b=Socket::accept($server);",
+        "Socket::poll([$server],[],1000);$a=Socket::accept($server);Socket::poll([$server],[],1000);$b=Socket::accept($server);",
     )
     .unwrap();
     assert!(
@@ -278,13 +278,14 @@ fn refused_connections_release_quota_and_full_quota_does_not_dequeue_a_client() 
     run(&mut runtime, "$dummy=Stream::open($path);").unwrap();
     let mut peer = TcpStream::connect(address).unwrap();
     peer.write_all(b"q").unwrap();
+    run(&mut runtime, "Socket::poll([$server],[],1000);").unwrap();
     assert!(
         run(&mut runtime, "Socket::accept($server);")
             .unwrap_err()
             .message
             .contains("handle limit")
     );
-    run(&mut runtime,"Stream::close($dummy);$client=Socket::accept($server);Socket::poll([$client],[],1000);$data=Socket::read($client,1);").unwrap();
+    run(&mut runtime,"Stream::close($dummy);Socket::poll([$server],[],1000);$client=Socket::accept($server);Socket::poll([$client],[],1000);$data=Socket::read($client,1);").unwrap();
     assert_eq!(val(&runtime, "data"), Value::Bytes(b"q".to_vec().into()));
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = closed.local_addr().unwrap().port();
