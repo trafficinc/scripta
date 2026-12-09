@@ -136,7 +136,7 @@ class PublishBuildTests(unittest.TestCase):
     def test_parallel_build_requires_every_phase_and_native_package_job(self):
         self.api.jobs.pop()  # Historical publication job is absent from new builds.
         original = copy.deepcopy(self.api.jobs)
-        for platforms in (('Windows',), ('Windows', 'macOS')):
+        for platforms in (('Windows',), ('Windows', 'macOS'), ('Windows', 'macOS', 'Linux')):
             self.api.jobs = copy.deepcopy(original)
             self.api.jobs.extend(
                 {'name': platform + ' checks / ' + phase, 'status': 'completed', 'conclusion': 'success'}

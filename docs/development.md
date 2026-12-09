@@ -342,19 +342,19 @@ python3 -m unittest discover -s scripts -p 'test_scan_sensitive.py'
 
 ## Native candidate builds
 
-The manually dispatched **Build release candidate** workflow keeps Linux x86-64
-and macOS ARM64 native validation independent. macOS ARM64 and Windows Server
-2022 each run three parallel test jobs: debug (default, all features, minimal SQLite
-registration, formatting, Python tooling tests and Clippy), dist-default (default features and
-minimal SQLite registration), and dist-all-features. macOS and Windows test and
-packaging jobs have 120-minute timeouts; Linux retains a 60-minute timeout. Cold
-optimized test linking can still take considerable time on macOS and Windows.
-Parallel jobs reduce elapsed build time but can increase total runner minutes.
+The manually dispatched **Build release candidate** workflow runs independent
+native validation on Linux x86-64 (Ubuntu 22.04), macOS ARM64 (macOS 15), and
+Windows x86-64 (Windows Server 2022). Each platform runs three parallel test jobs:
+debug (default, all features, minimal SQLite registration, formatting, Python
+tooling tests and Clippy), dist-default (default features and minimal SQLite
+registration), and dist-all-features. All native test and packaging jobs have
+120-minute timeouts. Cold optimized test linking can still take considerable
+time. Parallel jobs reduce elapsed build time but can increase total runner minutes.
 
-macOS and Windows packaging each start only after their three test jobs pass.
+Each platform's packaging job starts only after its three test jobs pass.
 Each packaging job checks phase identity, revision, compiler, native target, epoch,
-required commands and test results against their logs. It copies the reports and logs into the native
-package evidence, then performs the usual standard SQLite-enabled build,
+required commands and test results against their logs. It copies the reports and
+logs into the native package evidence, then performs the usual standard SQLite-enabled build,
 dependency inspection, archive verification, extracted-package smoke, checksums
 and identical-input repack checks. Assembly still requires all three platforms;
 publication accepts both the complete parallel job set and successful historical

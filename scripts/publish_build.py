@@ -34,10 +34,12 @@ def successful_run(api, repository, run_id):
                            for phase in ('debug', 'dist-default', 'dist-all-features')}
     parallel_macos = parallel | {'macOS checks / ' + phase
                                  for phase in ('debug', 'dist-default', 'dist-all-features')}
+    parallel_linux = parallel_macos | {'Linux checks / ' + phase
+                                       for phase in ('debug', 'dist-default', 'dist-all-features')}
     # Successful build-only runs from previous workflows remain usable.
     items = jobs.get('jobs', [])
     names = {job.get('name') for job in items}
-    allowed = (original, original | {'Publish release downloads'}, parallel, parallel_macos)
+    allowed = (original, original | {'Publish release downloads'}, parallel, parallel_macos, parallel_linux)
     if names not in allowed:
         raise ValueError('All native jobs, required test phases and artifact assembly must have passed')
     expected = names

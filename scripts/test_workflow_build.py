@@ -83,15 +83,15 @@ class WorkflowBuildTests(unittest.TestCase):
         self.assertEqual(len(TARGETS), 3)
         self.assertEqual(set(targets), expected)
         self.assertEqual(targets.count('x86_64-pc-windows-msvc'), 2)
-        self.assertEqual(targets.count('x86_64-unknown-linux-gnu'), 1)
+        self.assertEqual(targets.count('x86_64-unknown-linux-gnu'), 2)
         self.assertEqual(targets.count('aarch64-apple-darwin'), 2)
 
     def test_parallel_phases_gate_packaging_and_assembly_without_changing_dispatch(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/native-validation.yml').read_text()
         sections = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
-        self.assertNotIn('needs:', sections['validate'])
-        self.assertIn('timeout-minutes: 60', sections['validate'])
-        for platform, runner in (('windows', 'windows-2022'), ('macos', 'macos-15')):
+        self.assertNotIn('validate', sections)
+        for platform, runner in (('linux', 'ubuntu-22.04'),
+                                 ('windows', 'windows-2022'), ('macos', 'macos-15')):
             with self.subTest(platform=platform):
                 checks = sections[platform + '-checks']
                 package = sections[platform + '-package']
@@ -107,7 +107,7 @@ class WorkflowBuildTests(unittest.TestCase):
                 for job in (checks, package):
                     self.assertIn('runs-on: ' + runner, job)
                     self.assertIn('timeout-minutes: 120', job)
-        self.assertIn('needs: [validate, windows-package, macos-package]', sections['assemble'])
+        self.assertIn('needs: [linux-package, windows-package, macos-package]', sections['assemble'])
         cache_conditions = re.findall(r'^        if: (.*steps.cargo-cache.*)$', workflow, re.M)
         self.assertEqual(len(cache_conditions), 3)
         for condition in cache_conditions:
