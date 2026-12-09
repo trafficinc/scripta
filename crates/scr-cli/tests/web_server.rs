@@ -527,7 +527,7 @@ Session::start();
 if ($r->path === "/rotate") {Session::regenerate();}
 if ($r->path === "/destroy") {Session::destroy();echo "destroyed";exit 0;}
 if ($r->path === "/error") {Session::set("count",999);echo $missing;}
-if ($r->path === "/slow") {Session::set("count",999);Date::sleep(5000);}
+if ($r->path === "/slow") {Session::set("count",999);while (true) {Date::sleep(1000);}}
 if ($r->path === "/increment") {$n=Session::get("count",0);Date::sleep(25);Session::set("count",$n+1);}
 Web::header("Content-Type","application/json");echo Json::encode(["count"=>Session::get("count",0),"pid"=>Process::currentId()]);
 "#;
@@ -584,16 +584,18 @@ fn cookie_and_session_requests_share_data_across_workers_and_revoke_rotated_ids(
 }
 #[test]
 fn session_worker_timeout_rolls_back_data_and_releases_file_locks() {
-    let server = Server::start(SESSION_APP, &["--timeout-ms", "750"]);
+    // Allow ordinary session I/O and replacement-worker startup under CI load.
+    // /slow never finishes, so it must still hit the supervisor's deadline.
+    let server = Server::start(SESSION_APP, &["--timeout-ms", "5000"]);
     let first = server.session_request("/increment", None);
-    assert_eq!(first.0, 200);
+    assert_eq!(first.0, 200, "{}", String::from_utf8_lossy(&first.2));
     let id = response_session_id(&first.1);
     assert_eq!(server.session_request("/error", Some(&id)).0, 500);
     let error = server.session_request("/slow", Some(&id));
     assert_eq!(error.0, 504);
     assert!(!error.1.to_lowercase().contains("set-cookie"));
     let next = server.session_request("/increment", Some(&id));
-    assert_eq!(next.0, 200);
+    assert_eq!(next.0, 200, "{}", String::from_utf8_lossy(&next.2));
     let json: serde_json::Value = serde_json::from_slice(&next.2).unwrap();
     assert_eq!(json["count"], 2);
     assert_eq!(response_session_id(&next.1), id);
