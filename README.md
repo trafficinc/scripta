@@ -39,12 +39,15 @@ Local scripts need no Python, Node.js, PHP, Docker, Rust, or separate compilatio
 
 ### Why Scripta?
 
-Scripta bridges the gap between shell scripts that become difficult to maintain and general-purpose languages that can feel excessive for straightforward automation.
+PHP-inspired syntax. A standalone Rust executable. Linux server automation independent of your web stack.
 
-- **Simple setup:** one interpreter executable runs your scripts, with no separate language runtime to install or per-script compilation step.
-- **Useful tools built in:** work with files, commands, HTTP APIs, JSON, and SQLite. Standard release packages include SQLite without a separate database server or library installation.
-- **Predictable type rules:** strict runtime operations and explicit conversions help catch incompatible values; optional function annotations check arguments and return values at runtime.
-- **An integrated workflow:** format scripts, run native Scripta tests, and check syntax with the same executable. Errors include source locations and runtime stack traces.
+Scripta is built for developers who enjoy PHP’s familiar syntax and want a dedicated, self-contained tool for server maintenance, scheduled jobs, monitoring, and API integrations. Your automation has its own interpreter, separate from your website’s runtime and the operating system’s managed Python installation.
+
+- **Upgrade on your schedule:** updating PHP or Node.js for a website does not replace your Scripta executable. Deploy and update your automation interpreter independently, reducing the changes your maintenance scripts need to track.
+- **Everyday tools included:** HTTP clients, JSON, SQLite, regex, filesystem operations, and process execution are built in. These tasks need no pip environment, Composer dependencies, or npm packages.
+- **Practical safeguards by default:** process calls pass arguments literally, with shell execution available explicitly. Default execution timeouts and bounded output capture help keep stalled commands and excessive output under control.
+- **Simple deployment:** copy the appropriate platform executable and your .scripta files to a compatible server. No PHP, Python, Node.js, Rust toolchain, or separate language runtime is required. Platform system libraries and any external programs your scripts invoke are still needed.
+- **Independent maintenance tools:** configure and restrict your web runtime without tying maintenance scripts to its CLI or settings. If the web runtime fails, Scripta can continue monitoring and running recovery tasks while the operating system and required services remain available.
 - **Multiple platforms:** prebuilt packages target Linux x86-64, Windows x86-64,
   and Apple Silicon macOS. Linux ARM64 is available from source. See
   [compatibility](docs/compatibility.md) for architectures and OS baselines.
@@ -290,12 +293,12 @@ cargo --version
 ```
 
 2. Install the Windows C++ build tools
-   
+
 Scripta needs the Microsoft Visual C++ compiler and Windows SDK.
 
 Download and install:
 
-Visual Studio Build Tools 
+Visual Studio Build Tools
 
 In the installer:
 
