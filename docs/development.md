@@ -497,6 +497,21 @@ supported. Targeted malformed cases include 10,000-level nesting and operator
 chains. These checks run as part of the Cargo test suite; they improve robustness
 without claiming exhaustive proof over all resource inputs.
 
+## Coverage-guided fuzzing
+
+The standalone [fuzz package](../fuzz/README.md) adds a cargo-fuzz `lexer_parser`
+target alongside the existing Proptest checks. It exercises UTF-8 lexing,
+recovering program parsing, expression parsing, and truncated token streams with
+span/position invariants. It never executes scripts or registers host capabilities.
+The package has its own dependency graph and lockfile; libFuzzer is not linked
+into normal interpreter or release builds.
+
+Follow the fuzz README for nightly/C++ setup, bounded runs, seed replay, artifact
+reproduction, and adding regressions. Track reviewed inputs in `fuzz/seeds/`;
+generated corpus, artifacts, coverage, and build outputs stay ignored. Use the
+native target and macOS deployment setting from this guide. Fuzz validation on
+one host does not establish release support for other platforms.
+
 
 Library unit fixtures that spawn child processes share the test-only
 `DESCRIPTOR_LIFECYCLE_TEST` guard with descriptor-close/lock probes. A forked

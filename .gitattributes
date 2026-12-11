@@ -30,3 +30,6 @@ LICENSE text eol=lf
 
 # Preserve exact upstream license/provenance bytes checked by SHA-256.
 release-notices/** -text
+
+# Fuzz inputs include intentional CRLF, BOM, and invalid UTF-8 bytes.
+fuzz/seeds/** -text

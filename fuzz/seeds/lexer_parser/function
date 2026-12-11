@@ -1,0 +1,1 @@
+function twice($x: int): int { return $x * 2; } $value = twice(21);

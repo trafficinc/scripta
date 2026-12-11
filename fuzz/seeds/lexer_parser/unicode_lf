@@ -1,0 +1,3 @@
+﻿#!/usr/bin/env scripta
+echo "é🦀世界";
+$x = "a\n";

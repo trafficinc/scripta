@@ -1,0 +1,32 @@
+[package]
+name = "scripta-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Keep libFuzzer and its lockfile separate from interpreter/release dependencies.
+[workspace]
+members = ["."]
+resolver = "3"
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+scr-ast = { path = "../crates/scr-ast" }
+scr-diagnostics = { path = "../crates/scr-diagnostics" }
+scr-lexer = { path = "../crates/scr-lexer" }
+scr-parser = { path = "../crates/scr-parser" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "lexer_parser"
+path = "fuzz_targets/lexer_parser.rs"
+test = false
+doc = false
+bench = false
