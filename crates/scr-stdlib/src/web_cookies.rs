@@ -179,8 +179,8 @@ fn options(value: Option<&Value>) -> NativeResult<Options> {
             "cookie path must be an ASCII absolute path without controls or semicolons",
         ));
     }
-    if let Some(domain) = &options.domain {
-        if domain.len() > 253
+    if let Some(domain) = &options.domain
+        && (domain.len() > 253
             || domain.is_empty()
             || !domain.split('.').all(|label| {
                 !label.is_empty()
@@ -190,10 +190,9 @@ fn options(value: Option<&Value>) -> NativeResult<Options> {
                     && label
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return Err(failure("invalid cookie domain"));
-        }
+            }))
+    {
+        return Err(failure("invalid cookie domain"));
     }
     if options.same_site == "None" && !options.secure {
         return Err(failure("SameSite=None requires Secure"));
@@ -228,12 +227,13 @@ fn render(name: &str, value: &str, options: &Options, delete: bool) -> NativeRes
             result.push_str(&format!("; Max-Age={age}"));
         }
         if let Some(expires) = options.expires {
-            let date = chrono::DateTime::<chrono::Utc>::from_timestamp(expires, 0)
-                .ok_or_else(|| failure("invalid cookie expiry"))?;
-            result.push_str(&format!(
-                "; Expires={}",
-                date.format("%a, %d %b %Y %H:%M:%S GMT")
-            ));
+            let date =
+                crate::date::timestamp(expires).map_err(|_| failure("invalid cookie expiry"))?;
+            let mut expiry = String::new();
+            crate::date_format::write(&mut expiry, date, "UTC", "%a, %d %b %Y %H:%M:%S GMT")
+                .map_err(|_| failure("invalid cookie expiry"))?;
+            result.push_str("; Expires=");
+            result.push_str(&expiry);
         }
     }
     if options.secure {

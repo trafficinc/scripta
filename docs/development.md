@@ -19,7 +19,7 @@ with fmt/check/run under its explicit fixture INI. These checks do not establish
 native release support.
 
 Use the pinned toolchain selected in `rust-toolchain.toml`. All crates inherit
-edition 2024 and a minimum Rust version of 1.85. From the workspace root:
+edition 2024 and a minimum Rust version of 1.89. From the workspace root:
 
 ```sh
 cargo fmt --all
@@ -295,6 +295,30 @@ Run the disposable-repository safety tests with:
 python3 -B -m unittest discover -s scripts -p 'test_clean_local.py'
 ```
 
+## Dependency security checks
+
+Install `cargo-audit` outside the repository and audit the locked dependency graph:
+
+```sh
+cargo install cargo-audit --locked
+cargo audit
+```
+
+Audit findings include optional backends and development dependencies. Trace an
+affected package with `cargo tree --workspace --all-features -i PACKAGE` and inspect
+enabled features before assessing exposure. Update the introducing dependency and
+intentional version pins as needed, retain the minimum compiler requirement, and
+run focused tests followed by the full dependency-change checks above. Reaudit the
+final lockfile; a successful compilation does not establish that advisories are fixed.
+
+Review informational warnings too, without blanket ignores. Calendar primitives
+and RFC date parsing use the maintained time crate; Jiff supplies bundled timezone
+rules. The language's strftime adapter retains its established directives and UTC
+range, checked against frozen outputs in tests/fixtures/date-format-compatibility.json.
+MySQL uses native-tls with certificate and hostname verification, avoiding the
+unmaintained PEM parser in its Rustls feature. SMTP and PostgreSQL continue to use
+rustls-pki-types through Rustls. Dependency changes must preserve these checks.
+
 ## Local secrets and personal information scan
 
 Install [Gitleaks](https://github.com/gitleaks/gitleaks) outside this repository
@@ -547,15 +571,16 @@ cargo test -p scr-cli --test web_server mail_snapshot --locked --target TARGET
 Keep name filters separate from other integration targets: a `mail` name filter
 can select zero tests in configuration/mail_smtp. For cross-crate/dependency work,
 follow with full default and all-feature workspace tests sequentially, formatting
-and all-target/all-feature Clippy. Check Rust 1.85 too: dependency metadata alone
+and all-target/all-feature Clippy. Check Rust 1.89 too: dependency metadata alone
 has not reliably rejected newer syntax in upstream SMTP releases.
 
-mail-builder 0.4.4 and mail-send 0.5.0 are pinned to preserve Rust 1.85. The latter's
-smtp-proto dependency is explicitly constrained to 0.1.6 for the same reason;
-newer SMTP releases use let chains/new library APIs. Authentication, DKIM, pooling
+mail-builder 0.4.4, mail-send 0.5.0 and smtp-proto 0.1.6 retain the tested
+SMTP protocol behavior. The workspace minimum is Rust 1.89 to support patched
+DNS, archive and SQLite dependencies. Authentication, DKIM, pooling
 and builder features on mail-send are disabled. mail-builder writes incrementally
 through std::io::Write, allowing actual encoding cancellation and bounds. TLS uses
-existing Rustls/ring plus Tokio-Rustls, PEM parsing and WebPKI roots. Hickory provides
+existing Rustls/ring plus Tokio-Rustls, rustls-pki-types PEM parsing and WebPKI roots.
+Hickory provides
 cancellable DNS rather than a detached blocking resolver; email_address validates
 bare addresses. mailparse is test-only independent MIME verification. Existing
 third-party pins are retained. Future upgrades must rerun SMTP correctness, TLS,

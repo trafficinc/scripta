@@ -22,24 +22,21 @@ pub(super) fn validate_collection(value: &Value) -> Result<(), String> {
                 && entries.last().is_some_and(|(_, value)| {
                     matches!(value, Value::Null | Value::Bool(_) | Value::Int(_))
                 })
+                && let Some(result) = scan(entries)
             {
-                if let Some(result) = scan(entries) {
-                    return result;
-                }
+                return result;
             }
-        } else if let Value::List(values) = value {
-            if values.len() >= 32
-                && values.first().is_some_and(|value| {
-                    matches!(value, Value::Null | Value::Bool(_) | Value::Int(_))
-                })
-                && values.last().is_some_and(|value| {
-                    matches!(value, Value::Null | Value::Bool(_) | Value::Int(_))
-                })
-            {
-                if let Some(result) = scan_list(values) {
-                    return result;
-                }
-            }
+        } else if let Value::List(values) = value
+            && values.len() >= 32
+            && values
+                .first()
+                .is_some_and(|value| matches!(value, Value::Null | Value::Bool(_) | Value::Int(_)))
+            && values
+                .last()
+                .is_some_and(|value| matches!(value, Value::Null | Value::Bool(_) | Value::Int(_)))
+            && let Some(result) = scan_list(values)
+        {
+            return result;
         }
     }
     value.measure(0, None).map(|_| ())

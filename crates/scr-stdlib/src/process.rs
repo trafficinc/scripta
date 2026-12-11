@@ -452,11 +452,11 @@ impl StdChildWrapper for SetupChild {
 }
 impl Drop for SetupChild {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            if child.inner_mut().try_wait().ok().flatten().is_none() {
-                let _ = child.inner_mut().kill();
-                let _ = child.inner_mut().wait();
-            }
+        if let Some(child) = &mut self.0
+            && child.inner_mut().try_wait().ok().flatten().is_none()
+        {
+            let _ = child.inner_mut().kill();
+            let _ = child.inner_mut().wait();
         }
     }
 }
@@ -484,10 +484,10 @@ impl ChildGuard {
         let status = match status {
             Some(status) => status,
             None => {
-                if let Err(error) = child.inner_mut().kill() {
-                    if child.inner_mut().try_wait().map_err(os_error)?.is_none() {
-                        return Err(os_error(error));
-                    }
+                if let Err(error) = child.inner_mut().kill()
+                    && child.inner_mut().try_wait().map_err(os_error)?.is_none()
+                {
+                    return Err(os_error(error));
                 }
                 child.inner_mut().wait().map_err(os_error)?
             }
@@ -835,11 +835,11 @@ fn launch(
                     start,
                 );
                 drop(writer);
-                if let Ok(outcome) = &mut result {
-                    if let Some(outcome) = Arc::get_mut(outcome) {
-                        outcome.duration_ms =
-                            i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-                    }
+                if let Ok(outcome) = &mut result
+                    && let Some(outcome) = Arc::get_mut(outcome)
+                {
+                    outcome.duration_ms =
+                        i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
                 }
                 result
             }))
@@ -987,11 +987,10 @@ pub fn register(runtime: &mut Runtime, config: ProcessConfig) -> NativeResult<()
                     }
                     match method {
                         "wait" => {
-                            if let Some(io) = &handle.io {
-                                if !io.input.is_closed()? && handle.snapshot()?.is_none() {
+                            if let Some(io) = &handle.io
+                                && !io.input.is_closed()? && handle.snapshot()?.is_none() {
                                     return Err(NativeError::new("ProcessError", "close interactive stdin before waiting; use Process::poll while coordinating I/O"));
                                 }
-                            }
                             handle.wait(context)
                         },
                         "kill" => {

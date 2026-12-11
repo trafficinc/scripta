@@ -12,7 +12,7 @@ fn encoding() -> NativeError {
     NativeError::new("EncodingError", "invalid percent escape or decoded UTF-8")
 }
 fn checkpoint(context: &RuntimeContext<'_>, index: usize) -> NativeResult<()> {
-    if index % 1024 == 0 {
+    if index.is_multiple_of(1024) {
         context.check_cancelled()?;
     }
     Ok(())

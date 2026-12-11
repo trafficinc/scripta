@@ -124,7 +124,7 @@ impl NativeObject for Switching {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         let calls = self.calls.get();
         self.calls.set(calls + 1);
-        if calls % 2 == 0 {
+        if calls.is_multiple_of(2) {
             self.first.as_any()
         } else {
             self.second.as_any()

@@ -640,12 +640,11 @@ impl Worker {
             Err(error) => {
                 if matches!(error.kind.as_str(), "Interrupted" | "DbTimeoutError") {
                     self.break_connection();
-                } else if self.active == Some(id) {
-                    if let Err(cleanup) = self.close_cursor(context, id) {
-                        if cleanup.kind == "Interrupted" {
-                            return Err(cleanup);
-                        }
-                    }
+                } else if self.active == Some(id)
+                    && let Err(cleanup) = self.close_cursor(context, id)
+                    && cleanup.kind == "Interrupted"
+                {
+                    return Err(cleanup);
                 }
                 self.active = None;
                 self.result_bytes = 0;

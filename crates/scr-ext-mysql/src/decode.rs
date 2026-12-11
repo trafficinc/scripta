@@ -188,7 +188,10 @@ fn fraction_size(precision: u8) -> usize {
 }
 fn precision(column: &Column, micro: u32) -> NativeResult<u8> {
     let precision = column.decimals();
-    if precision > 6 || micro >= 1_000_000 || micro % 10_u32.pow(u32::from(6 - precision)) != 0 {
+    if precision > 6
+        || micro >= 1_000_000
+        || !micro.is_multiple_of(10_u32.pow(u32::from(6 - precision)))
+    {
         return Err(kind("invalid MySQL temporal precision"));
     }
     Ok(precision)

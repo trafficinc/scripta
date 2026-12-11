@@ -248,13 +248,13 @@ impl Runtime {
     pub fn check_program(&self, program: &Program) -> Vec<Diagnostic> {
         let mut root = Scope::default();
         for (name, value) in &self.environments.scope(0).functions {
-            if let Value::Callable(callable) = value {
-                if let Function::Native { function, .. } = callable.0.as_ref() {
-                    root.functions.insert(
-                        name.clone(),
-                        Type::callable(Signature::native(function.signature())),
-                    );
-                }
+            if let Value::Callable(callable) = value
+                && let Function::Native { function, .. } = callable.0.as_ref()
+            {
+                root.functions.insert(
+                    name.clone(),
+                    Type::callable(Signature::native(function.signature())),
+                );
             }
         }
         let mut checker = Checker {
@@ -1340,13 +1340,13 @@ impl Checker {
         let mut values = Vec::new();
         for argument in arguments {
             if let ExprKind::Spread(inner) = &argument.kind {
-                if let ExprKind::List(items) = &inner.kind {
-                    if !items.iter().any(|e| matches!(e.kind, ExprKind::Spread(_))) {
-                        for item in items {
-                            values.push((self.expression(item), item.span));
-                        }
-                        continue;
+                if let ExprKind::List(items) = &inner.kind
+                    && !items.iter().any(|e| matches!(e.kind, ExprKind::Spread(_)))
+                {
+                    for item in items {
+                        values.push((self.expression(item), item.span));
                     }
+                    continue;
                 }
                 unpacked = true;
             }
@@ -1435,10 +1435,10 @@ impl Checker {
     }
 
     fn member_type(&self, ty: &Type, name: &str) -> Type {
-        if let Some(class) = self.type_class(ty) {
-            if let Some(method) = class.methods.iter().find(|method| method.name == name) {
-                return Type::callable(Signature::script(method));
-            }
+        if let Some(class) = self.type_class(ty)
+            && let Some(method) = class.methods.iter().find(|method| method.name == name)
+        {
+            return Type::callable(Signature::script(method));
         }
         if let Some(signature) = self.interface_method(ty, name) {
             return Type::callable(signature);
@@ -1462,10 +1462,10 @@ impl Checker {
         visit_statement(
             statement,
             &mut |expr| {
-                if let ExprKind::Assignment(target, _, _) = &expr.kind {
-                    if let ExprKind::Variable(name) = &ungroup(target).kind {
-                        names.insert(name.clone());
-                    }
+                if let ExprKind::Assignment(target, _, _) = &expr.kind
+                    && let ExprKind::Variable(name) = &ungroup(target).kind
+                {
+                    names.insert(name.clone());
                 }
             },
             false,
@@ -1482,10 +1482,10 @@ impl Checker {
     fn collect_captures(&mut self, statement: &Statement) {
         let names = &mut self.captured_writes;
         let mut collect = |expr: &Expr| {
-            if let ExprKind::Assignment(target, _, _) = &expr.kind {
-                if let ExprKind::Variable(name) = &ungroup(target).kind {
-                    names.insert(name.clone());
-                }
+            if let ExprKind::Assignment(target, _, _) = &expr.kind
+                && let ExprKind::Variable(name) = &ungroup(target).kind
+            {
+                names.insert(name.clone());
             }
         };
         statement.visit_expressions(|expr| {

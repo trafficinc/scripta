@@ -323,13 +323,13 @@ fn copy(context: &RuntimeContext<'_>, source: &Path, destination: &Path) -> Nati
     })();
     drop(output);
     if let Err(error) = result {
-        if let Err(cleanup) = fs::remove_file(destination) {
-            if cleanup.kind() != io::ErrorKind::NotFound {
-                return Err(NativeError::new(
-                    error.kind,
-                    format!("{}; cleanup failed: {cleanup}", error.message),
-                ));
-            }
+        if let Err(cleanup) = fs::remove_file(destination)
+            && cleanup.kind() != io::ErrorKind::NotFound
+        {
+            return Err(NativeError::new(
+                error.kind,
+                format!("{}; cleanup failed: {cleanup}", error.message),
+            ));
         }
         return Err(error);
     }

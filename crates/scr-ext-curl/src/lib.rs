@@ -227,10 +227,10 @@ impl Easy {
     }
     fn close(&self) {
         let member = std::mem::take(&mut *self.member.borrow_mut()).upgrade();
-        if let Some(member) = member {
-            if let Some(driver) = member.driver.borrow_mut().as_mut() {
-                driver.remove(self);
-            }
+        if let Some(member) = member
+            && let Some(driver) = member.driver.borrow_mut().as_mut()
+        {
+            driver.remove(self);
         }
         self.closed.set(true);
         self.response.borrow_mut().clear();

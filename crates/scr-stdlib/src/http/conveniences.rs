@@ -171,10 +171,10 @@ pub(super) fn send(
             for (key, value) in &headers {
                 request = request.header(key, value);
             }
-            if let Some(jar) = jar {
-                if let Some(cookie) = jar.header(context, &url)? {
-                    request = request.header(http::header::COOKIE, cookie);
-                }
+            if let Some(jar) = jar
+                && let Some(cookie) = jar.header(context, &url)?
+            {
+                request = request.header(http::header::COOKIE, cookie);
             }
             let request = request
                 .body(body.as_ref())
@@ -249,12 +249,12 @@ pub(super) fn send(
             }
             if attempt < max_retries && matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
                 let retry = options.retry.as_ref().unwrap();
-                if let Some(delay) = retry.delay(attempt, response.headers()) {
-                    if delay < remaining(context, deadline)? {
-                        discard(context, &mut response, options.limit, deadline)?;
-                        wait(context, deadline, delay)?;
-                        break;
-                    }
+                if let Some(delay) = retry.delay(attempt, response.headers())
+                    && delay < remaining(context, deadline)?
+                {
+                    discard(context, &mut response, options.limit, deadline)?;
+                    wait(context, deadline, delay)?;
+                    break;
                 }
             }
             return Ok(response);

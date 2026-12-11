@@ -183,21 +183,21 @@ impl Runtime {
                     alias.span,
                 ));
             }
-            if let Some(existing) = self.environments.find_alias(&alias.name) {
-                if existing.path != result {
-                    return Err(self.native_error(
-                        NativeError::new(
-                            "ModuleAliasError",
-                            format!(
-                                "alias {} is already bound to {}; cannot bind {}",
-                                alias.name,
-                                existing.path.display(),
-                                result.display()
-                            ),
+            if let Some(existing) = self.environments.find_alias(&alias.name)
+                && existing.path != result
+            {
+                return Err(self.native_error(
+                    NativeError::new(
+                        "ModuleAliasError",
+                        format!(
+                            "alias {} is already bound to {}; cannot bind {}",
+                            alias.name,
+                            existing.path.display(),
+                            result.display()
                         ),
-                        alias.span,
-                    ));
-                }
+                    ),
+                    alias.span,
+                ));
             }
         }
         if self.execution.active_modules.contains(&result) {

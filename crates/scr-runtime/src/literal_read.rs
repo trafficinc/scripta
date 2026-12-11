@@ -50,16 +50,14 @@ impl Runtime {
             let (scope, _, value) = self.environments.resolve_variable(name).ok_or_else(|| {
                 Signal::Error(self.error(format!("undefined variable ${name}"), base.span))
             })?;
-            if let Value::Map(entries) = value {
-                if crate::map_index::eligible_size(entries.len()) {
-                    if let Some(position) = self
-                        .map_indexes
-                        .borrow_mut()
-                        .position_key(scope, name, entries, key, true)
-                    {
-                        return Ok(entries[position].1.clone());
-                    }
-                }
+            if let Value::Map(entries) = value
+                && crate::map_index::eligible_size(entries.len())
+                && let Some(position) = self
+                    .map_indexes
+                    .borrow_mut()
+                    .position_key(scope, name, entries, key, true)
+            {
+                return Ok(entries[position].1.clone());
             }
             self.operation(ops::index_ref_key(value, key), span)
                 .cloned()
@@ -98,16 +96,14 @@ impl Runtime {
             self.variable_key_reads_executed += 1;
         }
         Some((|| {
-            if let Value::Map(entries) = value {
-                if crate::map_index::eligible_size(entries.len()) {
-                    if let Some(position) = self
-                        .map_indexes
-                        .borrow_mut()
-                        .position_key(scope, name, entries, key, true)
-                    {
-                        return Ok(entries[position].1.clone());
-                    }
-                }
+            if let Value::Map(entries) = value
+                && crate::map_index::eligible_size(entries.len())
+                && let Some(position) = self
+                    .map_indexes
+                    .borrow_mut()
+                    .position_key(scope, name, entries, key, true)
+            {
+                return Ok(entries[position].1.clone());
             }
             self.operation(ops::index_ref_key(value, key), span)
                 .cloned()

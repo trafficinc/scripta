@@ -17,36 +17,36 @@ fn scope(statements: &[Statement], errors: &mut Vec<Diagnostic>) {
             StatementKind::Interface(interface) => Some(&interface.name),
             _ => None,
         };
-        if let Some(name) = type_name {
-            if !classes.insert(&name.name) {
-                errors.push(
-                    Diagnostic::new("duplicate class or interface declaration", name.span)
-                        .with_code("E0301"),
-                );
-            }
-        }
-        if let StatementKind::Function(function) = &statement.kind {
-            if !names.insert(&function.name) || constants.contains(&function.name) {
-                errors.push(
-                    Diagnostic::new(
-                        format!("duplicate function declaration {}", function.name),
-                        function.name_span,
-                    )
-                    .with_code("E0301")
-                    .with_help("rename or remove the duplicate function in this scope"),
-                );
-            }
-        }
-        if let StatementKind::Const { name, .. } = &statement.kind {
-            if !constants.insert(&name.name) || names.contains(&name.name) {
-                errors.push(
-                    Diagnostic::new(
-                        format!("duplicate constant or function declaration {}", name.name),
-                        name.span,
-                    )
+        if let Some(name) = type_name
+            && !classes.insert(&name.name)
+        {
+            errors.push(
+                Diagnostic::new("duplicate class or interface declaration", name.span)
                     .with_code("E0301"),
-                );
-            }
+            );
+        }
+        if let StatementKind::Function(function) = &statement.kind
+            && (!names.insert(&function.name) || constants.contains(&function.name))
+        {
+            errors.push(
+                Diagnostic::new(
+                    format!("duplicate function declaration {}", function.name),
+                    function.name_span,
+                )
+                .with_code("E0301")
+                .with_help("rename or remove the duplicate function in this scope"),
+            );
+        }
+        if let StatementKind::Const { name, .. } = &statement.kind
+            && (!constants.insert(&name.name) || names.contains(&name.name))
+        {
+            errors.push(
+                Diagnostic::new(
+                    format!("duplicate constant or function declaration {}", name.name),
+                    name.span,
+                )
+                .with_code("E0301"),
+            );
         }
         nested(statement, errors);
     }

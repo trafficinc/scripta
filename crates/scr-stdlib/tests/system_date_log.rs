@@ -116,6 +116,41 @@ fn dates_use_unix_seconds_utc_and_explicit_offsets() {
 }
 
 #[test]
+fn rfc3339_parsing_preserves_the_accepted_grammar_and_failed_destinations() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/date-format-compatibility.json"
+    ))
+    .unwrap();
+    let mut runtime = runtime();
+    for case in fixture["parse"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        runtime
+            .set_global("input", Value::String(input.into()))
+            .unwrap();
+        run(&mut runtime, "$destination = 'prior';").unwrap();
+        if let Some(expected) = case["expected"].as_i64() {
+            run(&mut runtime, "$destination = Date::parse($input);").unwrap();
+            assert_eq!(
+                runtime.get_global("destination"),
+                Some(&Value::Int(expected)),
+                "{input}"
+            );
+        } else {
+            error(
+                &mut runtime,
+                "$destination = Date::parse($input);",
+                "DateError",
+            );
+            assert_eq!(
+                runtime.get_global("destination"),
+                Some(&Value::String("prior".into())),
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn filesystem_timestamps_compose_directly_with_dates() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report.json");
@@ -286,7 +321,11 @@ fn logs_are_json_lines_on_stderr_with_uniform_levels_and_redaction() {
         .zip(["info", "warn", "error", "debug", "info", "info"])
     {
         assert_eq!(record["level"], level);
-        chrono::DateTime::parse_from_rfc3339(record["timestamp"].as_str().unwrap()).unwrap();
+        time::OffsetDateTime::parse(
+            record["timestamp"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
     }
     assert_eq!(records[0]["message"], "hello\n世界");
     assert!(!output.contains("secret"));
@@ -491,33 +530,48 @@ fn timezone_formatting_uses_historical_and_dst_offsets_without_changing_the_inst
 #[test]
 fn utc_formatting_remains_compatible_and_timezone_errors_preserve_assignments() {
     let mut runtime = runtime();
-    let formats = [
-        "",
-        "%+",
-        "%c %x %X",
-        "%Y %G %V %u %j %a %A %b %B",
-        "%s %f %.3f %z %:z %::z %:::z %Z %%",
-        "世界 %Y",
-    ];
-    for value in [-1, 0, 1705322096, 253402300800] {
-        for format in formats {
+    // Frozen from the previous backend, including extended-year boundaries and
+    // padding flags. The expected values do not depend on the new formatter.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/date-format-compatibility.json"
+    ))
+    .unwrap();
+    let formats = fixture["formats"].as_array().unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let value = case["timestamp"].as_i64().unwrap();
+        for (index, format) in formats.iter().enumerate() {
+            let format = format.as_str().unwrap();
             runtime
                 .set_global("format", Value::String(format.into()))
                 .unwrap();
             run(&mut runtime, &format!(r#"$default = Date::format({value}, $format); $explicit = Date::format({value}, $format, "UTC");"#)).unwrap();
-            let expected = chrono::DateTime::<chrono::Utc>::from_timestamp(value, 0)
-                .unwrap()
-                .format(format)
-                .to_string();
             assert_eq!(
                 runtime.get_global("default"),
-                Some(&Value::String(expected))
+                Some(&Value::String(
+                    case["expected"][index].as_str().unwrap().into()
+                )),
+                "{value}: {format}"
             );
             assert_eq!(
                 runtime.get_global("default"),
                 runtime.get_global("explicit")
             );
         }
+    }
+    for invalid in fixture["invalid"].as_array().unwrap() {
+        runtime
+            .set_global("format", Value::String(invalid.as_str().unwrap().into()))
+            .unwrap();
+        run(&mut runtime, "$destination = 'prior';").unwrap();
+        error(
+            &mut runtime,
+            "$destination = Date::format(0, $format);",
+            "DateError",
+        );
+        assert_eq!(
+            runtime.get_global("destination"),
+            Some(&Value::String("prior".into()))
+        );
     }
     for zone in [
         "",

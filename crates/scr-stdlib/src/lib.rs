@@ -13,6 +13,7 @@ mod config;
 mod csv;
 mod data_text;
 mod date;
+mod date_format;
 mod date_operations;
 mod encoding;
 mod environment;

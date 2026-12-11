@@ -41,7 +41,7 @@ fn cell(raw: &Option<Vec<u8>>, column: &Column, max: usize) -> NativeResult {
             _ => Err(kind("invalid PostgreSQL bytea text")),
         };
         let mut out = Vec::with_capacity(hex.len() / 2);
-        for pair in hex.chunks_exact(2) {
+        for pair in hex.as_chunks::<2>().0 {
             out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
         }
         return Ok(Value::Bytes(out.into()));
@@ -116,10 +116,10 @@ pub(crate) fn convert(
             );
         }
         for (index, (raw, column)) in row.iter().zip(columns).enumerate() {
-            if let Selection::Column(wanted) = selection {
-                if index != wanted {
-                    continue;
-                }
+            if let Selection::Column(wanted) = selection
+                && index != wanted
+            {
+                continue;
             }
             size = size.saturating_add(raw.as_ref().map_or(0, Vec::len));
             if !scalar {

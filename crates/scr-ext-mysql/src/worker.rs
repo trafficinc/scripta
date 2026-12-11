@@ -163,6 +163,25 @@ fn ca_snapshot(
     if data.is_empty() {
         return Err(NativeError::new("DbError", "MySQL CA file is empty"));
     }
+    // The driver's native TLS PEM fallback accepts an empty parsed bundle.
+    // Reject malformed/empty bundles explicitly rather than silently selecting
+    // only the platform's public roots when a caller configured a CA file.
+    if native_tls::Certificate::from_der(&data).is_err() {
+        let invalid = || NativeError::new("DbError", "invalid MySQL CA certificates");
+        let certificates = pem::parse_many(&data).map_err(|_| invalid())?;
+        if certificates.is_empty() {
+            return Err(invalid());
+        }
+        for certificate in certificates {
+            context.check_cancelled()?;
+            if certificate.tag() != "CERTIFICATE"
+                || native_tls::Certificate::from_der(certificate.contents()).is_err()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    context.check_cancelled()?;
     let mut snapshot = tempfile::NamedTempFile::new()
         .map_err(|_| NativeError::new("DbError", "cannot create MySQL CA snapshot"))?;
     snapshot
@@ -721,12 +740,11 @@ impl Worker {
             Err(error) => {
                 if matches!(error.kind.as_str(), "Interrupted" | "DbTimeoutError") {
                     self.break_connection();
-                } else if self.active == Some(id) {
-                    if let Err(cleanup) = self.close_cursor(context, id) {
-                        if cleanup.kind == "Interrupted" {
-                            return Err(cleanup);
-                        }
-                    }
+                } else if self.active == Some(id)
+                    && let Err(cleanup) = self.close_cursor(context, id)
+                    && cleanup.kind == "Interrupted"
+                {
+                    return Err(cleanup);
                 }
                 self.active = None;
                 self.result_bytes = 0;

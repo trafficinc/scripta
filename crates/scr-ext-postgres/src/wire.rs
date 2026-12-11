@@ -14,6 +14,7 @@ use postgres_protocol::{
         frontend,
     },
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use std::{
     io::{Read, Write},
     net::{TcpStream, ToSocketAddrs},
@@ -114,9 +115,9 @@ impl Session {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         if let Some(mut ca) = ca {
-            let certificates = rustls_pemfile::certs(&mut ca)
+            let certificates = CertificateDer::pem_reader_iter(&mut ca)
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(io_error)?;
+                .map_err(|error| io_error(std::io::Error::other(error)))?;
             if certificates.is_empty() {
                 return Err(failure(
                     "DbError",

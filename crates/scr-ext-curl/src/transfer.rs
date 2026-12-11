@@ -418,11 +418,11 @@ impl Driver {
         let mut completed = vec![];
         self.native.messages(|message| {
             for (index, entry) in self.entries.iter().enumerate() {
-                if let Some(active) = &entry.active {
-                    if let Some(result) = message.result_for2(active) {
-                        completed.push((index, result));
-                        break;
-                    }
+                if let Some(active) = &entry.active
+                    && let Some(result) = message.result_for2(active)
+                {
+                    completed.push((index, result));
+                    break;
                 }
             }
         });

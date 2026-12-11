@@ -93,8 +93,8 @@ Rust extensions must contain panics within their boundaries.
 
 The loader uses libloading 0.8.9 (ISC license) for platform loading and symbol
 resolution instead of maintaining separate dlopen/Windows implementations. Its
-declared Rust minimum is 1.71, below Scripta's 1.85 minimum; 0.9 requires a newer
-compiler. The host reuses existing serde/TOML, semver and SHA-256 dependencies.
+declared Rust minimum is 1.71, below Scripta's 1.89 minimum. The tested 0.8.9
+loader is retained. The host reuses existing serde/TOML, semver and SHA-256 dependencies.
 
 ## Ownership and lifecycle
 

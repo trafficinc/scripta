@@ -585,6 +585,33 @@ fn json_preserves_internal_looking_object_keys_and_rejects_excessive_depth() {
 }
 
 #[test]
+fn deeply_nested_and_malformed_json_preserve_assignment_and_runtime_recovery() {
+    let mut runtime = runtime(None);
+    run(&mut runtime, "$destination = 'unchanged';").unwrap();
+    for input in [
+        format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000)),
+        format!("{}0{}", "{\"key\":".repeat(10_000), "}".repeat(10_000)),
+        r#"{"nested":[true, {"key": invalid}]}"#.into(),
+        r#"{"nested":[true, {"key": "\uD800"}]}"#.into(),
+    ] {
+        runtime.set_global("json", Value::String(input)).unwrap();
+        error(
+            &mut runtime,
+            "$destination = Json::decode($json);",
+            "JsonError",
+        );
+        assert_eq!(
+            runtime.get_global("destination"),
+            Some(&Value::String("unchanged".into()))
+        );
+        assert_eq!(
+            run(&mut runtime, r#"echo str(Json::decode("[42]")[0]);"#).unwrap(),
+            "42"
+        );
+    }
+}
+
+#[test]
 fn response_limits_apply_to_chunked_bodies_and_exact_boundaries() {
     let (url, requests, worker) = server(3, |index, _| {
         match index {

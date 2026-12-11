@@ -351,7 +351,7 @@ fn resolve_path(
 }
 
 fn install_hooks(
-    connection: &Connection,
+    connection: &mut Connection,
     context: &RuntimeContext<'_>,
     db: &Database,
     options: &SqliteOptions,
@@ -436,9 +436,9 @@ fn operation(
     if db.file {
         context.permissions.require("filesystem.read")?;
     }
-    let borrowed = db.connection.borrow();
+    let mut borrowed = db.connection.borrow_mut();
     let connection = borrowed
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| error("SqliteError", "SqliteDatabase is closed"))?;
     if sql.len() > MAX_SQL_BYTES {
         return Err(limit("SQLite SQL exceeds 1 MiB"));
@@ -497,11 +497,7 @@ fn operation(
                 i64::try_from(count).map_err(|_| limit("affected row count exceeds int range"))?,
             ));
         }
-        let names: Vec<String> = statement
-            .column_names()
-            .iter()
-            .map(|name| (*name).into())
-            .collect();
+        let names: Vec<String> = statement.column_names().map(String::from).collect();
         let mut unique = HashSet::new();
         if names.iter().any(|name| !unique.insert(name)) {
             return Err(error(

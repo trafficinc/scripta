@@ -220,15 +220,14 @@ impl<'a> Builder<'a, '_> {
         if let ExprKind::Literal(Literal::String(text)) = &expr.kind {
             return Some(Key::Literal(text));
         }
-        if let ExprKind::Variable(name) = &expr.kind {
-            if self.texts.iter().any(|s| s.name == name)
+        if let ExprKind::Variable(name) = &expr.kind
+            && (self.texts.iter().any(|s| s.name == name)
                 || matches!(
                     self.runtime.environments.lookup(name, false),
                     Some((_, Value::String(_)))
-                )
-            {
-                return Some(Key::Text(self.text_slot(name, false)?));
-            }
+                ))
+        {
+            return Some(Key::Text(self.text_slot(name, false)?));
         }
         Some(Key::Integer(Box::new(self.integer(expr, depth)?)))
     }

@@ -188,10 +188,10 @@ fn execute(
     let attempt = connection.exec_iter(statement, mysql::Params::Positional(params));
     if attempt.is_err() {
         let mut error = backend(attempt.expect_err("checked error"));
-        if !error.fatal {
-            if let Err(state) = tracker.refresh(connection) {
-                error = state;
-            }
+        if !error.fatal
+            && let Err(state) = tracker.refresh(connection)
+        {
+            error = state;
         }
         let reusable = !error.fatal;
         let _ = response.send(Err(error));

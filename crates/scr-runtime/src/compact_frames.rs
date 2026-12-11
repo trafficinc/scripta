@@ -193,12 +193,11 @@ impl Runtime {
             None => {
                 // Unsupported graphs also stay off the warm speculative path.
                 // The ordinary evaluator still resolves every current binding.
-                if !force {
-                    if let Function::User { declaration, .. } = function {
-                        if let Some(Some(plan)) = declaration.compact_call.get() {
-                            plan.frames_disabled.set(true);
-                        }
-                    }
+                if !force
+                    && let Function::User { declaration, .. } = function
+                    && let Some(Some(plan)) = declaration.compact_call.get()
+                {
+                    plan.frames_disabled.set(true);
                 }
                 return None;
             }

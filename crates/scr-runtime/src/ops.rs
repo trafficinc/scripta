@@ -283,13 +283,11 @@ pub(crate) fn set_index_with_hint(
 ) -> Result<()> {
     if let (Some(position), Some((key, rest)), Value::Map(entries)) =
         (hint, path.split_first(), &mut *value)
-    {
-        if entries
+        && entries
             .get(position)
             .is_some_and(|(stored, _)| key_matches(stored, key))
-        {
-            return set_index(&mut entries[position].1, rest, replacement, append);
-        }
+    {
+        return set_index(&mut entries[position].1, rest, replacement, append);
     }
     set_index(value, path, replacement, append)
 }

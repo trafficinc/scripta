@@ -1,6 +1,7 @@
 //! Maintained SMTP protocol engine with bounded I/O and cancellable DNS/TLS.
 use super::{Check, Encoded, MailConfig, TlsMode, error};
 use mail_send::{SmtpClient, smtp::message::Parameters};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use scr_runtime::NativeResult;
 use std::{
     cell::Cell,
@@ -20,7 +21,7 @@ pub(super) fn roots(pem: Option<&str>) -> NativeResult<rustls::RootCertStore> {
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(pem) = pem {
         let mut count = 0;
-        for cert in rustls_pemfile::certs(&mut pem.as_bytes()) {
+        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
             roots
                 .add(cert.map_err(|_| error("MAIL_CONFIG"))?)
                 .map_err(|_| error("MAIL_CONFIG"))?;
@@ -32,6 +33,7 @@ pub(super) fn roots(pem: Option<&str>) -> NativeResult<rustls::RootCertStore> {
     }
     Ok(roots)
 }
+
 // A whole transaction has a bounded response budget, including multiline replies.
 // Poll-sized writes keep cancellation responsive during large DATA transfers.
 struct Bounded<T> {
@@ -183,7 +185,9 @@ async fn transaction(
     } else {
         // Async DNS avoids an uncancellable OS getaddrinfo worker. Resolver tasks are
         // confined to this invocation's runtime and are dropped with it.
-        let resolver = hickory_resolver::TokioAsyncResolver::tokio_from_system_conf()
+        let resolver = hickory_resolver::Resolver::builder_tokio()
+            .map_err(|_| error("MAIL_TRANSPORT"))?
+            .build()
             .map_err(|_| error("MAIL_TRANSPORT"))?;
         let lookup = resolver
             .lookup_ip(host.as_str())
@@ -316,4 +320,32 @@ pub(super) fn submit(
         }));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_ca_bundles_reject_malformed_certificates_without_falling_back() {
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate = generated.cert.pem();
+        let public_roots = roots(None).unwrap().len();
+        let bundle = format!("{}{}", generated.key_pair.serialize_pem(), certificate);
+        assert_eq!(roots(Some(&bundle)).unwrap().len(), public_roots + 1);
+        for pem in [
+            String::new(),
+            generated.key_pair.serialize_pem(),
+            "-----BEGIN CERTIFICATE-----\n!invalid!\n-----END CERTIFICATE-----\n".into(),
+            format!(
+                "{certificate}-----BEGIN CERTIFICATE-----\n!invalid!\n-----END CERTIFICATE-----\n"
+            ),
+            format!("{certificate}-----BEGIN CERTIFICATE-----\n"),
+        ] {
+            let failure = roots(Some(&pem)).unwrap_err();
+            assert_eq!(failure.kind, "MailError");
+            assert!(failure.message.starts_with("MAIL_CONFIG"));
+            assert!(!failure.message.contains("!invalid!"));
+        }
+    }
 }

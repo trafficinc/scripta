@@ -464,10 +464,9 @@ impl Environments {
                 receiver: Some(Value::NativeObject(object)),
                 ..
             } = function.as_ref()
+                && let Some(scopes) = object_environments.get(&(Rc::as_ptr(object) as *const ()))
             {
-                if let Some(scopes) = object_environments.get(&(Rc::as_ptr(object) as *const ())) {
-                    receivers.insert(Rc::as_ptr(function), *scopes);
-                }
+                receivers.insert(Rc::as_ptr(function), *scopes);
             }
         }
         for function in &functions {
@@ -521,12 +520,11 @@ impl Environments {
                 {
                     work.values_visited += 1;
                 }
-                if let Value::NativeObject(object) = value {
-                    if let Some((object, class)) =
+                if let Value::NativeObject(object) = value
+                    && let Some((object, class)) =
                         object_environments.get(&(Rc::as_ptr(object) as *const ()))
-                    {
-                        pending.extend([*object, *class]);
-                    }
+                {
+                    pending.extend([*object, *class]);
                 }
                 if let Value::Callable(callable) = value {
                     if let Some((object, class)) = receivers.get(&Rc::as_ptr(&callable.0)) {

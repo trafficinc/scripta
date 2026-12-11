@@ -162,10 +162,10 @@ fn cli_cancellation_exits_130_and_cleans_up_spawned_child() {
     }
     // Wait for the complete (small, non-atomic) file write, not just creation.
     let child_pid = loop {
-        if let Ok(contents) = fs::read_to_string(&pid_file) {
-            if let Ok(pid) = contents.parse::<u32>() {
-                break pid;
-            }
+        if let Ok(contents) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = contents.parse::<u32>()
+        {
+            break pid;
         }
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));

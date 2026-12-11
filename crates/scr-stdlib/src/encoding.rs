@@ -43,8 +43,8 @@ fn encoded_len(codec: Codec, length: usize) -> NativeResult<usize> {
 fn decoded_len(codec: Codec, text: &[u8]) -> NativeResult<usize> {
     let length = text.len();
     match codec {
-        Codec::Hex if length % 2 == 0 => Ok(length / 2),
-        Codec::Base64 if length % 4 == 0 => {
+        Codec::Hex if length.is_multiple_of(2) => Ok(length / 2),
+        Codec::Base64 if length.is_multiple_of(4) => {
             let padding = if text.ends_with(b"==") {
                 2
             } else {
@@ -108,7 +108,7 @@ fn decode(context: &RuntimeContext<'_>, codec: Codec, text: &str) -> NativeResul
         let (chunk, rest) = remaining.split_at(count);
         match codec {
             Codec::Hex => {
-                for pair in chunk.chunks_exact(2) {
+                for pair in chunk.as_chunks::<2>().0 {
                     result.push(nibble(pair[0])? * 16 + nibble(pair[1])?);
                 }
             }

@@ -434,13 +434,13 @@ impl Runtime {
                 format!("invalid native function name {name}"),
             ));
         }
-        if let Some((namespace, _)) = name.split_once("::") {
-            if self.environments.has_alias(namespace) {
-                return Err(NativeError::new(
-                    "RegistryError",
-                    format!("namespace {namespace} is already a module alias"),
-                ));
-            }
+        if let Some((namespace, _)) = name.split_once("::")
+            && self.environments.has_alias(namespace)
+        {
+            return Err(NativeError::new(
+                "RegistryError",
+                format!("namespace {namespace} is already a module alias"),
+            ));
         }
         if self.constants.contains_key(&name)
             || self.environments.scope(0).constants.contains_key(&name)
@@ -532,10 +532,10 @@ impl Runtime {
     ) -> std::result::Result<ExecutionOutcome, RuntimeError> {
         let mut output = output::ExecutionOutput::new(output, &self.options);
         let mut result = self.execute_inner(program, &mut output);
-        if result.is_ok() {
-            if let Err(error) = output.finish() {
-                result = Err(*self.error(error.to_string(), Span::default()));
-            }
+        if result.is_ok()
+            && let Err(error) = output.finish()
+        {
+            result = Err(*self.error(error.to_string(), Span::default()));
         }
         for cleanup in self.execution_cleanups.0.iter().rev() {
             if let Err(error) = cleanup() {
@@ -854,10 +854,10 @@ impl Runtime {
                     }
                     loop {
                         self.checkpoint(statement.span)?;
-                        if let Some(value) = self.expressions(condition, output)? {
-                            if !self.operation(ops::boolean(value), statement.span)? {
-                                break;
-                            }
+                        if let Some(value) = self.expressions(condition, output)?
+                            && !self.operation(ops::boolean(value), statement.span)?
+                        {
+                            break;
                         }
                         match self.statement(body, output) {
                             Ok(()) | Err(Signal::Continue) => {}
@@ -1116,12 +1116,11 @@ impl Runtime {
                 self.operation(ops::unary(*op, value), expr.span)
             }
             ExprKind::Binary(left, op, right) => {
-                if *op == BinaryOp::Concat {
-                    if let Some(result) =
+                if *op == BinaryOp::Concat
+                    && let Some(result) =
                         self.prefixed_integer_string(left, right, expr.span, output)
-                    {
-                        return result;
-                    }
+                {
+                    return result;
                 }
                 let left = self.evaluate(left, output)?;
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
@@ -1271,10 +1270,9 @@ impl Runtime {
             // native registrations remain visible across that boundary.
             if let Some(value @ Value::Callable(callable)) =
                 self.environments.scope(0).functions.get(name)
+                && matches!(callable.0.as_ref(), Function::Native { .. })
             {
-                if matches!(callable.0.as_ref(), Function::Native { .. }) {
-                    return Ok(value.clone());
-                }
+                return Ok(value.clone());
             }
             return self.fail(
                 format!("undefined function {name} (or unregistered constant)"),
@@ -1364,21 +1362,20 @@ impl Runtime {
         output: &mut dyn ScriptOutput,
     ) -> Result<Value> {
         if matches!(callable.0.as_ref(), Function::User { environment, receiver: None, .. } if *environment != 0)
+            && let Some(result) = self.captured_call(callable.0.as_ref(), &values, span)
         {
-            if let Some(result) = self.captured_call(callable.0.as_ref(), &values, span) {
-                values.clear();
-                #[cfg(not(test))]
-                let reuse = true;
-                #[cfg(test)]
-                let reuse = !self.disable_call_reuse;
-                if reuse
-                    && (1..=MAX_ARGUMENT_CAPACITY).contains(&values.capacity())
-                    && self.execution.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
-                {
-                    self.execution.argument_buffers.push(values);
-                }
-                return result;
+            values.clear();
+            #[cfg(not(test))]
+            let reuse = true;
+            #[cfg(test)]
+            let reuse = !self.disable_call_reuse;
+            if reuse
+                && (1..=MAX_ARGUMENT_CAPACITY).contains(&values.capacity())
+                && self.execution.argument_buffers.len() < MAX_ARGUMENT_BUFFERS
+            {
+                self.execution.argument_buffers.push(values);
             }
+            return result;
         }
         self.call_function(callable.0.as_ref(), values, span, output)
     }
@@ -1567,12 +1564,13 @@ impl Runtime {
                     && receiver.is_none()
                     && self.options.max_value_bytes.is_none()
                     && self.can_reuse_numeric_parameter_scope(declaration, values);
-                if reuse_parameters && self.options.max_scopes.is_none() {
-                    if let Some(result) = self.numeric_call_without_scopes(declaration, values) {
-                        self.execution.source = caller_source;
-                        self.execution.stack.pop();
-                        return result;
-                    }
+                if reuse_parameters
+                    && self.options.max_scopes.is_none()
+                    && let Some(result) = self.numeric_call_without_scopes(declaration, values)
+                {
+                    self.execution.source = caller_source;
+                    self.execution.stack.pop();
+                    return result;
                 }
                 // Only a warm cache selects the cheap storage path. This is a
                 // storage hint, not admission: receiver/argument/capture guards
@@ -1616,14 +1614,14 @@ impl Runtime {
                     if reuse_parameters {
                         self.numeric_parameter_scopes_reused += 1;
                     }
-                    if let Some(receiver) = receiver.as_ref().filter(|_| positions.is_none()) {
-                        if let Some(result) = self.method_call(declaration, receiver, values) {
-                            // A completed admission (including a returned error)
-                            // proves no parameter bindings/captures were created.
-                            // Declined plans keep the general cleanup below.
-                            empty_method_parameters = method_scope_reuse;
-                            return result;
-                        }
+                    if let Some(receiver) = receiver.as_ref().filter(|_| positions.is_none())
+                        && let Some(result) = self.method_call(declaration, receiver, values)
+                    {
+                        // A completed admission (including a returned error)
+                        // proves no parameter bindings/captures were created.
+                        // Declined plans keep the general cleanup below.
+                        empty_method_parameters = method_scope_reuse;
+                        return result;
                     }
                     if positions.is_none()
                         && receiver.is_none()
@@ -1635,10 +1633,10 @@ impl Runtime {
                         if let Some(result) = self.prepared_call(function, declaration, values) {
                             return result;
                         }
-                        if *environment == 0 {
-                            if let Some(result) = self.compact_call(function, declaration, values) {
-                                return result;
-                            }
+                        if *environment == 0
+                            && let Some(result) = self.compact_call(function, declaration, values)
+                        {
+                            return result;
                         }
                     }
                     #[cfg(not(test))]
@@ -1920,20 +1918,20 @@ impl Runtime {
                 Signal::Error(self.error(format!("undefined variable ${name}"), span))
             })?;
         for (depth, key) in place.path.iter().enumerate() {
-            if depth == 0 {
-                if let Value::Map(entries) = value {
-                    if !map_index::eligible_size(entries.len()) {
-                        value = self.operation(ops::index_ref(value, key), span)?;
-                        continue;
-                    }
-                    if let Some(position) = self
-                        .map_indexes
-                        .borrow_mut()
-                        .position(*scope, name, entries, key, true)
-                    {
-                        value = &entries[position].1;
-                        continue;
-                    }
+            if depth == 0
+                && let Value::Map(entries) = value
+            {
+                if !map_index::eligible_size(entries.len()) {
+                    value = self.operation(ops::index_ref(value, key), span)?;
+                    continue;
+                }
+                if let Some(position) = self
+                    .map_indexes
+                    .borrow_mut()
+                    .position(*scope, name, entries, key, true)
+                {
+                    value = &entries[position].1;
+                    continue;
                 }
             }
             value = self.operation(ops::index_ref(value, key), span)?;
@@ -2054,10 +2052,9 @@ impl Runtime {
         if matches!(
             target.kind,
             ExprKind::IndexAccess(..) | ExprKind::Grouped(_)
-        ) {
-            if let Some(result) = self.literal_index_assignment(target, op, rhs, retain, output) {
-                return result;
-            }
+        ) && let Some(result) = self.literal_index_assignment(target, op, rhs, retain, output)
+        {
+            return result;
         }
         if let ExprKind::List(items) = &target.kind {
             return self.destructure(items, op, rhs, retain, target.span, output);
@@ -2071,86 +2068,88 @@ impl Runtime {
         }
         // Only discarded assignments whose suffix cannot write script bindings
         // may reuse a variable's buffer. Reentrant/user calls need a snapshot.
-        if !retain && place.path.is_empty() && !place.append {
-            if let Root::Variable { scope, name, slot } = &place.root {
-                let append = match op {
-                    AssignmentOp::Concat => Some((rhs, target.span)),
-                    AssignmentOp::Assign => self_concat_suffix(rhs, name),
-                    _ => None,
-                };
-                if let Some((suffix, span)) = append.filter(|(suffix, _)| {
-                    matches!(
-                        self.environments
-                            .scope(*scope)
-                            .variables
-                            .get_slot(*slot, name),
-                        Some(Value::String(_))
-                    ) && self.append_safe(suffix)
-                }) {
-                    // Own the suffix before mutation, including reads of the
-                    // destination itself or of independent string copies.
-                    let value = self.evaluate(suffix, output)?;
-                    let Value::String(suffix) = value else {
-                        return self.operation(
-                            Err(ops::Error::Type(
-                                "concatenation requires two strings; use str(value)",
-                            )),
-                            span,
-                        );
-                    };
-                    let Value::String(text) = self
-                        .environments
+        if !retain
+            && place.path.is_empty()
+            && !place.append
+            && let Root::Variable { scope, name, slot } = &place.root
+        {
+            let append = match op {
+                AssignmentOp::Concat => Some((rhs, target.span)),
+                AssignmentOp::Assign => self_concat_suffix(rhs, name),
+                _ => None,
+            };
+            if let Some((suffix, span)) = append.filter(|(suffix, _)| {
+                matches!(
+                    self.environments
                         .scope(*scope)
                         .variables
-                        .get_slot(*slot, name)
-                        .unwrap()
-                    else {
-                        unreachable!()
-                    };
-                    let length = text
-                        .len()
-                        .checked_add(suffix.len())
-                        .and_then(|n| n.checked_add(std::mem::size_of::<Value>()))
-                        .ok_or_else(|| {
-                            let message = if op == AssignmentOp::Concat {
-                                "string size overflow"
-                            } else if self.options.max_value_bytes.is_some() {
-                                "execution value byte limit exceeded"
-                            } else {
-                                "string allocation failed"
-                            };
-                            Signal::Error(self.error(message, span))
-                        })?;
-                    if self
-                        .options
-                        .max_value_bytes
-                        .is_some_and(|limit| length > limit)
-                    {
-                        return self.fail("execution value byte limit exceeded", span);
-                    }
-                    let Value::String(text) = self
-                        .environments
-                        .scope_mut(*scope)
-                        .variables
-                        .get_slot_mut(*slot, name)
-                        .unwrap()
-                    else {
-                        unreachable!()
-                    };
-                    text.try_reserve(suffix.len())
-                        .map_err(|_| Signal::Error(self.error("string allocation failed", span)))?;
-                    let Value::String(text) = self
-                        .environments
-                        .scope_mut(*scope)
-                        .variables
-                        .get_slot_mut(*slot, name)
-                        .unwrap()
-                    else {
-                        unreachable!()
-                    };
-                    text.push_str(&suffix);
-                    return Ok(Value::Null);
+                        .get_slot(*slot, name),
+                    Some(Value::String(_))
+                ) && self.append_safe(suffix)
+            }) {
+                // Own the suffix before mutation, including reads of the
+                // destination itself or of independent string copies.
+                let value = self.evaluate(suffix, output)?;
+                let Value::String(suffix) = value else {
+                    return self.operation(
+                        Err(ops::Error::Type(
+                            "concatenation requires two strings; use str(value)",
+                        )),
+                        span,
+                    );
+                };
+                let Value::String(text) = self
+                    .environments
+                    .scope(*scope)
+                    .variables
+                    .get_slot(*slot, name)
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                let length = text
+                    .len()
+                    .checked_add(suffix.len())
+                    .and_then(|n| n.checked_add(std::mem::size_of::<Value>()))
+                    .ok_or_else(|| {
+                        let message = if op == AssignmentOp::Concat {
+                            "string size overflow"
+                        } else if self.options.max_value_bytes.is_some() {
+                            "execution value byte limit exceeded"
+                        } else {
+                            "string allocation failed"
+                        };
+                        Signal::Error(self.error(message, span))
+                    })?;
+                if self
+                    .options
+                    .max_value_bytes
+                    .is_some_and(|limit| length > limit)
+                {
+                    return self.fail("execution value byte limit exceeded", span);
                 }
+                let Value::String(text) = self
+                    .environments
+                    .scope_mut(*scope)
+                    .variables
+                    .get_slot_mut(*slot, name)
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                text.try_reserve(suffix.len())
+                    .map_err(|_| Signal::Error(self.error("string allocation failed", span)))?;
+                let Value::String(text) = self
+                    .environments
+                    .scope_mut(*scope)
+                    .variables
+                    .get_slot_mut(*slot, name)
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                text.push_str(&suffix);
+                return Ok(Value::Null);
             }
         }
         let old = if op == AssignmentOp::Assign {

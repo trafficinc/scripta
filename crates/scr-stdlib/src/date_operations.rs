@@ -1,6 +1,5 @@
 //! Calendar operations deliberately separate from fixed elapsed seconds.
 use crate::date::{date_error, range, resolve_timezone};
-use chrono::{DateTime, Utc};
 use jiff::{Span, Timestamp};
 use scr_runtime::{
     NativeError, NativeFunction, NativeResult, NativeSignature, NativeType, Runtime,
@@ -14,7 +13,7 @@ fn integer(context: &RuntimeContext<'_>, value: i64) -> NativeResult<Value> {
 }
 
 fn timestamp(value: i64) -> NativeResult<i64> {
-    DateTime::<Utc>::from_timestamp(value, 0).ok_or_else(range)?;
+    crate::date::timestamp(value)?;
     Ok(value)
 }
 

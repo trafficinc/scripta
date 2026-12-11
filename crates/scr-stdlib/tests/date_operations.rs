@@ -185,10 +185,7 @@ fn durations_are_strict_signed_whole_seconds_and_cover_full_integer_range() {
 #[test]
 fn timestamp_ranges_are_checked_at_exact_boundaries() {
     let mut runtime = runtime();
-    for bound in [
-        chrono::DateTime::<chrono::Utc>::MIN_UTC.timestamp(),
-        chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp(),
-    ] {
+    for bound in [-8_334_601_228_800_i64, 8_210_266_876_799_i64] {
         assert_eq!(
             evaluate(&mut runtime, &format!("Date::addSeconds({bound}, 0)")),
             Value::Int(bound)
@@ -198,10 +195,7 @@ fn timestamp_ranges_are_checked_at_exact_boundaries() {
             Value::Int(0)
         );
     }
-    for (bound, step) in [
-        (chrono::DateTime::<chrono::Utc>::MIN_UTC.timestamp(), -1),
-        (chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp(), 1),
-    ] {
+    for (bound, step) in [(-8_334_601_228_800_i64, -1), (8_210_266_876_799_i64, 1)] {
         failure(
             &mut runtime,
             &format!("Date::addSeconds({bound}, {step})"),

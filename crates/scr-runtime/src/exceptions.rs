@@ -159,14 +159,13 @@ impl Runtime {
             .split_once("::")
             .map_or((None, annotation), |(ns, name)| (Some(ns), name));
         if let Some(class) = self.class(namespace, name) {
-            if let Value::NativeObject(object) = value {
-                if let Some(instance) = object
+            if let Value::NativeObject(object) = value
+                && let Some(instance) = object
                     .as_any()
                     .and_then(|o| o.downcast_ref::<ScriptObject>())
-                {
-                    return Rc::ptr_eq(&instance.class.owner, &self.identity)
-                        && instance.class.is_a(&class);
-                }
+            {
+                return Rc::ptr_eq(&instance.class.owner, &self.identity)
+                    && instance.class.is_a(&class);
             }
             return false;
         }

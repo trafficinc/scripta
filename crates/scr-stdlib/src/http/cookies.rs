@@ -164,11 +164,16 @@ fn parse(text: &str, url: &url::Url, now: SystemTime) -> Option<Cookie> {
             "max-age" => max_age = Some(val.parse::<i64>().ok()?),
             "expires" => {
                 cookie.expires = httpdate::parse_http_date(val).ok().or_else(|| {
-                    let date = chrono::DateTime::parse_from_rfc2822(val).ok()?;
-                    (date.timestamp() < 0)
+                    let date = time::OffsetDateTime::parse(
+                        val,
+                        &time::format_description::well_known::Rfc2822,
+                    )
+                    .ok()?;
+                    (date.unix_timestamp() < 0)
                         .then(|| {
-                            SystemTime::UNIX_EPOCH
-                                .checked_sub(Duration::from_secs(date.timestamp().unsigned_abs()))
+                            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(
+                                date.unix_timestamp().unsigned_abs(),
+                            ))
                         })
                         .flatten()
                 })
@@ -374,6 +379,22 @@ pub(super) fn register(runtime: &mut Runtime) -> NativeResult<Rc<Registry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_epoch_cookie_expiry_does_not_become_an_unexpired_session_cookie() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let cookie = parse(
+            "session=old; Expires=Wed, 31 Dec 1969 23:59:59 GMT",
+            &url,
+            SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+        assert_eq!(
+            cookie.expires,
+            Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1))
+        );
+    }
+
     #[test]
     fn cookie_scope_secure_prefixes_expiry_and_path_rules_are_explicit() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);

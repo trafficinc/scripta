@@ -368,15 +368,14 @@ pub(crate) fn register(
                     };
                     let mut options = options(args.get(option_index), &config)?;
                     if operation == "post" {
-                        if let Some(Value::Map(entries)) = args.get(option_index) {
-                            if entries
+                        if let Some(Value::Map(entries)) = args.get(option_index)
+                            && entries
                                 .iter()
                                 .any(|(k, _)| *k == MapKey::String("body".into()))
-                            {
-                                return Err(NativeError::type_error(
-                                    "post body must be supplied only as its second argument",
-                                ));
-                            }
+                        {
+                            return Err(NativeError::type_error(
+                                "post body must be supplied only as its second argument",
+                            ));
                         }
                         options.body = match &args[1] {
                             Value::String(body) => Rc::from(body.as_bytes()),
@@ -385,15 +384,14 @@ pub(crate) fn register(
                         };
                     }
                     let destination = if operation == "download" {
-                        if let Some(Value::Map(entries)) = args.get(option_index) {
-                            if entries
+                        if let Some(Value::Map(entries)) = args.get(option_index)
+                            && entries
                                 .iter()
                                 .any(|(key, _)| matches!(key, MapKey::String(key) if key == "body"))
-                            {
-                                return Err(NativeError::type_error(
-                                    "download does not accept a request body",
-                                ));
-                            }
+                        {
+                            return Err(NativeError::type_error(
+                                "download does not accept a request body",
+                            ));
                         }
                         let path = paths::resolve(context, string(&args[1]))?;
                         check_destination(context, &policy, &path)?;
@@ -665,17 +663,16 @@ pub(crate) fn open_stream(
             "HTTP CONNECT tunnels are not supported",
         ));
     }
-    if body.is_some() && options.redirects != 0 {
-        if let Value::Map(entries) = value {
-            if entries
-                .iter()
-                .any(|(k, _)| matches!(k,MapKey::String(k) if k=="maxRedirects"))
-            {
-                return Err(NativeError::type_error(
-                    "stream uploads require maxRedirects=0; their source is not replayable",
-                ));
-            }
-        }
+    if body.is_some()
+        && options.redirects != 0
+        && let Value::Map(entries) = value
+        && entries
+            .iter()
+            .any(|(k, _)| matches!(k,MapKey::String(k) if k=="maxRedirects"))
+    {
+        return Err(NativeError::type_error(
+            "stream uploads require maxRedirects=0; their source is not replayable",
+        ));
     }
     let started = Instant::now();
     let deadline = started + options.timeout;

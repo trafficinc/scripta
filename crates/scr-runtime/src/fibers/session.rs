@@ -272,13 +272,13 @@ impl Session {
         let entry = lease.entry.as_mut().unwrap();
         lease.slot.status.set(Status::Running);
         let _current = Current::new(&self.current, ticket);
-        if let Some(proof) = &entry.proof {
-            if proof.valid(context.runtime) {
-                self.borrowed.set(self.borrowed.get() + 1);
-                let result = proof.invoke(context, &self.root, args);
-                lease.slot.status.set(outcome(&result));
-                return Ok(Event::Returned(result));
-            }
+        if let Some(proof) = &entry.proof
+            && proof.valid(context.runtime)
+        {
+            self.borrowed.set(self.borrowed.get() + 1);
+            let result = proof.invoke(context, &self.root, args);
+            lease.slot.status.set(outcome(&result));
+            return Ok(Event::Returned(result));
         }
         self.owned.set(self.owned.get() + 1);
         let prepared = self
@@ -594,12 +594,12 @@ impl Session {
             output: &mut output,
             span: crate::Span::default(),
         });
-        if result.is_ok() {
-            if let Err(error) = output.check() {
-                result = Err(*guard
-                    .runtime
-                    .error(error.to_string(), crate::Span::default()));
-            }
+        if result.is_ok()
+            && let Err(error) = output.check()
+        {
+            result = Err(*guard
+                .runtime
+                .error(error.to_string(), crate::Span::default()));
         }
         for cleanup in guard.runtime.execution_cleanups.0.iter().rev() {
             if let Err(error) = cleanup() {

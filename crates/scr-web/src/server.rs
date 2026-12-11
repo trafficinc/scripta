@@ -1058,42 +1058,41 @@ async fn run(
         let mut task_backoff = Backoff::default();
         let mut task_healthy_since = Deadline::now();
         while !shutdown.load(Ordering::Relaxed) {
-            if let Some(watcher) = watcher.as_mut() {
-                if watcher.changes.has_changed().unwrap_or(false) {
-                    let snapshot = watcher.changes.borrow_and_update().clone();
-                    if let Some(snapshot) = snapshot {
-                        let mut next = (*config).clone();
-                        next.path = snapshot.entry.clone();
-                        next.source = Arc::new(snapshot.source.clone());
-                        next.generation = Some(snapshot);
-                        let staging =
-                            Observer::new(config.log_format, config.queue, shutdown.clone());
-                        let result = tokio::select! {
-                        () = wait_shutdown(&observer) => false,
-                        result = timeout(Duration::from_secs(30), async {
-                            for _ in 0..next.workers {
-                                if shutdown.load(Ordering::Acquire) {
-                                    return Err(io::Error::other("server stopping"));
-                                }
-                                prepared.push(Worker::start(&next, &staging).await?);
+            if let Some(watcher) = watcher.as_mut()
+                && watcher.changes.has_changed().unwrap_or(false)
+            {
+                let snapshot = watcher.changes.borrow_and_update().clone();
+                if let Some(snapshot) = snapshot {
+                    let mut next = (*config).clone();
+                    next.path = snapshot.entry.clone();
+                    next.source = Arc::new(snapshot.source.clone());
+                    next.generation = Some(snapshot);
+                    let staging = Observer::new(config.log_format, config.queue, shutdown.clone());
+                    let result = tokio::select! {
+                    () = wait_shutdown(&observer) => false,
+                    result = timeout(Duration::from_secs(30), async {
+                        for _ in 0..next.workers {
+                            if shutdown.load(Ordering::Acquire) {
+                                return Err(io::Error::other("server stopping"));
                             }
-                            Ok::<_, io::Error>(())
-                        }) => matches!(result, Ok(Ok(()))),
-                        };
-                        if result && !shutdown.load(Ordering::Acquire) {
-                            candidate = Some(Arc::new(next));
-                            break;
+                            prepared.push(Worker::start(&next, &staging).await?);
                         }
-                        while let Some(worker) = prepared.pop() {
-                            worker.stop().await;
-                        }
-                        observer.event(
+                        Ok::<_, io::Error>(())
+                    }) => matches!(result, Ok(Ok(()))),
+                    };
+                    if result && !shutdown.load(Ordering::Acquire) {
+                        candidate = Some(Arc::new(next));
+                        break;
+                    }
+                    while let Some(worker) = prepared.pop() {
+                        worker.stop().await;
+                    }
+                    observer.event(
                             "reload_failed",
                             None,
                             json!({"reason":"worker_startup"}),
                             "reload worker startup failed; retaining current generation; verify private storage permissions, source limits, and --check-config",
                         );
-                    }
                 }
             }
             if task_healthy_since.elapsed() >= Duration::from_secs(30) {
@@ -1243,12 +1242,12 @@ async fn run(
         force_stop.send_replace(true);
         while workers.join_next().await.is_some() {}
         drop(receiver);
-        if let Some(next) = candidate {
-            if !shutdown.load(Ordering::Acquire) {
-                config = next;
-                generation_id = generation_id.saturating_add(1);
-                continue;
-            }
+        if let Some(next) = candidate
+            && !shutdown.load(Ordering::Acquire)
+        {
+            config = next;
+            generation_id = generation_id.saturating_add(1);
+            continue;
         }
         while let Some(worker) = prepared.pop() {
             worker.stop().await;

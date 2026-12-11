@@ -344,10 +344,10 @@ impl Runtime {
                 variables.insert(binding.name.clone(), item);
             }
             let result = (|| {
-                if let Some(condition) = condition {
-                    if !self.condition(condition, output)? {
-                        return Ok(());
-                    }
+                if let Some(condition) = condition
+                    && !self.condition(condition, output)?
+                {
+                    return Ok(());
                 }
                 let value = self.evaluate(value, output)?;
                 self.push_array_value(&mut values, value, &mut bytes, span)

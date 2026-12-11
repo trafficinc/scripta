@@ -692,13 +692,12 @@ pub(crate) fn register(
                         if mode != "rw" {
                             return Err(error("connected transports require rw mode"));
                         }
-                        if let Value::Map(entries) = &opts.http {
-                            if !entries.is_empty() {
+                        if let Value::Map(entries) = &opts.http
+                            && !entries.is_empty() {
                                 return Err(error(
                                     "HTTP options are not valid for transport streams",
                                 ));
                             }
-                        }
                         context.permissions.require("network.connect")?;
                         let address = endpoint(uri)?;
                         let (backend, cap) = if uri.starts_with("tcp://") {
@@ -733,11 +732,10 @@ pub(crate) fn register(
                         if uri.contains("://") && !uri.starts_with("file://") {
                             return Err(error("unsupported stream wrapper"));
                         }
-                        if let Value::Map(entries) = &opts.http {
-                            if !entries.is_empty() {
+                        if let Value::Map(entries) = &opts.http
+                            && !entries.is_empty() {
                                 return Err(error("HTTP options are not valid for file streams"));
                             }
-                        }
                         if opts.timeout_specified {
                             return Err(error(
                                 "timeoutMs applies to network streams, not filesystem I/O",

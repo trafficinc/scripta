@@ -227,3 +227,16 @@ state, payload and live-wrapper ceilings are checked before native access. The
 Rust SDK remains inside the FFI crate and supplies typed callbacks, descriptor
 storage, panic boundaries and scoped resource borrows. The safe host crate adds
 resource signatures to manifest inspection without opening libraries.
+
+## Calendar and MySQL TLS backends
+
+The standard library uses time for calendar primitives and RFC date parsing, and
+Jiff for bundled timezone rules and local-zone discovery. A bounded strftime
+adapter preserves the language's established directives and wider UTC timestamp
+range. Frozen reference fixtures cover formatting and parsing compatibility;
+formatting still preflights output and checks cancellation before allocation.
+
+The optional MySQL driver uses native-tls: system TLS on macOS and Windows,
+OpenSSL on Linux. Certificate and hostname verification stay enabled, with a
+TLS 1.2 minimum and bounded private CA snapshots. SMTP, PostgreSQL and HTTP keep
+their existing Rustls paths. Native backend validation remains platform-specific.

@@ -306,11 +306,11 @@ version 2 are different version fields. Old ABI version 1 libraries must be rebu
 
 ## Minimum Rust version check
 
-Also validate Rust 1.85.0 if reporting MSRV compatibility. Install it with
-`rustup toolchain install 1.85.0 --profile minimal --target TARGET`, replacing
+Also validate Rust 1.89.0 if reporting MSRV compatibility. Install it with
+`rustup toolchain install 1.89.0 --profile minimal --target TARGET`, replacing
 `TARGET` with the native target above. Use a separate build directory, such as
 `msrv-build` beside the main `build` directory. In a separate terminal configured
-as above, set `RUSTUP_TOOLCHAIN=1.85.0` and `CARGO_TARGET_DIR` to that new directory
+as above, set `RUSTUP_TOOLCHAIN=1.89.0` and `CARGO_TARGET_DIR` to that new directory
 (Bash: `export NAME=value`; PowerShell: `$env:NAME = 'value'`). Keep the developer
 tools environment on Windows. Record `rustc -vV`, then run:
 
@@ -341,7 +341,7 @@ Default workspace tests: passed / failed; ignored count
 All-feature workspace tests: passed / failed; ignored count
 Formatting / Clippy / diff check:
 Library format / v2 export / dependencies / SHA-256:
-Rust 1.85 checks: passed / failed / not run
+Rust 1.89 checks: passed / failed / not run
 First failing command and exit code, if any:
 Log directory and any restrictions:
 ```

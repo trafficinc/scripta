@@ -448,18 +448,27 @@ payloads, with separate cell and aggregate checks and cancellation checkpoints.
 
 ## Dependencies
 
-The client is mysql 26.0.1 with default features disabled and minimal-rust plus
-rustls-tls-ring. Optional derives, date/decimal conversions, binlog, and global
+The client is mysql 28.0.4 with default features disabled and minimal-rust plus
+native-tls. Optional derives, date/decimal conversions, binlog, and global
 buffer pooling are disabled. MySQL and mysql_common use MIT/Apache-2.0 licensing.
 Existing tempfile and standard-library dependencies are reused. A direct,
 default-feature-free mysql_common dependency validates that the client cannot
 rewrite the normalized placeholder SQL; it reuses the existing locked version. The MySQL client
 enters the CLI dependency graph only with its mysql feature enabled.
 
-The mysql 28.0.4 candidate resolved mysql_common 0.37.3, which failed actual Rust
-1.85 compilation on unavailable integer APIs. The selected 26.x release preserves
-the workspace minimum. Check upgrades on both the pinned compiler and Rust 1.85;
-manifest metadata alone is insufficient evidence.
+MySQL TLS uses the native-tls backend with a TLS 1.2 minimum, certificate and
+hostname verification enabled, and bounded private CA snapshots. The backend uses
+Security Framework on macOS, Schannel on Windows, and OpenSSL on Linux. Linux
+MySQL source builds require OpenSSL development libraries and pkg-config. Native
+platform trust stores supply public roots; configured CA certificates are added
+to those roots. The supported backend avoids maintaining a fork of the MySQL
+client solely to replace its obsolete Rustls PEM dependency. Plaintext fallback
+and disabling verification remain unavailable to scripts.
+
+The client uses mysql_common 0.37.3 and a patched lru cache. The workspace minimum
+is now Rust 1.89; the earlier Rust 1.85 restriction on these dependencies no longer
+applies. Check upgrades on both the pinned compiler and Rust 1.89; manifest
+metadata alone is insufficient evidence.
 
 ## Validation and fixtures
 
@@ -475,7 +484,7 @@ Run focused tests on a native target with locked, cached dependencies:
 
 ```sh
 cargo test -p scr-db -p scr-ext-mysql --locked --offline --target aarch64-apple-darwin
-cargo +1.85.0 check -p scr-db -p scr-ext-mysql --locked --offline --target aarch64-apple-darwin
+cargo +1.89.0 check -p scr-db -p scr-ext-mysql --locked --offline --target aarch64-apple-darwin
 ```
 
 The real-server integration test is explicitly ignored in default runs. To run it,

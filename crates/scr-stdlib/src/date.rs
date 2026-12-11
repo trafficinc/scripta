@@ -1,8 +1,4 @@
 //! Unix seconds with UTC-compatible formatting and bundled timezone rules.
-use chrono::{
-    DateTime, FixedOffset, Utc,
-    format::{Fixed, Item, StrftimeItems},
-};
 use jiff::{
     Timestamp,
     tz::{TimeZone, TimeZoneDatabase},
@@ -16,6 +12,7 @@ use std::{
     mem::size_of,
     time::{SystemTime, UNIX_EPOCH},
 };
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 // Internal logging retains subsecond precision; public Date timestamps use seconds.
 pub(crate) fn now_millis() -> NativeResult<i64> {
@@ -30,8 +27,29 @@ pub(crate) fn now_millis() -> NativeResult<i64> {
 pub(crate) fn range() -> NativeError {
     NativeError::new("RangeError", "timestamp is outside the supported range")
 }
-pub(crate) fn timestamp_millis(value: i64) -> NativeResult<DateTime<Utc>> {
-    DateTime::from_timestamp_millis(value).ok_or_else(range)
+pub(crate) const MIN_TIMESTAMP: i64 = -8_334_601_228_800;
+pub(crate) const MAX_TIMESTAMP: i64 = 8_210_266_876_799;
+
+pub(crate) fn timestamp(value: i64) -> NativeResult<OffsetDateTime> {
+    if !(MIN_TIMESTAMP..=MAX_TIMESTAMP).contains(&value) {
+        return Err(range());
+    }
+    OffsetDateTime::from_unix_timestamp(value).map_err(|_| range())
+}
+pub(crate) fn timestamp_millis(value: i64) -> NativeResult<OffsetDateTime> {
+    let seconds = value.div_euclid(1000);
+    timestamp(seconds)?;
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(value) * 1_000_000).map_err(|_| range())
+}
+
+pub(crate) fn log_timestamp(value: i64) -> NativeResult<String> {
+    let date = timestamp_millis(value)?;
+    let mut output = String::new();
+    crate::date_format::write(&mut output, date, "UTC", "%Y-%m-%dT%H:%M:%S")
+        .map_err(|_| range())?;
+    use fmt::Write;
+    write!(&mut output, ".{:03}Z", date.millisecond()).map_err(|_| range())?;
+    Ok(output)
 }
 pub(crate) fn date_error(message: &str) -> NativeError {
     NativeError::new("DateError", message)
@@ -57,8 +75,7 @@ pub(crate) fn resolve_timezone(name: &str) -> NativeResult<TimeZone> {
     Ok(zone)
 }
 
-// Count the exact formatted output before allocating it. write_to avoids the
-// unbounded temporary String used by Chrono's Display implementation.
+// Count the exact formatted output before allocating it.
 struct DateWriter<'a, 'b> {
     context: &'a RuntimeContext<'b>,
     total: usize,
@@ -89,36 +106,33 @@ fn format_date(
     timezone: Option<&str>,
 ) -> NativeResult<Value> {
     context.check_cancelled()?;
-    let utc = DateTime::from_timestamp(value, 0).ok_or_else(range)?;
-    for (index, item) in StrftimeItems::new(format).enumerate() {
-        if index % 1024 == 0 {
-            context.check_cancelled()?;
-        }
-        if matches!(item, Item::Error) {
-            return Err(date_error("invalid date format directive"));
+    let utc = timestamp(value)?;
+    struct Validate<'a, 'b>(&'a RuntimeContext<'b>);
+    impl fmt::Write for Validate<'_, '_> {
+        fn write_str(&mut self, _: &str) -> fmt::Result {
+            self.0.check_cancelled().map_err(|_| fmt::Error)
         }
     }
+    crate::date_format::write(&mut Validate(context), utc, "UTC", format).map_err(|_| {
+        context
+            .check_cancelled()
+            .err()
+            .unwrap_or_else(|| date_error("invalid date format directive"))
+    })?;
     let zone;
     let info;
     let (offset, abbreviation) = if timezone.is_none_or(|name| name.eq_ignore_ascii_case("UTC")) {
-        (FixedOffset::east_opt(0).unwrap(), "UTC")
+        (UtcOffset::UTC, "UTC")
     } else {
         zone = resolve_timezone(timezone.unwrap())?;
         let instant = Timestamp::from_second(value).map_err(|_| range())?;
         info = zone.to_offset_info(instant);
         (
-            FixedOffset::east_opt(info.offset().seconds()).ok_or_else(range)?,
+            UtcOffset::from_whole_seconds(info.offset().seconds()).map_err(|_| range())?,
             info.abbreviation(),
         )
     };
-    // Keep Chrono's established strftime semantics, including %s and %+, but
-    // replace %Z with the abbreviation at this instant (not the numeric offset).
-    let date = utc.with_timezone(&offset);
-    let items = StrftimeItems::new(format).map(|item| match item {
-        Item::Fixed(Fixed::TimezoneName) => Item::Literal(abbreviation),
-        other => other,
-    });
-    let formatted = date.format_with_items(items);
+    let date = utc.to_offset(offset);
     let mut writer = DateWriter {
         context,
         total: size_of::<Value>(),
@@ -126,7 +140,7 @@ fn format_date(
         error: None,
     };
     crate::bytes::budget(context, writer.total)?;
-    formatted.write_to(&mut writer).map_err(|_| {
+    crate::date_format::write(&mut writer, date, abbreviation, format).map_err(|_| {
         writer
             .error
             .take()
@@ -139,7 +153,7 @@ fn format_date(
         .map_err(|_| crate::bytes::resource("date result allocation failed"))?;
     writer.total = size_of::<Value>();
     writer.output = Some(output);
-    formatted.write_to(&mut writer).map_err(|_| {
+    crate::date_format::write(&mut writer, date, abbreviation, format).map_err(|_| {
         writer
             .error
             .take()
@@ -186,17 +200,27 @@ pub(crate) fn register(runtime: &mut Runtime) -> NativeResult<()> {
                 let [Value::String(value)] = args else {
                     unreachable!()
                 };
-                let date = DateTime::parse_from_rfc3339(value).map_err(|_| {
+                let invalid = || {
                     NativeError::new("DateError", "expected RFC 3339 date with explicit timezone")
-                })?;
-                // Unix timestamps do not represent leap seconds.
-                if date.timestamp_subsec_nanos() >= 1_000_000_000 {
+                };
+                // Keep the four-digit RFC 3339 input grammar and reject leap
+                // seconds before time's parser can normalize them.
+                if value.len() < 20
+                    || !value.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                    || !matches!(value.as_bytes()[10], b'T' | b't' | b' ')
+                {
+                    return Err(invalid());
+                }
+                if value.as_bytes().get(17..19) == Some(b"60") {
+                    // Validate the rest of the input before identifying a leap second.
+                    OffsetDateTime::parse(value, &Rfc3339).map_err(|_| invalid())?;
                     return Err(NativeError::new(
                         "DateError",
                         "leap seconds are not supported",
                     ));
                 }
-                Ok(Value::Int(date.timestamp()))
+                let date = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| invalid())?;
+                Ok(Value::Int(date.unix_timestamp()))
             },
         ),
     )?;
@@ -215,6 +239,27 @@ mod tests {
     use super::*;
     use scr_runtime::ContextOptions;
     use std::sync::{Arc, atomic::AtomicBool};
+
+    #[test]
+    fn log_timestamps_preserve_milliseconds_before_epoch_and_extended_year_signs() {
+        for (value, expected) in [
+            (-1, "1969-12-31T23:59:59.999Z"),
+            (0, "1970-01-01T00:00:00.000Z"),
+            (253_402_300_800_001, "+10000-01-01T00:00:00.001Z"),
+            (MIN_TIMESTAMP * 1000, "-262143-01-01T00:00:00.000Z"),
+            (MAX_TIMESTAMP * 1000 + 999, "+262142-12-31T23:59:59.999Z"),
+        ] {
+            assert_eq!(log_timestamp(value).unwrap(), expected);
+        }
+        assert_eq!(
+            log_timestamp(MIN_TIMESTAMP * 1000 - 1).unwrap_err().kind,
+            "RangeError"
+        );
+        assert_eq!(
+            log_timestamp(MAX_TIMESTAMP * 1000 + 1000).unwrap_err().kind,
+            "RangeError"
+        );
+    }
 
     #[test]
     fn date_formatting_preflights_exact_budgets_and_checks_native_cancellation() {

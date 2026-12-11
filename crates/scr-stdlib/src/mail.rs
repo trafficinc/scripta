@@ -125,21 +125,20 @@ impl MailConfig {
         if self.sendmail_arguments.len() > 1 || self.sendmail_arguments.iter().any(|s| s != "-v") {
             return Err(error("MAIL_CONFIG"));
         }
-        if let Some(path) = &self.sendmail_executable {
-            if !path.is_absolute() || path.to_string_lossy().chars().any(char::is_control) {
-                return Err(error("MAIL_CONFIG"));
-            }
+        if let Some(path) = &self.sendmail_executable
+            && (!path.is_absolute() || path.to_string_lossy().chars().any(char::is_control))
+        {
+            return Err(error("MAIL_CONFIG"));
         }
-        if let Some(host) = &self.smtp_host {
-            if host.is_empty()
+        if let Some(host) = &self.smtp_host
+            && (host.is_empty()
                 || host.len() > 253
                 || !host.is_ascii()
                 || host
                     .bytes()
-                    .any(|b| !b.is_ascii_alphanumeric() && !b".-:".contains(&b))
-            {
-                return Err(error("MAIL_CONFIG"));
-            }
+                    .any(|b| !b.is_ascii_alphanumeric() && !b".-:".contains(&b)))
+        {
+            return Err(error("MAIL_CONFIG"));
         }
         if self.transport == Transport::Smtp
             && self.smtp_tls == TlsMode::Plain
@@ -152,20 +151,19 @@ impl MailConfig {
         {
             return Err(error("MAIL_CONFIG"));
         }
-        if let Some(host) = &self.smtp_host {
-            if host.parse::<std::net::IpAddr>().is_err()
-                && host.trim_end_matches('.').split('.').any(|label| {
-                    label.is_empty()
-                        || label.len() > 63
-                        || !label.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        || !label.ends_with(|c: char| c.is_ascii_alphanumeric())
-                        || !label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            {
-                return Err(error("MAIL_CONFIG"));
-            }
+        if let Some(host) = &self.smtp_host
+            && host.parse::<std::net::IpAddr>().is_err()
+            && host.trim_end_matches('.').split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || !label.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(error("MAIL_CONFIG"));
         }
         if let Some(pem) = &self.trusted_ca_pem {
             if pem.len() > 262144 {

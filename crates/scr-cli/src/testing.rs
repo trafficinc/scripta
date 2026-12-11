@@ -198,11 +198,11 @@ impl StdChildWrapper for SetupChild {
 }
 impl Drop for SetupChild {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            if child.inner_mut().try_wait().ok().flatten().is_none() {
-                let _ = child.inner_mut().kill();
-                let _ = child.inner_mut().wait();
-            }
+        if let Some(child) = &mut self.0
+            && child.inner_mut().try_wait().ok().flatten().is_none()
+        {
+            let _ = child.inner_mut().kill();
+            let _ = child.inner_mut().wait();
         }
     }
 }

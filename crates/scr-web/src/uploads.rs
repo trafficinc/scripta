@@ -78,16 +78,16 @@ impl Drop for Spool {
     fn drop(&mut self) {
         let mut cleaned = true;
         for path in self.stages.drain(..) {
-            if let Err(error) = path.close() {
-                if error.kind() != io::ErrorKind::NotFound {
-                    cleaned = false;
-                }
-            }
-        }
-        if let Err(error) = std::fs::remove_dir_all(self.directory.path()) {
-            if error.kind() != io::ErrorKind::NotFound {
+            if let Err(error) = path.close()
+                && error.kind() != io::ErrorKind::NotFound
+            {
                 cleaned = false;
             }
+        }
+        if let Err(error) = std::fs::remove_dir_all(self.directory.path())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            cleaned = false;
         }
         if cleaned {
             self.budget.used.fetch_sub(self.charged, Ordering::AcqRel);

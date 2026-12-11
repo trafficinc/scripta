@@ -895,14 +895,13 @@ impl Runtime {
         span: Span,
     ) -> Result<Value> {
         if let Some(instance) = self.checked_object(object, span)? {
-            if instance.class.has_private_fields() {
-                if let Some((owner, field)) = instance
+            if instance.class.has_private_fields()
+                && let Some((owner, field)) = instance
                     .class
                     .fields()
                     .find(|(_, field)| field.binding.name == name)
-                {
-                    self.check_field_access(owner, field, span)?;
-                }
+            {
+                self.check_field_access(owner, field, span)?;
             }
             if name == "trace" {
                 self.check_exception_trace(instance, span)?;

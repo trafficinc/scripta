@@ -206,12 +206,11 @@ impl Registration {
         // so explicit close or a later execution can retry cleanup.
         for locks in [true, false] {
             for handle in handles.iter().rev() {
-                if (handle.kind == Kind::Lock) == locks {
-                    if let Err(error) = handle.close() {
-                        if first.is_none() {
-                            first = Some(error);
-                        }
-                    }
+                if (handle.kind == Kind::Lock) == locks
+                    && let Err(error) = handle.close()
+                    && first.is_none()
+                {
+                    first = Some(error);
                 }
             }
         }

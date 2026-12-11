@@ -395,10 +395,10 @@ pub fn execute_with_extensions(
                     *path = relative.to_string_lossy().replace('\\', "/");
                 }
             }
-            if let Some(url) = &mut dep.git {
-                if cwd.join(&*url).is_dir() {
-                    *url = local_git_path(&cwd.join(&*url))?;
-                }
+            if let Some(url) = &mut dep.git
+                && cwd.join(&*url).is_dir()
+            {
+                *url = local_git_path(&cwd.join(&*url))?;
             }
             manifest.dependencies.insert((*name).into(), dep);
             let text = toml::to_string_pretty(&manifest)?;
@@ -694,12 +694,12 @@ impl Installer<'_> {
                 )));
             }
             let version = Version::parse(&package.version)?;
-            if let Some(req) = &dep.version {
-                if !VersionReq::parse(req)?.matches(&version) {
-                    return Err(fail(format!(
-                        "{name}: package version {version} does not satisfy {req}"
-                    )));
-                }
+            if let Some(req) = &dep.version
+                && !VersionReq::parse(req)?.matches(&version)
+            {
+                return Err(fail(format!(
+                    "{name}: package version {version} does not satisfy {req}"
+                )));
             }
             let digest = checksum(&source)?;
             if let Some(pin) = pin {

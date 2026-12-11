@@ -531,7 +531,7 @@ fn read_archive(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index)?;
-            let name = entry.name().to_owned();
+            let name = entry.name()?.into_owned();
             if entry.is_dir() {
                 return Err(fail("unexpected archive directory entry"));
             }
@@ -584,10 +584,11 @@ fn read_verified(path: &Path) -> Result<(String, Value, BTreeMap<String, Vec<u8>
     {
         return Err(fail("invalid release identity"));
     }
-    if let Some(extensions) = manifest.get("extensions") {
-        if extensions != &json!([]) && extensions != &json!(["sqlite"]) {
-            return Err(fail("invalid release extension list"));
-        }
+    if let Some(extensions) = manifest.get("extensions")
+        && extensions != &json!([])
+        && extensions != &json!(["sqlite"])
+    {
+        return Err(fail("invalid release extension list"));
     }
     let inventory = manifest["files"].as_object().ok_or("inventory missing")?;
     if files.len() != inventory.len() + 1 {

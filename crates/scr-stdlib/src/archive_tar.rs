@@ -42,10 +42,10 @@ fn zeros(context: &RuntimeContext<'_>, bytes: &[u8]) -> NativeResult<()> {
     Ok(())
 }
 fn terminated(field: &[u8]) -> NativeResult<()> {
-    if let Some(end) = field.iter().position(|b| *b == 0) {
-        if field[end..].iter().any(|b| *b != 0) {
-            return Err(invalid("nonzero data after TAR path terminator"));
-        }
+    if let Some(end) = field.iter().position(|b| *b == 0)
+        && field[end..].iter().any(|b| *b != 0)
+    {
+        return Err(invalid("nonzero data after TAR path terminator"));
     }
     Ok(())
 }

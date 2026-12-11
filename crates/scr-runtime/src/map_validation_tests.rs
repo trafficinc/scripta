@@ -281,7 +281,7 @@ fn generated_maps_match_hashed_validation_in_both_walkers() {
                 } else {
                     MapKey::String(format!("世界{number}").into())
                 };
-                let value = if random % 31 == 0 {
+                let value = if random.is_multiple_of(31) {
                     Value::Float(f64::INFINITY)
                 } else {
                     Value::Int(number as i64)

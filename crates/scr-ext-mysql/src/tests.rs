@@ -383,6 +383,34 @@ fn ca_reads_reuse_filesystem_policy_and_are_bounded_before_starting_workers() {
 }
 
 #[test]
+fn invalid_ca_bundles_cannot_fall_back_to_public_roots_or_start_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid-ca.pem");
+    let (mut runtime, count) = setup(MysqlOptions::default(), RuntimeOptions::default());
+    for data in [
+        b"not a certificate".as_slice(),
+        b"-----BEGIN CERTIFICATE-----\n!invalid!\n-----END CERTIFICATE-----\n",
+        b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
+        b"-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----\n",
+    ] {
+        std::fs::write(&path, data).unwrap();
+        runtime
+            .execute_source("$db = 42;", &mut Vec::new())
+            .unwrap();
+        let error = fails(
+            &mut runtime,
+            "mysql:host=localhost;dbname=x",
+            options(&[("tlsCaFile", Value::String(path.to_str().unwrap().into()))]),
+            "DbError",
+        );
+        assert!(error.message.contains("invalid MySQL CA certificates"));
+        assert_eq!(runtime.get_global("db"), Some(&Value::Int(42)));
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+    }
+}
+
+#[test]
 fn denied_filesystem_capability_and_connection_payload_fail_before_worker_allocation() {
     let dir = tempfile::tempdir().unwrap();
     let ca = dir.path().join("test-ca.crt");

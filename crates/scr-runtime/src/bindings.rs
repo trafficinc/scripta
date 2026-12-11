@@ -58,19 +58,17 @@ impl Bindings {
     }
 
     pub fn get_slot(&self, index: usize, name: &str) -> Option<&Value> {
-        if let Self::Slots(slots) = self {
-            if let Some((key, value)) = slots.get(index) {
-                if key == name {
-                    return Some(value);
-                }
-            }
+        if let Self::Slots(slots) = self
+            && let Some((key, value)) = slots.get(index)
+            && key == name
+        {
+            return Some(value);
         }
-        if let Self::Parameters(slots) = self {
-            if let Some((key, value)) = slots.get(index) {
-                if key.as_str() == name {
-                    return Some(value);
-                }
-            }
+        if let Self::Parameters(slots) = self
+            && let Some((key, value)) = slots.get(index)
+            && key.as_str() == name
+        {
+            return Some(value);
         }
         self.get(name)
     }

@@ -25,7 +25,8 @@ script packages and `require` do not enable it. The
 The `scr-ext-sqlite` crate uses [rusqlite](https://github.com/rusqlite/rusqlite)
 with bundled SQLite. Building it requires a C compiler as well as Rust; the
 finished binary does not require an installed SQLite library or the `sqlite3`
-command. This version uses rusqlite 0.40 to retain the project's Rust 1.85 minimum.
+command. This version uses rusqlite 0.41.1 with a patched bundled SQLite and requires
+Rust 1.89 or newer.
 Check platform-specific native toolchains before producing a release.
 
 ## Script API

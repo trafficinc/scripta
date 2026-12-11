@@ -122,13 +122,13 @@ fn variant(runtime: &mut Runtime, source: &str, general: bool) -> Result<u8, Run
     let mut program = scr_parser::parse(&scr_lexer::lex(source).unwrap()).unwrap();
     if general {
         for statement in &mut program.statements {
-            if let StatementKind::Expression(expr) = &mut statement.kind {
-                if matches!(expr.kind, ExprKind::Assignment(_, _, _)) {
-                    *expr = scr_ast::Expr {
-                        span: expr.span,
-                        kind: ExprKind::Grouped(Box::new(expr.clone())),
-                    };
-                }
+            if let StatementKind::Expression(expr) = &mut statement.kind
+                && matches!(expr.kind, ExprKind::Assignment(_, _, _))
+            {
+                *expr = scr_ast::Expr {
+                    span: expr.span,
+                    kind: ExprKind::Grouped(Box::new(expr.clone())),
+                };
             }
         }
     }

@@ -1,6 +1,5 @@
 //! Local JSON-lines logging. No network transports or global logger state.
 use crate::{date, filesystem::FilesystemPolicy, paths};
-use chrono::SecondsFormat;
 use scr_runtime::{NativeFunction, NativeResult, NativeSignature, NativeType, Runtime, Value};
 use std::{cell::RefCell, fs::OpenOptions, io::Write, path::PathBuf, rc::Rc};
 
@@ -99,7 +98,7 @@ pub(crate) fn register(
                     .filter(|(key, _)| sensitive_name(&key.to_string_lossy()))
                     .filter_map(|(_, value)| value.to_str().map(str::to_owned));
                 let message = redact(message, redacted_values.iter().cloned().chain(environment_secrets));
-                let timestamp = date::timestamp_millis(date::now_millis()?)?.to_rfc3339_opts(SecondsFormat::Millis, true);
+                let timestamp = date::log_timestamp(date::now_millis()?)?;
                 let mut record = serde_json::json!({"timestamp": timestamp, "level": level, "message": message}).to_string();
                 record.push('\n');
                 if let Some(path) = destination.borrow().as_ref() {

@@ -75,12 +75,12 @@ impl Runtime {
             }
             return Ok(MapKey::String(text.as_str().into()));
         }
-        if let ExprKind::Variable(name) = &literal.kind {
-            if let Some((_, Value::String(text))) = self.environments.lookup(name, false) {
-                // Variable evaluation does not validate the string here. Copy
-                // its bytes once, before a value expression can change it.
-                return Ok(MapKey::String(text.as_str().into()));
-            }
+        if let ExprKind::Variable(name) = &literal.kind
+            && let Some((_, Value::String(text))) = self.environments.lookup(name, false)
+        {
+            // Variable evaluation does not validate the string here. Copy
+            // its bytes once, before a value expression can change it.
+            return Ok(MapKey::String(text.as_str().into()));
         }
         let value = self.evaluate(expression, output)?;
         self.operation(

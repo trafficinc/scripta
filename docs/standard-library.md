@@ -2058,7 +2058,7 @@ milliseconds rather than PHP's nanosecond number or seconds/nanoseconds array.
 | API | Behavior |
 | --- | --- |
 | `Date::now(): int` | Current wall-clock Unix **seconds**; may move backward when the system clock changes. Timezone selection changes display, not this instant. |
-| `Date::format(timestamp: int, format: string, timezone: string optional): string` | Formats signed Unix seconds using [Chrono strftime directives](https://docs.rs/chrono/latest/chrono/format/strftime/). Omitted timezone means UTC; pass `"local"`, `"UTC"`, or an IANA name such as `"America/New_York"`. |
+| `Date::format(timestamp: int, format: string, timezone: string optional): string` | Formats signed Unix seconds using the strftime directives below. Omitted timezone means UTC; pass `"local"`, `"UTC"`, or an IANA name such as `"America/New_York"`. |
 | `Date::parse(value): int` | Parses RFC 3339 with an explicit `Z` or numeric offset, returning UTC Unix seconds. Subsecond precision is floored, including dates before 1970. |
 | `Date::sleep(milliseconds): null` | Same nonnegative int duration, `sleep` permission, and cooperative cancellation as global `sleep`. Uses monotonic elapsed time. |
 
@@ -2067,6 +2067,26 @@ Calendar timestamps use signed integer Unix seconds throughout `Date`,
 `Date::format(File::modified("report.json"), "%Y-%m-%dT%H:%M:%SZ")`
 formats a file modification time directly. Fractional format directives emit
 zeros because Date timestamps have whole-second precision.
+
+| Directives | Meaning |
+| --- | --- |
+| `%Y`, `%C`, `%y`, `%q` | Year, century, two-digit year, quarter |
+| `%m`, `%b` / `%h`, `%B`, `%d`, `%e`, `%j` | Month number/name, day, day with space padding, ordinal day |
+| `%a`, `%A`, `%w`, `%u` | Weekday name; weekday number from Sunday (0) or Monday (1) |
+| `%G`, `%g`, `%V`, `%U`, `%W` | ISO week-year/week; week number from Sunday or Monday |
+| `%H`, `%k`, `%I`, `%l`, `%M`, `%S`, `%p`, `%P` | Hours (24/12), minutes, seconds, AM/PM; `%k`/`%l` use space padding |
+| `%f`, `%3f`, `%6f`, `%9f`, `%.f`, `%.3f`, `%.6f`, `%.9f` | Fractional seconds; dot forms include a dot, except `%.f` is empty for whole seconds |
+| `%s`, `%Z`, `%z`, `%:z`, `%::z`, `%:::z` | Unix seconds, timezone abbreviation, offsets as ±HHMM / ±HH:MM / ±HH:MM:SS / ±HH |
+| `%D` / `%x`, `%F`, `%R`, `%T` / `%X`, `%r`, `%v`, `%c`, `%+` | `%m/%d/%y`, `%Y-%m-%d`, `%H:%M`, `%H:%M:%S`, `%I:%M:%S %p`, `%e-%b-%Y`, `%a %b %e %H:%M:%S %Y`, RFC 3339 |
+| `%%`, `%n`, `%t` | Literal percent, newline, tab |
+
+Numeric directives accept `-`, `_`, or `0` after `%` to select no, space, or zero
+padding. Flags do not apply to names or composite directives. Historical offset
+seconds are rounded to the nearest minute by `%z`, `%:z`, and `%+`; `%::z` retains
+seconds and `%:::z` truncates to hours. Calendar validation and arithmetic use the
+maintained time crate; this formatting dialect and its timestamp limits remain
+independent of the backend.
+
 
 **Migration:** earlier beta versions used milliseconds for `Date::now`,
 `Date::parse`, and `Date::format`. Remove `/ 1000` when comparing Date results
@@ -2105,7 +2125,7 @@ and timezone names that are empty, contain NUL, or exceed 255 UTF-8 bytes raise
 use an IANA name. Wrong types/counts, including an explicit null timezone, raise
 `TypeError`. Out-of-range timestamps raise `RangeError`: named/local timezone
 conversion supports Jiff's timestamp range (years -9999 through 9999); omitted or
-explicit UTC retains Chrono's existing wider range. Leap seconds remain unsupported.
+explicit UTC retains the wider range from year -262143 through 262142. Leap seconds remain unsupported.
 `Date::parse` still requires RFC 3339 with an explicit offset; it does not guess
 ambiguous or nonexistent local wall times. `Date::format` checks cancellation and
 preflights its exact output against the logical value budget before allocating.
@@ -2148,7 +2168,7 @@ known instant in an overlap. Invalid units or timezone selectors raise
 `DateError`. Explicit numeric offsets are not timezone selectors.
 
 Elapsed addition and differences ignore timezone and calendar units and use
-Chrono's existing wider UTC timestamp range, matching `Date::format` in UTC.
+the existing UTC timestamp range (years -262143 through 262142), matching `Date::format` in UTC.
 Out-of-range input/result timestamps or integer overflow raise `RangeError`.
 All results have whole-second precision; no subsecond rounding occurs in these
 new operations. Existing `Date::parse` flooring behavior is unchanged. Use
@@ -3334,7 +3354,7 @@ and option/address/shutdown failures leave the handle available for cleanup.
 UDP send-to errors report packet failure without a successful byte count. Closing
 the last reference/normal runtime teardown releases descriptors through RAII.
 Mio supplies safe cross-platform OS polling; Socket2 supplies safe bind/listen and
-options. Both existing dependency versions support Rust 1.85; this process API introduces no unsafe Rust. The separate native extension loader
+options. Both existing dependency versions support the Rust 1.89 minimum; this process API introduces no unsafe Rust. The separate native extension loader
 has the workspace's sole scoped unsafe exception. OS-specific behavior still requires native platform
 validation. See the [one-connection echo server](../examples/socket-echo.scripta).
 

@@ -233,7 +233,7 @@ Start in the repository root, whether obtained through Git or a source archive.
 A source build needs **Rust/Cargo installed through rustup** and a native C
 compiler/linker. Follow the [official Rust installation guide](https://doc.rust-lang.org/book/ch01-01-installation.html).
 The checkout pins Rust **1.99.1** in `rust-toolchain.toml`; rustup installs that
-compiler when needed. Rust **1.85** is the separately checked source minimum.
+compiler when needed. Rust **1.89** is the source minimum.
 The initial toolchain/dependency downloads require a network connection; running
 an installed interpreter on local scripts does not.
 

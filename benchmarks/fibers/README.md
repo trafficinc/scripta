@@ -226,9 +226,10 @@ all costs so a different policy can be reviewed against the same observations.
 
 The standalone package has its own Cargo.lock and is outside the production
 workspace. It pins corosensei 0.3.4, whose manifest declares Rust 1.59 and
-MIT OR Apache-2.0 licensing. Scripta's minimum remains Rust 1.85; Cargo resolves
-the experiment's dependencies for that minimum. Native validation with the
-pinned toolchain does not itself prove a build on the minimum compiler.
+MIT OR Apache-2.0 licensing. This standalone experiment requires Rust 1.89,
+matching its production workspace dependencies. Cargo resolves dependencies for
+that minimum. Native validation with the pinned toolchain does not itself prove
+a build on the minimum compiler.
 
 Corosensei supplies stack allocation/switching and unwind-on-drop through safe
 public APIs. Its implementation contains platform-specific unsafe code; this
