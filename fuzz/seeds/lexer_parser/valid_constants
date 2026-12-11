@@ -1,0 +1,1 @@
+const MAX = (2 + 3) * BASE; const ENABLED = !false && true; const MESSAGE = "é";

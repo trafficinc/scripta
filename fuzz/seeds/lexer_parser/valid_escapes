@@ -1,0 +1,1 @@
+echo "line\nreturn\rtab\tzero\0quote\"slash\\dollar\$brace\{"; echo 'quote\' slash\\';

@@ -1,0 +1,1 @@
+$one = new User(name: "Ada", age: 42); $two = new Models::User(1, age: 2); $three = new User();

@@ -1,0 +1,1 @@
+$a = $o->$field; $o->{"names"}[0] = 1; $o->{$prefix . "run"}(...$args); $value = f($x = 2)(3)[0]->name($x);

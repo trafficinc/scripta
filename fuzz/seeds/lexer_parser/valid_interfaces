@@ -1,0 +1,1 @@
+interface Reader { function read($n: int = 2, ...$rest: string): string; } interface Writer { function write($s: string): void; } class Store implements Reader, Writer {}

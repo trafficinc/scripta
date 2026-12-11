@@ -1,0 +1,1 @@
+$offset = 2; $factory = function ($step: int = 1): callable { return function ($n: int): int { return $n + $step + $offset; }; }; $call = $factory();

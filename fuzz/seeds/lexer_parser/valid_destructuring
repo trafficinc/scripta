@@ -1,0 +1,1 @@
+[$first, $second] = $pair; [$head, ...$tail] = $items; $items[] = 3; $object->items[] = 4;

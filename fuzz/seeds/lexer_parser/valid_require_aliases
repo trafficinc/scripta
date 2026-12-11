@@ -1,0 +1,1 @@
+require "lib/" . $name as Helpers; require_once("other") as Other; Helpers::greet();

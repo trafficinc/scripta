@@ -1,0 +1,1 @@
+$a = [1 => "one", "key" => null,]; $b = ["nested" => [true, [], ["x" => 1]]];

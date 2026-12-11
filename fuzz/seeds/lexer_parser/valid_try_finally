@@ -1,0 +1,1 @@
+try { try { throw "x"; } finally {} } catch (Error $error) {}

@@ -1,0 +1,2 @@
+echo "é é 🦀 世界    "; // Unicode stays in strings
+$x = 1;

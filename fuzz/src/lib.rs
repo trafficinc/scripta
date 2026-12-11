@@ -133,6 +133,45 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             assert!(bytes.len() <= MAX_INPUT_BYTES, "{}", path.display());
             lexer_parser(&bytes);
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name.starts_with("reject_lex_") {
+                let source = std::str::from_utf8(&bytes).unwrap();
+                assert!(
+                    scr_lexer::lex(source).is_err(),
+                    "{name}: expected lexer rejection"
+                );
+            } else if name.starts_with("valid_")
+                || name.starts_with("expr_")
+                || name.starts_with("reject_")
+                || name.starts_with("limit_")
+                || name.starts_with("lex_")
+            {
+                let source = std::str::from_utf8(&bytes).unwrap();
+                let tokens =
+                    scr_lexer::lex(source).unwrap_or_else(|error| panic!("{name}: {error}"));
+                if name.starts_with("valid_") {
+                    assert!(
+                        scr_parser::parse_with_diagnostics(&tokens).is_ok(),
+                        "{name}: expected valid program"
+                    );
+                } else if name.starts_with("expr_") {
+                    assert!(
+                        scr_parser::parse_expression(&tokens).is_ok(),
+                        "{name}: expected valid expression"
+                    );
+                } else if name.starts_with("limit_expr_") {
+                    let error = scr_parser::parse_expression(&tokens).unwrap_err();
+                    assert_eq!(error.code, "E0204", "{name}");
+                } else if name.starts_with("limit_program_") {
+                    let errors = scr_parser::parse_with_diagnostics(&tokens).unwrap_err();
+                    assert!(errors.iter().any(|error| error.code == "E0204"), "{name}");
+                } else if name.starts_with("reject_") {
+                    assert!(
+                        scr_parser::parse_with_diagnostics(&tokens).is_err(),
+                        "{name}: expected parser rejection"
+                    );
+                }
+            }
         }
     }
 }

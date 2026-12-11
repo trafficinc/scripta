@@ -1,0 +1,1 @@
+echo "{$fn(function () { return 1; })}";

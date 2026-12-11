@@ -1,0 +1,1 @@
+class Base { $id: int = 1; function value(): int { return $this->id; } } class Child extends Base implements First, Second { $name: string = "child"; }

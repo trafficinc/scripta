@@ -1,0 +1,1 @@
+$a = $items[1:3]; $b = $items[:]; $c = $items[:3:2]; $d = $items[1::2]; $e = $items[::]; $f = $items[::-1]; $g = $items[(1 + 2):(3 + 4):(+2)];

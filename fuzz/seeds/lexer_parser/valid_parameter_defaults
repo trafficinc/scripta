@@ -1,0 +1,1 @@
+function apply($item: Models::Item, $enabled: bool = true, $nothing: null = null, ...$rest: int): list { return [$item, $enabled, $nothing, $rest]; }

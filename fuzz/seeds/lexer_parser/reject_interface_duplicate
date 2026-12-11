@@ -1,0 +1,1 @@
+interface Item { function f(); function f(); }

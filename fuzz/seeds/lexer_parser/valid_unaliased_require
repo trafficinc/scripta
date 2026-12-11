@@ -1,0 +1,1 @@
+require "one"; require_once "two";

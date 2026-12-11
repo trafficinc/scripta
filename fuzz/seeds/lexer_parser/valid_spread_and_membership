@@ -1,0 +1,1 @@
+$all = [0, ...$left, ...[1, 2]]; $result = calculate(...$all); $found = "a" in $map; $text = "é" in "café";

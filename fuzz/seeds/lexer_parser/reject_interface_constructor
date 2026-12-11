@@ -1,0 +1,1 @@
+interface Item { function __construct(); }
