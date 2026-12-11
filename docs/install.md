@@ -153,10 +153,15 @@ install a service or registry file association.
 The README includes separate [macOS, Linux, and Windows build instructions](../README.md#build-from-source)
 with linker prerequisites, target selection, and commands to run the resulting executable.
 
-A source build requires Rust/Cargo and the native C linker/build tools. Dependencies
-are downloaded during the build unless already cached; this is separate from
-running an installed interpreter offline. Rustup honors rust-toolchain.toml and
-installs the pinned release compiler/components.
+A source build requires Rust 1.89 or newer and the native C linker/build tools.
+Dependencies are downloaded during the build unless already cached; this is
+separate from running an installed interpreter offline. Rustup honors
+rust-toolchain.toml and installs the pinned release compiler/components.
+
+For optional MySQL builds on Linux, also install OpenSSL development libraries
+and pkg-config. macOS and Windows MySQL builds use system TLS facilities. See
+[MySQL build prerequisites](database-connectors.md#building-and-identifying-mysql-support)
+and the [unreleased security and compatibility changes](releases/unreleased.md).
 
 ```sh
 # Native Unix build; use the actual host target from rustc -vV.

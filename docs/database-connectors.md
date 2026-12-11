@@ -10,7 +10,18 @@ native driver.
 ## Building and identifying MySQL support
 
 MySQL is opt-in; SQLite remains the only default CLI extension. From the workspace
-root, use the pinned toolchain and your native target. On Apple Silicon macOS:
+root, use the pinned toolchain and your native target.
+
+The source minimum is Rust 1.89. MySQL TLS uses system facilities on macOS and
+Windows, and OpenSSL on Linux. Linux builds with MySQL enabled need OpenSSL
+development libraries and pkg-config as well as the native C toolchain. On
+Ubuntu/Debian, install the build prerequisites with:
+
+```sh
+sudo apt-get install build-essential pkg-config libssl-dev
+```
+
+On Apple Silicon macOS, build with:
 
 ```sh
 MACOSX_DEPLOYMENT_TARGET=15.0 cargo build -p scr-cli --locked --features mysql --target aarch64-apple-darwin

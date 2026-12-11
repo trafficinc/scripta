@@ -104,6 +104,8 @@ and OS baselines.
 
 See the [0.3.0 release notes](docs/releases/0.3.0.md) for changes since `v0.2.2`,
 optional features, and compatibility considerations.
+The [unreleased changes](docs/releases/unreleased.md) describe dependency security
+fixes, the Rust 1.89 source minimum, and the MySQL TLS migration for the next release.
 
 ## What Scripta provides
 
