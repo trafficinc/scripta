@@ -1,152 +1,10 @@
 # Architecture
 
 Scripta is a synchronous AST interpreter written in safe Rust:
-**source → tokens → AST → evaluation**. Parsing finishes before execution.
-
-The non-executing checker uses registered native signatures and local declarations
-to diagnose definite type and interface-contract errors. Contract shape diagnostics
-are shared with runtime conformance checks; imported type identities and unresolved
-ancestry remain runtime decisions. Checking does not load or execute modules.
-Local interface method signatures also inform call arguments, bound method
-references and annotated return types without selecting a concrete implementation.
-
-Runtime identity and owned storage are distinct from inline `ExecutionState`
-bookkeeping: active frames, argument/operand scratch storage, lexical access and
-readonly initialization rights, instruction progress, and source/module traversal.
-The environment arena retains a `ScopeCursor` for the current lexical position,
-active caller roots and temporary receiver roots. Ordinary evaluation exclusively
-borrows one Runtime. The opt-in `experimental-fibers` feature adds a serialized
-world registry: only the running Runtime owns script data and host services;
-parked cursors contribute collector roots to the installed cursor. No arena
-reference or RefCell guard is retained across suspension. Separate runtimes and
-2 MiB coroutine stacks retain each owned child's evaluation state. Proven
-non-suspending callables can run inline with caller-state isolation.
-Carrier and prepared-stack runtimes start with empty host context and no
-capabilities. Attaching the caller's world installs its context, permissions,
-limits, identity and streams before execution. Preparing storage therefore does
-not repeatedly snapshot the process environment or query its working directory.
-Runtime construction with supplied options initializes fields directly; ordinary
-default construction still captures the host context once.
-
-Native execution cleanup runs every callback in reverse registration order,
-including after cancellation and fatal limits, and retries at runtime teardown.
-`Runtime::execution_cleanup_status()` returns a shared, sticky
-`ExecutionCleanupStatus` observer that remains readable after runtime drop without
-retaining resources. It records callback errors, including teardown-only errors;
-successful retries do not erase them. Observation is allocated lazily, so runtimes
-without an observer or cleanup failure need no additional shared allocation.
-Web workers observe both startup and request teardown and exit after cleanup
-failure before completing the response exchange or accepting another request.
-The supervisor reaps and replaces the worker through its existing recovery path.
-
-The CLI web worker's temporary allocator uses framed parent requests, separate
-from upload staging. The supervisor creates and records each path's filesystem
-identity before replying. Job ownership survives worker death and closes paths
-after the child is stopped; failed cleanup retains a bounded host reservation and
-guard for retry. Script capability/root checks remain in scr-stdlib, whose shared
-identity-removal helper is also used by ordinary temporary resources. The legacy
-`scr_web::run_worker` registration callback remains supported; embedders opt into
-supervised Temp allocation with `run_worker_with_temporary_allocator` and install
-the supplied optional hook through `scr_stdlib::register_with_temporary_allocator`.
-No filesystem backend is added to scr-runtime and no arbitrary startup recovery
-scan is performed.
-
-Request session lifetime is owned by the host's last `session::Session` guard,
-independently of script/native callable references to the session state. Ending
-that lifetime closes leases and expires uncommitted state without evaluating
-script code. Session and Web response/cookie functions check their originating
-runtime, as do file/CSV stream constructors and readers. Existing capability-free
-line/CSV close operations and deliberately host-owned stream/database lifetimes
-remain supported. Request input tracking retains only live open states; closed
-aliases cannot grow its weak registry indefinitely. Native extension instances
-retain destructor failure history until their registered cleanup reports it.
-
-Session records use same-directory staging with cancellation checks during bounded
-writes and before publication. Stable per-record locks are independent of replaced
-data inodes. Publication has no trailing cancellation check that could report an
-uncommitted record after replacement. ID rotation reserves a stable replacement
-lock without data, then atomically publishes a bounded, versioned private journal
-containing both IDs and the complete replacement payload. Journal publication is
-the commit decision. Post-decision errors close the session guard and release its
-leases; store admission replays the journal before granting further leases.
-Recovery validates framing, typed values, bounds and file policies, preserves an
-already-published replacement (including later revocation), and revokes the old ID.
-Contended record locks cause recovery to release the store lock and retry with
-cancellation/deadline checks, avoiding a cycle with an active request's commit.
-Rotation synchronizes directory entries on Unix; Windows recovery covers process
-interruption without directory synchronization. Ordinary record commits remain
-separate atomic replacements without a general power-loss durability promise.
-Processes sharing a store must use the same journal-aware implementation.
-
-Binary streams check cancellation again after I/O progress, closing state when
-that check rejects an undelivered result. Socket readiness operations apply the
-same completion check; incremental network/file effects cannot be rolled back.
-Native FFI admission reserves pending-wrapper vector capacity before accepting
-caller-owned state. Failure leaves the rejected state with its caller and drops
-previously pending wrappers during invocation unwind.
-
-The [experimental embedding API](experimental-fibers.md) makes the execution driver
-and teardown inseparable. It registers execution-scoped bindings, validates parent
-ownership/generations, unwinds children before native resource cleanup, then
-removes its bindings. Entry-file ancestry is inherited by children for circular
-include detection; active module initialization cannot control or suspend fibers.
-Parent-driven manual lifecycle is the only scheduling model. The CLI requires both its build feature and an explicit run/check opt-in; there
-is no scheduler, timer service or production I/O adapter.
-
-The optional dependency is pinned to corosensei 0.3.4 (MIT OR Apache-2.0,
-upstream MSRV 1.59). Its safe stack/coroutine API supplies stack switching and
-forced unwinding; upstream implementation contains platform-specific unsafe code.
-All Scripta runtime code retains `unsafe_code = "forbid"`. The dependency is
-absent from the default CLI/runtime graph. Native Linux/Windows and the macOS 15
-baseline are pending; the local experiment does not establish release support.
-
-Host invocation uses one crate-private path for frames, dispatch, output
-finalization and collection. Public `Runtime::invoke` supplies its existing
-per-invocation `ExecutionOutput`; internal callers can supply another
-`ScriptOutput` policy with a finisher that checks cancellation and sticky writer
-failure. Successful output finalization still precedes collection. The isolated
-coroutine experiment uses this boundary to expose shared byte accounting to
-native callbacks without adding a public task or invocation API.
-`ScriptOutput::check()` exposes policy health through borrowed output trait
-objects without emitting bytes or flushing the host stream. The default is
-successful; `ExecutionOutput` reports its existing cancellation and sticky failure
-state, with cancellation taking precedence. This does not create a new budget.
-
-Dynamic member expressions have a separate AST variant, leaving literal member
-plans intact. They evaluate their receiver and string name once and share normal
-object resolution, bound call dispatch and field validation. Assignment places
-borrow literal names or own computed names so RHS callbacks cannot redirect a
-pending write. The formatter distinguishes expression member braces from blocks.
-
-Private-field access carries a weak nominal class identity on method declarations
-and lexically created functions. Calls switch and restore this access context;
-native calls, required files and field defaults do not inherit caller privileges. Field reads and
-writes check the field's declaring owner before exposing or replacing values.
-Construction AST nodes box their metadata to keep ordinary expression size and
-recursive parser frames bounded. They retain argument labels separately from
-expression children.
-Named constructor calls validate and map fixed parameter positions before evaluating
-arguments in source order. The ordinary call binder consumes that map, evaluating
-omitted defaults in the same parameter scope; positional-only fast paths are not
-used for mapped calls. Braced initializers validate field shape and caller access,
-then populate ordinary field slots, skipping supplied fields' defaults. They grant
-no constructor privileges and reuse field annotation, payload, and scope checks.
-
-Readonly initialization additionally uses a weak receiver identity scoped only
-to the constructor call issued by `new`. Ordinary calls, includes and field/parameter defaults
-clear it; returning from a nested call restores it. Field storage presence tracks
-successful initialization, so rejected writes need no separate mutable flag.
-Readonly constructors carry their nominal declaring class identity even when
-all their fields are public. No initialization rights escape in callable metadata.
-Classes with private or readonly fields use ordinary method evaluation rather than
-scalar method plans; classes with only public mutable fields retain those plans. Weak access metadata
-creates no declaration/class ownership cycles or new collector roots.
-
-Switch statements retain one evaluated subject, compare labels with ordinary
-strict value equality, and run only the first selected arm in an implicit block
-scope. They consume break signals and propagate continue to enclosing loops.
-Existing execution plans fall back to AST interpretation for unsupported switch
-statements; syntax checking, validation and formatting traverse every arm.
+**source → tokens → AST → evaluation**. Parsing completes before execution.
+The non-executing checker combines native signatures and local declarations for
+definite type/interface errors; imported identities and unresolved ancestry remain
+runtime decisions. Checking never loads modules.
 
 ## Crate boundaries
 
@@ -169,147 +27,200 @@ statements; syntax checking, validation and formatting traverse every arm.
 | `scr-cli` | Commands, formatting, packages and worker entry points |
 | `scr-release` | Distribution packaging and verification |
 
-The runtime depends on syntax crates; standard-library and database backends
-register through its public [native interface](writing-extensions.md).
-The `scripta` and legacy `scr` commands share one CLI entry point.
+The runtime depends on syntax crates; stdlib/database backends register through
+the public [native interface](writing-extensions.md). `scripta` and legacy `scr`
+share one CLI entry point. Host filesystem, network and database backends stay
+outside `scr-runtime`.
 
 ## Runtime ownership
 
-Each runtime owns its scopes and execution state. Functions retain lexical scopes
-and runtime identity. Collections have value semantics; objects and callables have
-identity. Shared collection storage and immutable map-key text preserve independent
-snapshots on mutation.
+A runtime owns scopes, identity, script storage and inline `ExecutionState`
+bookkeeping: frames, scratch operands/arguments, lexical/readonly access,
+instruction progress and source/module traversal. Ordinary evaluation exclusively
+borrows it. The environment arena's `ScopeCursor` tracks the current lexical
+position and caller/receiver roots.
 
-Immutable host constants live in a separate runtime-owned registry. Existing bare
-identifier expressions resolve constants or function references, while `$` names
-retain lexical variable lookup. Constants accept only scalars and bytes, introduce
-no collector roots, and remain visible across isolated module boundaries. Native
-and script function names cannot collide with registered constants. The checker
-reads their types without executing extensions; the parser and formatter retain
-ordinary identifier syntax.
+Functions retain lexical scopes and runtime identity. Collections have value
+semantics with shared storage and independent snapshots on mutation; objects and
+callables have identity. Tracing reclaims unreachable captured scopes and script
+object cycles. Active calls, module caches and host-retained values remain roots;
+opaque native cycles need host cleanup.
 
+Native scalar/byte constants occupy a separate immutable runtime registry without
+collector roots. Lexical scalar constants occupy scope stores, commit only after
+successful restricted evaluation, and survive through captured/module roots.
+Bare names resolve constants/functions; `$` names resolve variables. Native
+constant/function names cannot collide; the checker reads types without extension
+execution. Scope recycling clears lexical constants.
 
-Scalar constants have a separate immutable store in each lexical scope and share
-bare-name resolution with functions. Declarations evaluate restricted scalar
-expressions in execution order and commit only on success. Scope recycling clears
-constant stores; captured scopes and isolated module roots retain them for readers.
+## Execution hot paths and limits
 
-Tracing reclaims unreachable captured scopes and script-object cycles. Active
-calls, cached modules and host-retained values remain roots. Opaque native
-ownership cycles require host cleanup. See the [language specification](language-spec.md)
-and [performance methodology](../benchmarks/README.md).
+Host invocation shares a crate-private path for frames, dispatch, output finishing
+and collection. Public `Runtime::invoke` retains per-invocation `ExecutionOutput`;
+internal callers may supply another `ScriptOutput`. Successful finalization checks
+cancellation/sticky writer failure before collection. Borrowed `ScriptOutput::check()`
+queries health without output/flushing or a new budget. Its default succeeds;
+`ExecutionOutput` reports cancellation/sticky failure, with cancellation first.
 
-## Extensions and packages
+Specialized plans retain ordinary validation and fall back to AST evaluation when
+unsupported. Semantics shared with [language-spec.md](language-spec.md) include:
 
-The experimental [native extension host](native-extensions.md) separates safe
-manifest/settings validation (`scr-extension-host`) from shared-library loading
-and foreign calls (`scr-extension-ffi`, the sole unsafe-code exception). Optional
-scripta.ini schema version 2 explicitly enables trusted installations. CLI checking
-and inspection register manifest signatures without opening libraries. Execution
-compares loaded descriptors against the manifest, then registers through the public
-runtime API with independent per-runtime state. Package preflight uses the same
-combined compiled/configured discovery catalog.
-
-Test and web supervisors capture resolved metadata, immutable typed settings and
-library hashes. Workers validate snapshots and artifacts before loading once per
-interpreter process. Web startup probes registration before Ready; each request
-gets a fresh runtime instance. Worker recycling and source-watch generations reuse
-the supervisor snapshot. Native dependencies and binaries require restart to update.
-
-One CLI registrar supplies extensions to execution, checking, embedding, test and
-web workers. SQLite is enabled by default; MySQL and PostgreSQL are optional.
-The optional `curl` feature registers [cURL easy and multi APIs](curl.md), including
-bare option constants. A single bounded multi driver also implements blocking
-execution. Transfer state remains runtime-local; native callbacks collect bounded
-bytes without executing script code. Explicit redirect validation, shared retained
-buffer accounting and execution cleanup live in `scr-ext-curl`, outside the runtime
-and existing standard-library HTTP backend. The default CLI graph excludes cURL.
-
-Its feature-gated `Http::batch` and `Http::downloadBatch` wrappers schedule directly
-on the same driver, release completed handle permits and keep results in input
-order. Standard-library HTTP helpers supply HttpResponse construction, retry rules
-and policy-aware download publication. Buffered downloads are published after
-transfer/result-budget checks; a batch is not a filesystem transaction. Custom
-embedding hosts explicitly pass matching HTTP/filesystem policy to both registrars.
-Discovery reads registered version/capability metadata without I/O. See
-[database connectors](database-connectors.md).
-
-[Packages](packages.md) validate native requirements during installation and
-execution; they do not install native drivers. Lockfiles remain host-independent.
-Module policies compose filesystem, package and development-watch restrictions.
-
-Package mutation holds a persistent versioned OS lock and recovers a fixed private
-transaction directory before constructing manifest edits. A bounded journal hashes
-exact old/new metadata copies; staged/previous/discarded trees have fixed names.
-Recovery rolls back until an atomic commit marker is published, then keeps the
-new installation. Finished transactions are detached before recursive cleanup,
-so interrupted cleanup cannot remove live rollback evidence. Cleanup preserves
-its ownership marker until the remaining contents are gone and rejects nonempty
-unrecognized directories. Invalid or denied
-state is retained and fails closed. Read-only validation/resolution uses shared
-leases and rejects pending recovery; it never installs or fetches. Lease guards
-explicitly unlock on drop so forked descriptors cannot extend their owner's lease.
-These leases
-cover validation reads, not a running application's full lifetime. Legacy
-unversioned sentinels require manual owner verification, and process-crash
-recovery does not establish a power-loss transaction for copied package graphs.
-
-## Web request hosting
-
-`scripta serve` uses an asynchronous supervisor and a bounded worker pool.
-Workers cache parsed entry scripts and create a fresh runtime per request.
-The supervisor manages admission, deadlines, workers and request files; web APIs
-register through the standard library. See [web hosting](web-servers.md).
-
-## Machine settings and mail submission
-
-CLI startup selects at most one optional scripta.ini, parses it with the shared
-strict INI visitor, validates schema versions 1/2 and namespaced settings, and captures
-typed immutable MailConfig values. This is independent of project scripta.toml and
-extension requirements. Mail settings grant no permissions; explicit schema-2 load entries separately
-authorize native code. Native
-registration receives StdlibOptions.mail; scr-runtime has no config, MIME, process
-submission or SMTP backend. Embedders opt in with explicit host settings.
-
-Test requests serialize the parent's MailConfig in the private bounded request.
-Web supervisors write a private temporary snapshot before spawning each worker and
-retain it until startup completes. The child validates and captures it before Ready;
-request reuse, watch generations and worker recycling reuse the supervisor's settings.
-Workers never rediscover INI or CA paths. Changing global settings requires restart.
-Existing worker permission bans are unchanged, including process execution.
-
-Mail uses mail-builder's Write interface through a bounded cancellation-aware sink.
-mail-send supplies SMTP command/reply parsing and transparency; separate MAIL/RCPT,
-DATA readiness and final acknowledgement stages track known rejection versus
-uncertain outcomes. A current-thread Tokio invocation owns cancellable DNS, TCP and
-verified Rustls operations; it retains no pool or detached submission task. Hickory
-avoids an uninterruptible OS getaddrinfo submission worker. Nested Tokio callers are
-rejected explicitly. Unix sendmail shares the existing process-group/job, capture,
-deadline, cancellation and joined-monitor lifecycle. No shell, credentials, raw
-message-controlled headers, durable queue or automatic retry is introduced.
-See [configuration](configuration.md) and [Mail::send](standard-library.md#mail-submission).
+- Dynamic members have a separate AST form; receiver/name evaluate once. Assignment
+  places retain names so RHS callbacks cannot redirect a pending write.
+- Weak nominal class identity controls private access. Calls restore lexical access;
+  natives, includes and defaults do not inherit caller privileges. Fields check
+  their declaring owner before reads/writes.
+- Boxed construction metadata bounds ordinary expression size. Named arguments map
+  fixed positions before source-order evaluation; normal binding supplies defaults.
+  Braced initializers validate shape/access, skip supplied defaults and grant no
+  constructor rights.
+- Readonly initialization uses a weak receiver identity scoped to `new`'s constructor.
+  Nested calls restore rights; ordinary calls/includes/defaults clear them. Storage
+  presence marks successful initialization. Callable metadata carries no rights.
+- Private/readonly classes use ordinary methods; public mutable classes may use
+  scalar plans. Weak metadata adds no class cycles or collector roots.
+- Switch retains one subject, uses strict equality and an implicit block for the
+  first matching arm; it consumes break and propagates continue. All arms are
+  checked/formatted, with AST fallback where needed.
 
 ## Native resource ownership
 
-Configured libraries use experimental ABI version 2. The FFI crate wraps opaque
-native state in runtime-owned ExtensionResource objects and keeps only weak registry
-references. Script aliases share closed state. Per-invocation pending ownership
-rolls back unreturned handles on failure; execution cleanup and RAII close all
-remaining handles without script evaluation. Runtime/extension identity, closed
-state, payload and live-wrapper ceilings are checked before native access. The
-Rust SDK remains inside the FFI crate and supplies typed callbacks, descriptor
-storage, panic boundaries and scoped resource borrows. The safe host crate adds
-resource signatures to manifest inspection without opening libraries.
+Cleanup callbacks run in reverse order after normal completion, cancellation and
+fatal limits, and retry at
+runtime teardown without script evaluation. Lazily allocated
+`Runtime::execution_cleanup_status()` observers outlive runtime drop without
+retaining resources; failure history stays sticky despite successful retries.
+Native destructor failures remain recorded until registered cleanup observes them.
+
+Configured ABI-2 resources use runtime-owned `ExtensionResource` wrappers and weak
+registries. Aliases share closed state; pending invocation handles roll back if
+unreturned. Identity, closed state, payload and live-wrapper ceilings precede native
+access. Fallible pending-vector reservation happens before accepting caller state;
+rejected state remains caller-owned. SDK callbacks provide panic boundaries and
+scoped borrows inside the FFI crate.
+
+The last host `session::Session` guard ends session authority independently of saved
+callables. Session/Web/cookie and file/CSV constructors/readers enforce their
+originating runtime; capability-free line/CSV close and explicitly host-owned
+stream/database lifetimes remain supported. Input registries prune closed aliases.
+Binary/socket operations recheck cancellation after progress and close state when
+an undelivered result is rejected; external effects are not rolled back.
+
+## Extensions and packages
+
+The [experimental native ABI](native-extensions.md) separates safe manifest/settings
+validation from trusted loading/foreign calls: `scr-extension-ffi` is the sole
+scoped unsafe-code exception. Optional schema-2 `scripta.ini` explicitly enables
+libraries. Checking/inspection use manifest signatures without loading; execution
+matches loaded descriptors and registers independent per-runtime state.
+
+One CLI registrar supplies execution, checking, embedding, tests and web workers.
+Supervisors capture resolved metadata, library hashes and immutable settings;
+workers verify before loading once per process. Web startup probes registration
+before Ready; each request gets a fresh runtime. Recycling/watch generations reuse
+snapshots; native binary/config changes need restart. Package preflight uses the
+same compiled/configured discovery catalog.
+
+SQLite is default; MySQL/PostgreSQL and [cURL](curl.md) are optional. cURL's bounded
+multi driver serves blocking/concurrent transfers with runtime-local state and
+no script callbacks. Redirect validation, retained-buffer accounting and cleanup
+stay outside the runtime/std HTTP backend. Batch wrappers preserve input order and
+reuse stdlib response/retry/filesystem policy; downloads publish after checks,
+not as a filesystem transaction. Custom hosts pass matching policies to registrars.
+Discovery itself is metadata-only; see [database connectors](database-connectors.md).
+
+[Packages](packages.md) validate native requirements at install and execution,
+without installing drivers. Host-independent locks and module policies compose
+filesystem/package/watch restrictions. Mutation holds a persistent OS lease and
+recovers a bounded private journal of fixed paths and hashed metadata before
+manifest edits: rollback before the
+commit marker, retain the new installation afterward. Finished transactions detach
+before cleanup, retaining ownership evidence and refusing unknown nonempty state.
+Shared validation leases explicitly unlock on drop, including with inherited file
+descriptors; reads reject pending recovery without fetching/repair. Legacy sentinels
+need owner verification. Leases do not pin an application's lifetime or make copied
+graphs power-loss durable; [package operations](packages.md#install-and-update)
+define the limits and recovery procedure.
+
+CLI Git work lazily uses a separate temporary-root owner and persistent group/job
+executor. Pipe disconnect triggers signalling before reaping, then identity-checked
+cleanup; normal completion requires acknowledgement. Frames/output are bounded;
+replaced roots are preserved. Embedding remains direct, with no guessed worker
+support in arbitrary executables. Helper/OS death and escaped groups require
+separate ownership policy; there is no arbitrary startup scan.
+
+## Web request hosting
+
+`scripta serve` combines an asynchronous supervisor and bounded worker pool.
+Workers cache parsed entry scripts and create fresh request runtimes; the supervisor
+owns admission, deadlines, workers and request files. Cleanup failure at startup or
+request teardown retires the worker before response completion/reuse; the supervisor
+reaps and replaces it. See [hosting](web-servers.md).
+
+Supervised Temp allocation records filesystem identity before replying and retains
+job ownership until a dead worker is stopped. Failed cleanup keeps bounded
+reservations for retry. Script capability/root checks remain in stdlib; upload
+staging is separate. Embedders keep `scr_web::run_worker` or opt into
+`run_worker_with_temporary_allocator` plus
+`scr_stdlib::register_with_temporary_allocator`. No runtime filesystem backend or
+arbitrary recovery scan is introduced.
+
+Session writes use same-directory staging, bounded cancellation checks and stable
+lock files separate from replaced data. Publication has no trailing cancellation
+check implying rollback. Rotation reserves a lock without data, then publishes a
+versioned journal containing both IDs and the replacement. This is the commit
+decision: later failures close the guard/release leases, and store admission
+recovers before granting leases. Replay validates policy/data, preserves an already
+published replacement (including later revocation), and revokes the old ID.
+Contended records release the store lock before cancellable retry to avoid deadlock.
+Rotation syncs Unix directories; Windows covers process interruption without that
+sync. Ordinary records have no general power-loss promise. Shared stores require
+journal-aware processes; see [sessions](standard-library.md#sessions).
+
+## Machine settings and mail submission
+
+Optional `scripta.ini` uses the shared strict visitor for schema 1/2 and typed,
+immutable settings, independently of project manifests. Mail settings grant no
+permissions; schema-2 load entries authorize native code. Embedders supply explicit
+host settings; stdlib receives `StdlibOptions.mail`, with no config/MIME/submission
+backend in the runtime. Test requests serialize settings; web workers validate a
+private snapshot before Ready and never rediscover INI/CA paths. Updates need restart.
+
+Mail encoding uses a bounded cancellation-aware Write sink. SMTP stages distinguish
+known rejection from uncertain submission; cancellable DNS/TCP/verified Rustls run
+in one current-thread Tokio invocation, without pools or detached submission.
+Nested Tokio callers are rejected. Unix sendmail uses existing group/job, capture,
+deadline and joined-monitor lifecycle. No shell, message-controlled headers,
+durable queue or automatic retry is added. See [configuration](configuration.md)
+and [Mail::send](standard-library.md#mail-submission).
 
 ## Calendar and MySQL TLS backends
 
-The standard library uses time for calendar primitives and RFC date parsing, and
-Jiff for bundled timezone rules and local-zone discovery. A bounded strftime
-adapter preserves the language's established directives and wider UTC timestamp
-range. Frozen reference fixtures cover formatting and parsing compatibility;
-formatting still preflights output and checks cancellation before allocation.
+`time` supplies calendar/RFC parsing; Jiff supplies bundled zones/discovery. A bounded
+strftime adapter preserves directives and wider UTC ranges with frozen fixtures,
+preflight budgets and cancellation. MySQL uses native-tls (system TLS on macOS/
+Windows, OpenSSL on Linux), verified certificates/hostnames, TLS 1.2 minimum and
+bounded private CA snapshots. SMTP/PostgreSQL/HTTP retain Rustls. Validation remains
+native-platform-specific.
 
-The optional MySQL driver uses native-tls: system TLS on macOS and Windows,
-OpenSSL on Linux. Certificate and hostname verification stay enabled, with a
-TLS 1.2 minimum and bounded private CA snapshots. SMTP, PostgreSQL and HTTP keep
-their existing Rustls paths. Native backend validation remains platform-specific.
+## Experimental fibers
+
+The opt-in [fiber API](experimental-fibers.md) serializes world ownership: only the
+running runtime owns script data/services; parked cursors remain collector roots.
+Separate runtimes and 2 MiB coroutine stacks retain child evaluation state, with
+no arena references/RefCell guards across suspension. Proven non-suspending calls
+may run inline with caller-state isolation. Empty carrier/prepared runtimes receive
+context, capabilities, identity, limits and streams only on world attachment;
+preparation avoids repeated environment/cwd snapshots. Ordinary construction
+captures host context once; supplied options initialize fields directly.
+
+Execution and teardown are inseparable: validate parent ownership/generations,
+unwind children before native cleanup, then remove bindings. Children inherit
+entry ancestry for include-cycle checks; active module initialization cannot
+control/suspend fibers. Lifecycle is parent-driven, with no scheduler/timers or
+production I/O adapter; the CLI needs both build feature and explicit opt-in.
+
+Pinned corosensei 0.3.4 (MIT/Apache-2.0, upstream MSRV 1.59) provides safe stack
+switching/unwinding over platform unsafe internals; Scripta runtime code still
+forbids unsafe. The dependency is absent by default. Native Linux/Windows and the
+macOS 15 baseline remain pending; local experiments do not establish release support.

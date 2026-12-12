@@ -8,6 +8,27 @@ use crate::{formatter, pipeline};
 
 pub fn main() -> ExitCode {
     let raw: Vec<_> = env::args_os().skip(1).collect();
+    // Internal Git helpers do not load machine configuration or native libraries.
+    if raw
+        .first()
+        .is_some_and(|arg| arg == "__package-git-supervisor")
+    {
+        return if raw.len() == 1 {
+            crate::packages::git_worker(None)
+        } else {
+            ExitCode::from(2)
+        };
+    }
+    if raw
+        .first()
+        .is_some_and(|arg| arg == "__package-git-executor")
+    {
+        return if raw.len() == 2 {
+            crate::packages::git_worker(Some(raw[1].clone().into()))
+        } else {
+            ExitCode::from(2)
+        };
+    }
     let internal = raw
         .first()
         .is_some_and(|a| a == "__test-worker" || a == "__web-worker");
@@ -65,7 +86,7 @@ pub fn main() -> ExitCode {
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
                 .and_then(|cwd| {
                     crate::extensions::with_configured(&native.extensions, |catalog| {
-                        crate::packages::execute_with_extensions(&arguments, &cwd, catalog)
+                        crate::packages::execute_in_cli(&arguments, &cwd, catalog)
                     })
                 }) {
                 Ok(message) => {

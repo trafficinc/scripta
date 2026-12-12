@@ -65,7 +65,7 @@ pub(super) fn load(
         if !local.is_dir() && !source.contains("://") && !source.contains('@') {
             return Err(fail("package index file or repository not found"));
         }
-        checkout = tempfile::tempdir()?;
+        checkout = git_temporary()?;
         let repo = checkout.path().join("index");
         let url = if local.is_dir() {
             local_git_path(&local)?

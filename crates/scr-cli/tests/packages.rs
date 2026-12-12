@@ -1120,3 +1120,477 @@ fn unqualified_owner_and_namespaced_packages_have_disjoint_storage() {
     ok(&app, &["remove", "scripta/template"]);
     assert_eq!(ok(&app, &["list"]), "No dependencies\n");
 }
+
+#[cfg(unix)]
+mod git_lifetime {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        os::unix::fs::PermissionsExt,
+        path::PathBuf,
+        process::{Child, ChildStdin, Stdio},
+        sync::mpsc::{self, Receiver},
+        thread,
+        time::{Duration, Instant},
+    };
+    const LIMIT: usize = 4 * 1024 * 1024;
+    struct Fixture {
+        directory: tempfile::TempDir,
+        app: PathBuf,
+        control: PathBuf,
+        tmp: PathBuf,
+        bin: PathBuf,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let app = directory.path().join("app");
+            let control = directory.path().join("control");
+            let tmp = directory.path().join("temporary");
+            let bin = directory.path().join("bin");
+            for path in [&app, &control, &tmp, &bin] {
+                fs::create_dir(path).unwrap();
+            }
+            fs::write(app.join("scripta.toml"), "# preserve\r\n[dependencies.helper]\r\ngit='https://example.invalid/repo'\r\nrev='main'\r\n").unwrap();
+            fs::write(
+                bin.join("git"),
+                r#"#!/bin/sh
+ctl=$SCRIPTA_GIT_CONTROL
+hooks=
+for arg do
+ case "$arg" in core.hooksPath=*) hooks=${arg#core.hooksPath=} ;; esac
+done
+[ "$GIT_TERMINAL_PROMPT" = 0 ] || exit 91
+[ -d "$hooks" ] || exit 92
+printf '%s\n' "$(dirname "$hooks")" > "$ctl/root"
+printf '%s\n' "$$" > "$ctl/git.pid"
+case "$SCRIPTA_GIT_MODE" in
+ block)
+  /bin/sh -c 'n=0; while [ "$n" -lt 6000 ]; do printf x >> "$SCRIPTA_GIT_CONTROL/descendant-pulse"; n=$((n+1)); sleep 0.01; done' &
+  printf '%s\n' "$!" > "$ctl/descendant.pid"
+  printf ready > "$ctl/ready"
+  n=0; while [ "$n" -lt 6000 ]; do printf x >> "$ctl/pulse"; n=$((n+1)); sleep 0.01; done
+  ;;
+ exact) dd if=/dev/zero bs=1048576 count=4 2>/dev/null ;;
+ stderr-exact) { dd if=/dev/zero bs=1048576 count=4 2>/dev/null; } >&2 ;;
+ stdout-over) dd if=/dev/zero bs=1048576 count=4 2>/dev/null; printf x ;;
+ stderr-over) { dd if=/dev/zero bs=1048576 count=4 2>/dev/null; printf x; } >&2 ;;
+ invalid-utf8) printf '\377' ;;
+ credential)
+  printf 'secret-in-url' >&2
+  dd if=/dev/zero bs=1024 count=32 2>/dev/null | tr '\000' x >&2
+  printf 'https://user:secret-in-url@example.invalid/repo' >&2
+  exit 1
+  ;;
+ ok) printf ok ;;
+ *) exit 93 ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
+            Self {
+                directory,
+                app,
+                control,
+                tmp,
+                bin,
+            }
+        }
+        fn command(&self, mode: &str) -> Command {
+            let mut paths = vec![self.bin.clone()];
+            paths.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            let mut command = Command::new(env!("CARGO_BIN_EXE_scripta"));
+            command
+                .current_dir(&self.app)
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .env("TMPDIR", &self.tmp)
+                .env("SCRIPTA_GIT_CONTROL", &self.control)
+                .env("SCRIPTA_GIT_MODE", mode)
+                .env_remove("SCR_PACKAGE_INDEX");
+            command
+        }
+        fn wait(&self, name: &str) {
+            let start = Instant::now();
+            while !self.control.join(name).exists() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "missing Git checkpoint {name}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn empty(&self) {
+            assert_eq!(
+                fs::read_dir(&self.tmp).unwrap().count(),
+                0,
+                "Git temporary storage remained"
+            );
+        }
+    }
+    struct Process(Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    type Reply = (serde_json::Value, Vec<u8>);
+    fn read_frame(input: &mut impl Read) -> Option<Vec<u8>> {
+        let mut header = [0; 4];
+        if input.read_exact(&mut header).is_err() {
+            return None;
+        }
+        let len = u32::from_be_bytes(header) as usize;
+        assert!(len <= LIMIT);
+        let mut bytes = vec![0; len];
+        input.read_exact(&mut bytes).unwrap();
+        Some(bytes)
+    }
+    fn write_frame(output: &mut impl Write, bytes: &[u8]) {
+        output
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        output.write_all(bytes).unwrap();
+        output.flush().unwrap();
+    }
+    struct Protocol {
+        child: Process,
+        input: Option<ChildStdin>,
+        receive: Receiver<Reply>,
+        root: PathBuf,
+    }
+    impl Protocol {
+        fn start(fixture: &Fixture, mode: &str) -> Self {
+            let mut child = fixture
+                .command(mode)
+                .arg("__package-git-supervisor")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let input = child.stdin.take();
+            let mut stdout = child.stdout.take().unwrap();
+            let (send, receive) = mpsc::sync_channel(1);
+            thread::spawn(move || {
+                while let Some(metadata) = read_frame(&mut stdout) {
+                    let Some(bytes) = read_frame(&mut stdout) else {
+                        break;
+                    };
+                    if send
+                        .send((serde_json::from_slice(&metadata).unwrap(), bytes))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let mut client = Self {
+                child: Process(child),
+                input,
+                receive,
+                root: PathBuf::new(),
+            };
+            let (ready, bytes) = client.reply();
+            assert!(bytes.is_empty());
+            client.root = ready["Ready"]["root"].as_str().unwrap().into();
+            assert!(client.root.is_dir());
+            client
+        }
+        fn request(&mut self, args: &[&str]) {
+            write_frame(
+                self.input.as_mut().unwrap(),
+                &serde_json::to_vec(&serde_json::json!({"version":1,"root":null,"args":args}))
+                    .unwrap(),
+            );
+        }
+        fn reply(&self) -> Reply {
+            self.receive.recv_timeout(Duration::from_secs(10)).unwrap()
+        }
+        fn finish(&mut self) -> Reply {
+            self.input.take();
+            let reply = self.reply();
+            let start = Instant::now();
+            loop {
+                if self.child.0.try_wait().unwrap().is_some() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(5));
+            }
+            reply
+        }
+    }
+    impl Drop for Protocol {
+        fn drop(&mut self) {
+            self.input.take();
+            let start = Instant::now();
+            while self.child.0.try_wait().ok().flatten().is_none()
+                && start.elapsed() < Duration::from_secs(2)
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    fn dead(pid: &str) -> bool {
+        !Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+    #[test]
+    fn force_killed_cli_stops_git_descendants_and_reclaims_clone_and_index_storage() {
+        for index in [false, true] {
+            let fixture = Fixture::new();
+            let original = fs::read(fixture.app.join("scripta.toml")).unwrap();
+            let arguments = if index {
+                vec!["search", "--index", "https://example.invalid/index"]
+            } else {
+                vec!["install"]
+            };
+            let mut command = fixture.command("block");
+            command
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut parent = Process(command.spawn().unwrap());
+            fixture.wait("ready");
+            let git = fs::read_to_string(fixture.control.join("git.pid")).unwrap();
+            let descendant = fs::read_to_string(fixture.control.join("descendant.pid")).unwrap();
+            let root = PathBuf::from(
+                fs::read_to_string(fixture.control.join("root"))
+                    .unwrap()
+                    .trim(),
+            );
+            assert!(root.starts_with(fs::canonicalize(&fixture.tmp).unwrap()));
+            assert!(root.is_dir());
+            parent.0.kill().unwrap();
+            parent.0.wait().unwrap();
+            let start = Instant::now();
+            while root.exists() || !dead(git.trim()) || !dead(descendant.trim()) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "Git or its owned storage outlived a killed CLI"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            fixture.empty();
+            assert_eq!(
+                fs::read(fixture.app.join("scripta.toml")).unwrap(),
+                original
+            );
+            assert!(!fixture.app.join("scripta.lock").exists());
+            if !index {
+                let result = fixture
+                    .command("ok")
+                    .args(["install", "--offline"])
+                    .output()
+                    .unwrap();
+                assert!(!result.status.success());
+                assert!(
+                    String::from_utf8_lossy(&result.stderr)
+                        .contains("offline installation cannot fetch")
+                );
+                assert!(!fixture.app.join(".scripta/install-transaction").exists());
+                fixture.empty();
+            }
+        }
+    }
+    #[test]
+    fn supervised_git_stream_limits_are_exact_and_failures_close_owned_storage() {
+        for mode in [
+            "exact",
+            "stderr-exact",
+            "stdout-over",
+            "stderr-over",
+            "credential",
+        ] {
+            let fixture = Fixture::new();
+            let mut client = Protocol::start(&fixture, mode);
+            client.request(&[
+                "ls-remote",
+                "https://user:secret-in-url@example.invalid/repo",
+            ]);
+            let (reply, bytes) = client.reply();
+            if matches!(mode, "exact" | "stderr-exact") {
+                assert!(reply["Output"]["error"].is_null());
+                assert_eq!(bytes.len(), if mode == "exact" { LIMIT } else { 0 });
+            } else {
+                let error = reply["Output"]["error"].as_str().unwrap();
+                assert!(bytes.is_empty());
+                assert!(!error.contains("secret-in-url"));
+                assert!(
+                    error.contains(if mode == "credential" {
+                        "REDACTED"
+                    } else {
+                        "4 MiB"
+                    }),
+                    "{error}"
+                );
+            }
+            let (stopped, bytes) = client.finish();
+            assert!(stopped["Stopped"]["error"].is_null());
+            assert!(bytes.is_empty());
+            fixture.empty();
+        }
+    }
+    #[test]
+    fn cli_git_failures_report_bounded_errors_and_leave_recoverable_project_state() {
+        for mode in ["stdout-over", "stderr-over", "invalid-utf8", "credential"] {
+            let fixture = Fixture::new();
+            let before = fs::read(fixture.app.join("scripta.toml")).unwrap();
+            let result = fixture.command(mode).arg("install").output().unwrap();
+            assert!(!result.status.success());
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                error.contains(match mode {
+                    "invalid-utf8" => "not UTF-8",
+                    "credential" => "REDACTED",
+                    _ => "4 MiB",
+                }),
+                "{error}"
+            );
+            assert!(!error.contains("secret-in-url"));
+            assert!(error.len() < 20 * 1024);
+            fixture.empty();
+            assert_eq!(fs::read(fixture.app.join("scripta.toml")).unwrap(), before);
+            assert!(!fixture.app.join("scripta.lock").exists());
+            assert!(!fixture.app.join(".scripta/install-transaction").exists());
+        }
+    }
+    #[test]
+    fn replaced_supervisor_root_is_preserved_and_cleanup_failure_is_reported() {
+        let fixture = Fixture::new();
+        let mut client = Protocol::start(&fixture, "ok");
+        let outside = fixture.directory.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("sentinel"), b"keep").unwrap();
+        let moved = fixture.directory.path().join("moved");
+        fs::rename(&client.root, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &client.root).unwrap();
+        let (reply, _) = client.finish();
+        assert!(
+            reply["Stopped"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("cleanup failed")
+        );
+        assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"keep");
+        assert!(moved.is_dir());
+        assert!(
+            fs::symlink_metadata(&client.root)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+    #[test]
+    fn configured_symlink_and_default_temporary_parents_are_supported() {
+        let mut fixture = Fixture::new();
+        let physical = fixture.tmp.clone();
+        let alias = fixture.directory.path().join("temporary-alias");
+        std::os::unix::fs::symlink(&physical, &alias).unwrap();
+        fixture.tmp = alias.clone();
+        let mut client = Protocol::start(&fixture, "ok");
+        assert!(
+            client
+                .root
+                .starts_with(fs::canonicalize(&physical).unwrap())
+        );
+        client.request(&["--version"]);
+        let (reply, bytes) = client.reply();
+        assert!(reply["Output"]["error"].is_null());
+        assert_eq!(bytes, b"ok");
+        assert!(client.finish().0["Stopped"]["error"].is_null());
+        fixture.empty();
+        assert!(
+            fs::symlink_metadata(&alias)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        for explicit_tmp in [true, false] {
+            let mut command = fixture.command("credential");
+            if explicit_tmp {
+                command.env("TMPDIR", "/tmp");
+            } else {
+                command.env_remove("TMPDIR");
+            }
+            let output = command.arg("install").output().unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("REDACTED"));
+            let root = PathBuf::from(
+                fs::read_to_string(fixture.control.join("root"))
+                    .unwrap()
+                    .trim(),
+            );
+            if explicit_tmp {
+                assert!(root.starts_with(fs::canonicalize("/tmp").unwrap()));
+            } else {
+                assert!(root.is_absolute());
+            }
+            assert!(!root.exists());
+            assert!(!fixture.app.join(".scripta/install-transaction").exists());
+        }
+    }
+    #[test]
+    fn non_utf8_temporary_parent_is_rejected_before_filesystem_access() {
+        use std::os::unix::ffi::OsStringExt;
+        let fixture = Fixture::new();
+        let path = fixture
+            .directory
+            .path()
+            .join(std::ffi::OsString::from_vec(b"non-utf8-\xff".to_vec()));
+        let before = fs::read_dir(fixture.directory.path()).unwrap().count();
+        let output = fixture
+            .command("ok")
+            .env("TMPDIR", &path)
+            .arg("install")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8"));
+        assert_eq!(
+            fs::read_dir(fixture.directory.path()).unwrap().count(),
+            before
+        );
+        fixture.empty();
+        assert!(!path.exists());
+        assert!(!fixture.app.join(".scripta/install-transaction").exists());
+    }
+    #[test]
+    fn malformed_supervisor_requests_are_bounded_and_cleanup_the_owned_root() {
+        for bytes in [
+            b"{".to_vec(),
+            serde_json::to_vec(&serde_json::json!({"version":1,"root":null,"args":[]})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"version":2,"root":null,"args":["x"]})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"version":1,"root":null,"args":vec!["x";257]}))
+                .unwrap(),
+            serde_json::to_vec(
+                &serde_json::json!({"version":1,"root":null,"args":["x"],"unknown":true}),
+            )
+            .unwrap(),
+        ] {
+            let fixture = Fixture::new();
+            let mut client = Protocol::start(&fixture, "ok");
+            write_frame(client.input.as_mut().unwrap(), &bytes);
+            let (reply, _) = client.finish();
+            assert!(reply.get("Stopped").is_some());
+            fixture.empty();
+        }
+        for header in [(1024u32 * 1024 + 1).to_be_bytes().to_vec(), vec![0, 0]] {
+            let fixture = Fixture::new();
+            let mut client = Protocol::start(&fixture, "ok");
+            client.input.as_mut().unwrap().write_all(&header).unwrap();
+            let (reply, _) = client.finish();
+            assert!(reply.get("Stopped").is_some());
+            fixture.empty();
+        }
+    }
+}

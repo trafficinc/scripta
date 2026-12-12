@@ -1125,7 +1125,7 @@ impl Installer<'_> {
                         "{name} is not installed with its locked checksum; offline installation cannot fetch Git packages"
                     )));
                 }
-                let temp = source_temp.insert(tempfile::tempdir()?);
+                let temp = source_temp.insert(git_temporary()?);
                 let repo = temp.path().join("repo");
                 let url = dep.git.as_ref().unwrap();
                 // Relative Git paths in hand-written manifests use the manifest directory.
@@ -1283,30 +1283,685 @@ impl Installer<'_> {
 fn is_commit(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
+fn git_temporary() -> Result<scr_stdlib::filesystem::OwnedTemporary> {
+    let parent = match git_supervision::temporary_parent()? {
+        Some(parent) => parent,
+        None => fs::canonicalize(std::env::temp_dir())?,
+    };
+    scr_stdlib::filesystem::OwnedTemporary::create(&parent, true).map_err(Into::into)
+}
 fn git(root: Option<&Path>, args: &[&str]) -> Result<String> {
-    let mut command = Command::new("git");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    // Keep checkouts independent of machine line-ending defaults and prevent
-    // hooks inherited from Git templates/configuration from running on install.
-    let hooks = tempfile::tempdir()?;
-    command
-        .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c"])
-        .arg(format!("core.hooksPath={}", hooks.path().display()));
-    if let Some(root) = root {
-        command.arg("-C").arg(root);
+    validate_git_arguments(args)?;
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let bytes = match git_supervision::request(root, &args) {
+        Some(result) => result?,
+        None => git_supervision::run_git(
+            root,
+            &args,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+        )?,
+    };
+    String::from_utf8(bytes).map_err(|_| fail("Git output is not UTF-8"))
+}
+fn validate_git_arguments(args: &[&str]) -> Result<()> {
+    let bytes = args
+        .iter()
+        .try_fold(0usize, |total, arg| total.checked_add(arg.len()));
+    if args.is_empty() || args.len() > 256 || bytes.is_none_or(|bytes| bytes > 1024 * 1024) {
+        return Err(fail("Git arguments exceed 256 entries or 1 MiB"));
     }
-    let output = command.args(args).output().map_err(|e| {
-        fail(format!(
-            "cannot run Git (install Git to use Git packages): {e}"
-        ))
-    })?;
-    if !output.status.success() {
-        return Err(fail(format!(
-            "Git failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    Ok(())
+}
+
+pub(crate) fn execute_in_cli(
+    args: &[std::ffi::OsString],
+    cwd: &Path,
+    extensions: &[crate::extensions::ExtensionInfo],
+) -> Result<String> {
+    git_supervision::scope(|| execute_with_extensions(args, cwd, extensions))
+}
+pub(crate) fn git_worker(executor: Option<PathBuf>) -> std::process::ExitCode {
+    git_supervision::worker(executor)
+}
+
+// The CLI opts into re-execution explicitly; an arbitrary embedding executable
+// must never be guessed to support these private worker modes.
+mod git_supervision {
+    use super::*;
+    use process_wrap::std::{StdChildWrapper, StdCommandWrap};
+    use std::{
+        cell::RefCell,
+        io::{Seek, SeekFrom},
+        process::{Child, ChildStdin, ExitCode, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc::{self, Receiver, RecvTimeoutError},
+        },
+        time::{Duration, Instant},
+    };
+    const META_LIMIT: usize = 1024 * 1024;
+    pub(super) const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+    const POLL: Duration = Duration::from_millis(5);
+    type Reply = (Message, Vec<u8>);
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        version: u32,
+        root: Option<PathBuf>,
+        args: Vec<String>,
     }
-    Ok(String::from_utf8(output.stdout)?)
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum Message {
+        Ready { version: u32, root: PathBuf },
+        Output { error: Option<String> },
+        Stopped { error: Option<String> },
+    }
+    fn read_frame(input: &mut impl Read, limit: usize) -> Result<Option<Vec<u8>>> {
+        let mut header = [0; 4];
+        if input.read(&mut header[..1])? == 0 {
+            return Ok(None);
+        }
+        input.read_exact(&mut header[1..])?;
+        let len = u32::from_be_bytes(header) as usize;
+        if len > limit {
+            return Err(fail("Git protocol frame exceeds its limit"));
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| fail("Git protocol allocation failed"))?;
+        bytes.resize(len, 0);
+        input.read_exact(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+    fn write_frame(output: &mut impl Write, bytes: &[u8], limit: usize) -> Result<()> {
+        if bytes.len() > limit {
+            return Err(fail("Git protocol frame exceeds its limit"));
+        }
+        output.write_all(&(bytes.len() as u32).to_be_bytes())?;
+        output.write_all(bytes)?;
+        output.flush()?;
+        Ok(())
+    }
+    fn send_reply(output: &mut impl Write, message: &Message, bytes: &[u8]) -> Result<()> {
+        write_frame(output, &serde_json::to_vec(message)?, META_LIMIT)?;
+        write_frame(output, bytes, OUTPUT_LIMIT)
+    }
+    fn replies(mut input: impl Read + Send + 'static) -> Receiver<Reply> {
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = (|| -> Result<()> {
+                while let Some(bytes) = read_frame(&mut input, META_LIMIT)? {
+                    let message = serde_json::from_slice(&bytes)?;
+                    let bytes = read_frame(&mut input, OUTPUT_LIMIT)?
+                        .ok_or_else(|| fail("incomplete Git reply"))?;
+                    if send.send((message, bytes)).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+        });
+        receive
+    }
+    fn requests(dead: Arc<AtomicBool>, invalid: Arc<AtomicBool>) -> Receiver<Request> {
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let mut input = io::stdin().lock();
+                while let Some(bytes) = read_frame(&mut input, META_LIMIT)? {
+                    let request: Request =
+                        serde_json::from_slice(&bytes).map_err(|_| fail("invalid Git request"))?;
+                    if request.version != 1 || request.args.is_empty() || request.args.len() > 256 {
+                        return Err(fail("invalid Git argument count"));
+                    }
+                    send.try_send(request)
+                        .map_err(|_| fail("unexpected pipelined Git request"))?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                invalid.store(true, Ordering::Release);
+            }
+            dead.store(true, Ordering::Release);
+        });
+        receive
+    }
+    struct DirectChild {
+        child: Child,
+        finished: bool,
+    }
+    impl Drop for DirectChild {
+        fn drop(&mut self) {
+            if !self.finished {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+    fn capture(file: &mut File) -> Result<Vec<u8>> {
+        let len = file.metadata()?.len();
+        if len > OUTPUT_LIMIT as u64 {
+            return Err(fail("Git output exceeds 4 MiB per stream"));
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len as usize)
+            .map_err(|_| fail("Git output allocation failed"))?;
+        file.seek(SeekFrom::Start(0))?;
+        file.take(OUTPUT_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > OUTPUT_LIMIT {
+            return Err(fail("Git output exceeds 4 MiB per stream"));
+        }
+        Ok(bytes)
+    }
+    pub(super) fn run_git(
+        root: Option<&Path>,
+        args: &[String],
+        parent: Option<&Path>,
+        dead: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        if dead.load(Ordering::Acquire) {
+            return Err(fail("Git owner disconnected"));
+        }
+        let parent = match parent {
+            Some(parent) => parent.to_owned(),
+            None => fs::canonicalize(std::env::temp_dir())?,
+        };
+        let hooks = scr_stdlib::filesystem::OwnedTemporary::create(&parent, true)?;
+        let mut stdout = tempfile::tempfile_in(&parent)?;
+        let mut stderr = tempfile::tempfile_in(&parent)?;
+        let mut command = Command::new("git");
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c"])
+            .arg(format!("core.hooksPath={}", hooks.path().display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout.try_clone()?))
+            .stderr(Stdio::from(stderr.try_clone()?));
+        if let Some(root) = root {
+            command.arg("-C").arg(root);
+        }
+        let child = command
+            .args(args)
+            .spawn()
+            .map_err(|_| fail("cannot run Git (install Git to use Git packages)"))?;
+        let mut child = DirectChild {
+            child,
+            finished: false,
+        };
+        let status = loop {
+            if dead.load(Ordering::Acquire) {
+                return Err(fail("Git owner disconnected"));
+            }
+            if stdout.metadata()?.len() > OUTPUT_LIMIT as u64
+                || stderr.metadata()?.len() > OUTPUT_LIMIT as u64
+            {
+                return Err(fail("Git output exceeds 4 MiB per stream"));
+            }
+            if let Some(status) = child.child.try_wait()? {
+                child.finished = true;
+                break status;
+            }
+            std::thread::sleep(POLL);
+        };
+        let bytes = capture(&mut stdout)?;
+        let diagnostic = capture(&mut stderr)?;
+        if !status.success() {
+            // Bound diagnostics separately from capture and never echo credential
+            // shaped output or authenticated URLs through the embedding API.
+            let diagnostic = String::from_utf8_lossy(&diagnostic);
+            let known_credential = args.iter().any(|arg| {
+                arg.split_once("://")
+                    .and_then(|(_, authority)| authority.split_once('@'))
+                    .map(|(userinfo, _)| {
+                        userinfo
+                            .split_once(':')
+                            .map_or(userinfo, |(_, password)| password)
+                    })
+                    .is_some_and(|secret| !secret.is_empty() && diagnostic.contains(secret))
+            });
+            let mut diagnostic = if known_credential {
+                "[REDACTED]".into()
+            } else {
+                scr_diagnostics::redact_text(diagnostic.trim(), &[])
+            };
+            let mut end = diagnostic.len().min(16 * 1024);
+            while !diagnostic.is_char_boundary(end) {
+                end -= 1;
+            }
+            diagnostic.truncate(end);
+            return Err(fail(format!("Git failed: {diagnostic}")));
+        }
+        Ok(bytes)
+    }
+    struct Executor {
+        child: Box<dyn StdChildWrapper>,
+        input: Option<ChildStdin>,
+        receive: Receiver<Reply>,
+        stopped: bool,
+    }
+    impl Executor {
+        fn start(root: &Path) -> Result<Self> {
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .arg("__package-git-executor")
+                .arg(root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            let mut command = StdCommandWrap::from(command);
+            command.wrap(crate::testing::SetupCleanup);
+            #[cfg(unix)]
+            command.wrap(process_wrap::std::ProcessGroup::leader());
+            #[cfg(windows)]
+            command.wrap(process_wrap::std::JobObject);
+            let mut child = command.spawn()?;
+            let input = child.stdin().take();
+            let receive = replies(child.stdout().take().unwrap());
+            Ok(Self {
+                child,
+                input,
+                receive,
+                stopped: false,
+            })
+        }
+        fn stop(&mut self) -> Result<()> {
+            if !self.stopped {
+                // Never poll/reap this persistent group leader before signalling
+                // the group: retaining the child prevents PID/group-ID reuse.
+                self.child.start_kill()?;
+                self.child.inner_mut().wait()?;
+                self.input.take();
+                self.stopped = true;
+            }
+            Ok(())
+        }
+    }
+    impl Drop for Executor {
+        fn drop(&mut self) {
+            let _ = self.stop();
+        }
+    }
+    fn next_reply(receive: &Receiver<Reply>, dead: &AtomicBool) -> Result<Reply> {
+        loop {
+            if dead.load(Ordering::Acquire) {
+                return Err(fail("Git owner disconnected"));
+            }
+            match receive.recv_timeout(POLL) {
+                Ok(reply) => return Ok(reply),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(fail("Git executor disconnected"));
+                }
+            }
+        }
+    }
+    fn executor(root: &Path) -> Result<()> {
+        let dead = Arc::new(AtomicBool::new(false));
+        let invalid = Arc::new(AtomicBool::new(false));
+        let receive = requests(dead.clone(), invalid.clone());
+        let mut output = io::stdout().lock();
+        send_reply(
+            &mut output,
+            &Message::Ready {
+                version: 1,
+                root: root.into(),
+            },
+            &[],
+        )?;
+        while let Ok(request) = receive.recv() {
+            if dead.load(Ordering::Acquire) {
+                break;
+            }
+            let (error, bytes) =
+                match run_git(request.root.as_deref(), &request.args, Some(root), &dead) {
+                    Ok(bytes) => (None, bytes),
+                    Err(error) => (Some(error.to_string()), vec![]),
+                };
+            send_reply(&mut output, &Message::Output { error }, &bytes)?;
+            // Remain alive between requests, including after an error, so the
+            // supervisor retains a stable process-group owner until cleanup.
+        }
+        if invalid.load(Ordering::Acquire) {
+            return Err(fail("invalid Git request"));
+        }
+        Ok(())
+    }
+    fn supervisor() -> Result<()> {
+        let dead = Arc::new(AtomicBool::new(false));
+        let invalid = Arc::new(AtomicBool::new(false));
+        let receive = requests(dead.clone(), invalid.clone());
+        let parent = std::env::temp_dir();
+        if parent.to_str().is_none() {
+            return Err(fail("Git temporary paths must be UTF-8"));
+        }
+        // The host's configured parent can be a link (including macOS /tmp).
+        // Resolve it once; owned roots themselves keep no-follow identity checks.
+        let parent = fs::canonicalize(parent)?;
+        if parent.to_str().is_none() {
+            return Err(fail("Git temporary paths must be UTF-8"));
+        }
+        let mut root = scr_stdlib::filesystem::OwnedTemporary::create(&parent, true)?;
+        if root.path().to_str().is_none() {
+            return Err(fail("Git temporary paths must be UTF-8"));
+        }
+        let mut executor = Executor::start(root.path())?;
+        let mut output = io::stdout().lock();
+        let result = (|| -> Result<()> {
+            match next_reply(&executor.receive, &dead)? {
+                (
+                    Message::Ready {
+                        version: 1,
+                        root: child,
+                    },
+                    bytes,
+                ) if child == root.path() && bytes.is_empty() => {}
+                _ => return Err(fail("invalid Git executor startup")),
+            }
+            send_reply(
+                &mut output,
+                &Message::Ready {
+                    version: 1,
+                    root: root.path().into(),
+                },
+                &[],
+            )?;
+            while let Ok(request) = receive.recv() {
+                if dead.load(Ordering::Acquire) {
+                    break;
+                }
+                write_frame(
+                    executor.input.as_mut().unwrap(),
+                    &serde_json::to_vec(&request)?,
+                    META_LIMIT,
+                )?;
+                let (message, bytes) = next_reply(&executor.receive, &dead)?;
+                let failed = matches!(&message, Message::Output { error: Some(_) });
+                if !matches!(message, Message::Output { .. }) {
+                    return Err(fail("invalid Git executor reply"));
+                }
+                send_reply(&mut output, &message, &bytes)?;
+                if failed {
+                    break;
+                }
+            }
+            if invalid.load(Ordering::Acquire) {
+                return Err(fail("invalid Git request"));
+            }
+            Ok(())
+        })();
+        let stopped = executor.stop();
+        let retained_path = root.path().to_owned();
+        let cleanup = if stopped.is_ok() {
+            root.close().map_err(Into::into)
+        } else {
+            // This helper exits immediately after reporting failure. Retain the
+            // directory if stopping its writers could not be established.
+            std::mem::forget(root);
+            Err(fail(
+                "cannot stop Git process group; temporary storage retained",
+            ))
+        };
+        let error = cleanup.err().map(|_| {
+            format!(
+                "Git temporary cleanup failed; storage retained: {}",
+                retained_path.display()
+            )
+        });
+        let _ = send_reply(
+            &mut output,
+            &Message::Stopped {
+                error: error.clone(),
+            },
+            &[],
+        );
+        if let Some(error) = error {
+            return Err(fail(error));
+        }
+        if dead.load(Ordering::Acquire) && !invalid.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            result
+        }
+    }
+    pub(super) fn worker(root: Option<PathBuf>) -> ExitCode {
+        let result = match root {
+            Some(root) => executor(&root),
+            None => supervisor(),
+        };
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{}", scr_diagnostics::redact_text(&error.to_string(), &[]));
+                ExitCode::from(1)
+            }
+        }
+    }
+    struct Client {
+        child: Child,
+        input: Option<ChildStdin>,
+        receive: Receiver<Reply>,
+        root: PathBuf,
+        closed: bool,
+    }
+    impl Client {
+        fn start() -> Result<Self> {
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .arg("__package-git-supervisor")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0000_0200); /* CREATE_NEW_PROCESS_GROUP */
+            }
+            let mut child = command.spawn()?;
+            let input = child.stdin.take();
+            let receive = replies(child.stdout.take().unwrap());
+            let mut client = Self {
+                child,
+                input,
+                receive,
+                root: PathBuf::new(),
+                closed: false,
+            };
+            match client.receive.recv_timeout(Duration::from_secs(30)) {
+                Ok((Message::Ready { version: 1, root }, bytes)) if bytes.is_empty() => {
+                    client.root = root;
+                    Ok(client)
+                }
+                _ => Err(fail("cannot start Git supervisor")),
+            }
+        }
+        fn request(&mut self, root: Option<&Path>, args: &[String]) -> Result<Vec<u8>> {
+            let request = Request {
+                version: 1,
+                root: root.map(Path::to_owned),
+                args: args.into(),
+            };
+            write_frame(
+                self.input
+                    .as_mut()
+                    .ok_or_else(|| fail("Git supervisor is closed"))?,
+                &serde_json::to_vec(&request)?,
+                META_LIMIT,
+            )?;
+            match self
+                .receive
+                .recv()
+                .map_err(|_| fail("Git supervisor disconnected"))?
+            {
+                (Message::Output { error: None }, bytes) => Ok(bytes),
+                (Message::Output { error: Some(error) }, _) => Err(fail(error)),
+                _ => Err(fail("unexpected Git supervisor reply")),
+            }
+        }
+        fn close(&mut self) -> Result<()> {
+            if self.closed {
+                return Ok(());
+            }
+            self.input.take();
+            let acknowledged = self.receive.recv_timeout(Duration::from_secs(10));
+            let start = Instant::now();
+            let status = loop {
+                if let Some(status) = self.child.try_wait()? {
+                    break status;
+                }
+                if start.elapsed() > Duration::from_secs(10) {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    self.closed = true;
+                    return Err(fail("Git supervisor did not stop; cleanup is unconfirmed"));
+                }
+                std::thread::sleep(POLL);
+            };
+            self.closed = true;
+            match acknowledged {
+                Ok((Message::Stopped { error: None }, bytes))
+                    if bytes.is_empty() && status.success() =>
+                {
+                    Ok(())
+                }
+                Ok((Message::Stopped { error: Some(error) }, _)) => Err(fail(error)),
+                _ => Err(fail("Git supervisor cleanup was not confirmed")),
+            }
+        }
+    }
+    impl Drop for Client {
+        fn drop(&mut self) {
+            let _ = self.close();
+        }
+    }
+    #[derive(Default)]
+    struct LazyClient {
+        client: Option<Client>,
+    }
+    impl LazyClient {
+        fn get(&mut self) -> Result<&mut Client> {
+            if self.client.is_none() {
+                self.client = Some(Client::start()?);
+            }
+            Ok(self.client.as_mut().unwrap())
+        }
+    }
+    thread_local! { static CLI: RefCell<Option<LazyClient>> = const { RefCell::new(None) }; }
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            CLI.with(|slot| slot.borrow_mut().take());
+        }
+    }
+    pub(super) fn scope(action: impl FnOnce() -> Result<String>) -> Result<String> {
+        CLI.with(|slot| {
+            if slot.borrow().is_some() {
+                return Err(fail("package Git scope is already active"));
+            }
+            *slot.borrow_mut() = Some(LazyClient::default());
+            Ok(())
+        })?;
+        let _scope = Scope;
+        let result = action();
+        let cleanup = CLI.with(|slot| {
+            let mut context = slot.borrow_mut().take().unwrap();
+            context.client.as_mut().map_or(Ok(()), Client::close)
+        });
+        match (result, cleanup) {
+            (Ok(message), Ok(())) => Ok(message),
+            (Err(error), Ok(())) => Err(error),
+            (_, Err(error)) => Err(error),
+        }
+    }
+    pub(super) fn temporary_parent() -> Result<Option<PathBuf>> {
+        CLI.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .map(|context| context.get().map(|client| client.root.clone()))
+                .transpose()
+        })
+    }
+    pub(super) fn request(root: Option<&Path>, args: &[String]) -> Option<Result<Vec<u8>>> {
+        CLI.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .map(|context| context.get().and_then(|client| client.request(root, args)))
+        })
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn protocol_limits_and_every_truncation_fail_before_unbounded_allocation() {
+            let mut wire = Vec::new();
+            write_frame(&mut wire, b"12345678", 8).unwrap();
+            assert_eq!(
+                read_frame(&mut io::Cursor::new(&wire), 8).unwrap(),
+                Some(b"12345678".to_vec())
+            );
+            assert!(read_frame(&mut io::Cursor::new(&wire), 7).is_err());
+            assert!(read_frame(&mut io::Cursor::new(u32::MAX.to_be_bytes()), META_LIMIT).is_err());
+            for len in 1..wire.len() {
+                assert!(read_frame(&mut io::Cursor::new(&wire[..len]), 8).is_err());
+            }
+            assert!(read_frame(&mut io::empty(), 8).unwrap().is_none());
+            let mut output = Vec::new();
+            assert!(write_frame(&mut output, b"123456789", 8).is_err());
+            assert!(output.is_empty());
+        }
+        #[test]
+        fn argument_budgets_are_checked_before_cloning_or_spawning() {
+            let exact = "x".repeat(1024 * 1024);
+            assert!(validate_git_arguments(&[&exact]).is_ok());
+            assert!(validate_git_arguments(&[&exact, "x"]).is_err());
+            assert!(validate_git_arguments(&vec!["x"; 256]).is_ok());
+            assert!(validate_git_arguments(&vec!["x"; 257]).is_err());
+            assert!(validate_git_arguments(&[]).is_err());
+        }
+        #[test]
+        fn capture_accepts_exact_limit_and_rejects_plus_one_without_partial_result() {
+            let mut file = tempfile::tempfile().unwrap();
+            file.set_len(OUTPUT_LIMIT as u64).unwrap();
+            assert_eq!(capture(&mut file).unwrap().len(), OUTPUT_LIMIT);
+            file.set_len(OUTPUT_LIMIT as u64 + 1).unwrap();
+            assert!(
+                capture(&mut file)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("4 MiB")
+            );
+        }
+        #[test]
+        fn lazy_cli_scope_clears_after_errors_and_unwind_without_assuming_an_embedding_host() {
+            assert_eq!(
+                scope(|| {
+                    CLI.with(|slot| assert!(slot.borrow().as_ref().unwrap().client.is_none()));
+                    assert!(scope(|| Ok("nested".into())).is_err());
+                    Ok("local".into())
+                })
+                .unwrap(),
+                "local"
+            );
+            assert!(
+                scope(|| Err(fail("original")))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("original")
+            );
+            let unwind = std::panic::catch_unwind(|| scope(|| panic!("injected scope unwind")));
+            assert!(unwind.is_err());
+            CLI.with(|slot| assert!(slot.borrow().is_none()));
+        }
+    }
 }
 
 // Deterministic content identity, independent of timestamps, file modes and host

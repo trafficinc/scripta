@@ -173,7 +173,7 @@ impl WorkerChild {
     }
 }
 #[derive(Debug)]
-struct SetupCleanup;
+pub(crate) struct SetupCleanup;
 #[derive(Debug)]
 struct SetupChild(Option<Box<dyn StdChildWrapper>>);
 impl StdCommandWrapper for SetupCleanup {
