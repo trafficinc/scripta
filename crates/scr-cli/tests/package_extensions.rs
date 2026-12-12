@@ -44,6 +44,10 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         for entry in fs::read_dir(at).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
+            if entry.file_name() == ".scripta-install.lock" {
+                assert_eq!(fs::read(&path).unwrap(), b"SCRIPTA-INSTALL-LOCK-1\n");
+                continue;
+            }
             if path.is_dir() {
                 walk(base, &path, out);
             } else {

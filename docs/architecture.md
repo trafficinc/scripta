@@ -238,6 +238,22 @@ Discovery reads registered version/capability metadata without I/O. See
 execution; they do not install native drivers. Lockfiles remain host-independent.
 Module policies compose filesystem, package and development-watch restrictions.
 
+Package mutation holds a persistent versioned OS lock and recovers a fixed private
+transaction directory before constructing manifest edits. A bounded journal hashes
+exact old/new metadata copies; staged/previous/discarded trees have fixed names.
+Recovery rolls back until an atomic commit marker is published, then keeps the
+new installation. Finished transactions are detached before recursive cleanup,
+so interrupted cleanup cannot remove live rollback evidence. Cleanup preserves
+its ownership marker until the remaining contents are gone and rejects nonempty
+unrecognized directories. Invalid or denied
+state is retained and fails closed. Read-only validation/resolution uses shared
+leases and rejects pending recovery; it never installs or fetches. Lease guards
+explicitly unlock on drop so forked descriptors cannot extend their owner's lease.
+These leases
+cover validation reads, not a running application's full lifetime. Legacy
+unversioned sentinels require manual owner verification, and process-crash
+recovery does not establish a power-loss transaction for copied package graphs.
+
 ## Web request hosting
 
 `scripta serve` uses an asynchronous supervisor and a bounded worker pool.

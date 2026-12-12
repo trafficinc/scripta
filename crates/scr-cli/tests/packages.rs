@@ -304,7 +304,10 @@ fn missing_stale_locks_cycles_and_invalid_manifests() {
         "circular package dependency",
     );
     assert!(!app.join("scripta.lock").exists());
-    assert!(!app.join(".scripta-install.lock").exists());
+    assert_eq!(
+        fs::read(app.join(".scripta-install.lock")).unwrap(),
+        b"SCRIPTA-INSTALL-LOCK-1\n"
+    );
     assert_eq!(
         fs::read_to_string(app.join("scripta.toml")).unwrap().trim(),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.scripta\"\n\n[dependencies]"
@@ -771,7 +774,10 @@ fn failed_remove_preserves_metadata_and_retained_packages() {
     assert_eq!(fs::read(app.join("scripta.toml")).unwrap(), manifest);
     assert_eq!(fs::read(app.join("scripta.lock")).unwrap(), lock);
     assert!(app.join(".scripta/packages/a/main.scripta").is_file());
-    assert!(!app.join(".scripta-install.lock").exists());
+    assert_eq!(
+        fs::read(app.join(".scripta-install.lock")).unwrap(),
+        b"SCRIPTA-INSTALL-LOCK-1\n"
+    );
 }
 
 #[test]

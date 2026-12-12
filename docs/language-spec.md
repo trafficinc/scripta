@@ -931,7 +931,9 @@ dependencies. Names may be unqualified (`helpers`) or namespaced
 (`scripta/template`). Existing local files take precedence over package names. Package
 entries still pass through the module policy and execute with the same include
 semantics. Resolution never fetches remote code during execution; see
-[packages](packages.md) for explicit installation, locking, and checksums.
+[packages](packages.md) for explicit installation, locking, and checksums. Active installation or
+pending recovery raises `PackageError` during CLI package validation/resolution;
+execution does not repair an interrupted installation.
 
 
 ## Developer checks and formatting

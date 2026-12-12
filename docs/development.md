@@ -215,10 +215,21 @@ fixture pauses at six prepublication boundaries or immediately after publication
 the parent terminates it and checks complete records, released stable locks and
 reclamation through the existing maintenance path. This fixture is test-only.
 `crates/scr-stdlib/tests/web_sessions.rs` covers truncated/malformed records and
-concurrent commits. Package unit tests in `crates/scr-cli/src/packages.rs` check
-rollback after the second metadata publication fails, including exact original
-lock bytes and absent-lock restoration. They do not establish a multi-file crash
-journal or power-loss durability for packages.
+concurrent commits. Package unit tests in `crates/scr-cli/src/packages.rs` inject
+errors at sixteen setup/copy/publication/commit/cleanup boundaries across initial
+and replacement installs and original lock presence/absence. They terminate child
+installers at those boundaries, interrupt rollback at ten further boundaries,
+and recover repeatedly, including after partial cleanup. Unrecognized recovery
+directories are preserved. Assertions preserve complete old/new trees, exact LF/CRLF
+metadata, lease exclusion/reuse with retained duplicate descriptors, and unrelated
+destinations. They also cover
+malformed/truncated/unsupported journals, exact/plus-one bounds, readonly/symlink
+and hard-link rejection, changed metadata, partial detached cleanup, and recovery
+before add/remove edits. Test hooks compile out of production. Existing CLI package
+and extension-requirement integration suites exercise install/update/remove and
+read-only validation. These are process-interruption tests, not actual power cuts.
+Benchmark optimized install/update/remove plus package execution/list after changes;
+use paired builds, local sources and verified resulting graphs.
 
 Session rotation tests additionally inject failures at ten journal/record/removal
 boundaries and terminate children at those ten boundaries plus five recovery

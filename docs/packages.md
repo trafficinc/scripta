@@ -262,9 +262,10 @@ the executable's actual extension descriptors. Git selection still picks the
 highest package version matching the dependency constraint; it does not silently
 fall back to an older package when native requirements fail. An unavailable
 extension, incompatible API or missing capability names the declaring package
-and points to verbose discovery or a compatible host/build. Failed installation
-preserves the previous manifest, lockfile and installed files. No script or native
-build/install hook runs to satisfy a requirement.
+and points to verbose discovery or a compatible host/build. Requirement/resolution
+failures preserve the previous manifest, lockfile and installed files. Pending
+interruption recovery runs before validating requirements against the restored
+manifest. No script or native build/install hook runs to satisfy a requirement.
 
 Before initializing a project, CLI/embedding execution validates the root and
 all installed private dependency snapshots and native requirements. Declared
@@ -318,17 +319,49 @@ scripta update --offline          # update local sources; Git resolution require
 ```
 
 Commit `scripta.toml` and `scripta.lock`. Ignore `.scripta/` and
-`.scripta-install.lock`. The versioned lock format records each dependency source,
+`.scripta-install.lock`. The versioned `scripta.lock` format records each dependency source,
 package version, exact Git commit when applicable, SHA-256 content checksum, and
 its transitive dependency tree. Each package has a private installation of its
 dependencies, allowing different packages to use different versions of the same
 library. Identical dependencies are currently copied rather than deduplicated.
 
-Installs stage the full graph before replacing `.scripta/packages`. Ordinary
-installation failures preserve the previous tree and metadata. Installation is
-serialized by a project lock file; after a forcibly terminated install, remove a
-stale `.scripta-install.lock` only after confirming no installer is running.
-There is no crash-recovery journal spanning the tree and metadata replacements.
+Installs stage the full graph before replacing `.scripta/packages`. A persistent,
+versioned `.scripta-install.lock` uses an OS lock to exclude other installers and
+package validation readers; the OS releases its lease when a process dies. Keep
+this file in place even when no installer is running. Never delete it to bypass a
+live owner. Upgrade all processes sharing the project together. A legacy empty or
+unrecognized sentinel cannot establish whether an old installer is alive: only
+remove that legacy file after verifying that no old installer is running.
+
+A private `.scripta/install-transaction` journals the tree replacement and exact
+old/new metadata bytes. Before its commit marker is published, failures roll back
+to the old tree and metadata, including original lockfile absence. After the
+marker, recovery keeps the new installation. An interrupted cleanup can therefore
+report an error after the new installation has committed. Finished transactions
+move to `.scripta/install-cleanup` before deletion so cleanup interruption cannot
+destroy a journal still needed for rollback. Cleanup retains a versioned ownership
+marker until all other contents are gone; nonempty unrecognized directories are
+preserved. Interrupted rollback is repeatable.
+
+Rerun `scripta install` (or `add`, `update`, `remove`) to recover before
+reading/editing the current manifest. Recovery itself uses no sources, Git or
+network; the requested command then runs normally and may need its usual sources.
+`--offline` constrains that subsequent operation. Invalid/truncated journals,
+changed root metadata and denied file policies retain the transaction and fail
+closed for diagnosis instead of guessing at repair. Journal descriptors are
+limited to 1 KiB and each metadata copy to 16 MiB. Metadata destinations must be
+writable regular files without symlinks or hard links; installation directory
+paths must be real directories. Journal/control files are private on Unix.
+
+Execution, package resolution and `list` reject active installation or pending
+recovery and do not repair storage. Read leases protect their validation reads;
+they do not pin every file for an application's whole lifetime. Stop applications
+before changing installed dependencies. Journal and metadata files are synchronized,
+but copied package contents and directory entries are not a power-loss durable
+transaction. The project root and `.scripta` must share a filesystem for atomic
+publication. Recovery covers process termination, not OS/storage failure. External
+Git fetch processes and their temporary clone directories are outside this journal;
+force-killing the CLI does not guarantee their immediate termination/removal.
 
 Existing Git installations with matching checksums can be reused without fetching.
 If a Git snapshot is missing or modified, an online install fetches its locked

@@ -5,6 +5,22 @@ pub(super) fn remove(cwd: &Path, name: &str) -> Result<String> {
         return Err(fail("invalid dependency name"));
     }
     let root = project(cwd)?;
+    let guard = if path_exists(&root.join(TRANSACTION))? {
+        Some(InstallGuard::acquire(&root)?)
+    } else {
+        None
+    };
+    if guard.is_none() {
+        let _lease = read_lease(&root)?;
+        if !read_manifest(&root)?.dependencies.contains_key(name) {
+            return Err(fail(format!("{name} is not a direct dependency")));
+        }
+        verify_read_lease(&root, &_lease)?;
+    }
+    let guard = match guard {
+        Some(guard) => guard,
+        None => InstallGuard::acquire(&root)?,
+    };
     let mut manifest = read_manifest(&root)?;
     if manifest.dependencies.remove(name).is_none() {
         return Err(fail(format!("{name} is not a direct dependency")));
@@ -14,7 +30,7 @@ pub(super) fn remove(cwd: &Path, name: &str) -> Result<String> {
     // that have moved or changed. The existing installer stages the new graph
     // and rolls back the store and lock if metadata replacement fails.
     install(
-        &root,
+        &guard,
         &manifest,
         InstallOptions {
             update: false,
@@ -30,6 +46,7 @@ pub(super) fn remove(cwd: &Path, name: &str) -> Result<String> {
 
 fn locked_project(cwd: &Path) -> Result<(PathBuf, Manifest, BTreeMap<String, Locked>)> {
     let root = project(cwd)?;
+    let _lease = read_lease(&root)?;
     let manifest = read_manifest(&root)?;
     let lock = read_lock(&root)?;
     let packages = match lock {
@@ -41,6 +58,7 @@ fn locked_project(cwd: &Path) -> Result<(PathBuf, Manifest, BTreeMap<String, Loc
             ));
         }
     };
+    verify_read_lease(&root, &_lease)?;
     Ok((root, manifest, packages))
 }
 
