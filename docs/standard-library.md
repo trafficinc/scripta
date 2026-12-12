@@ -2798,6 +2798,23 @@ completed commit without a delivered response; HTTP delivery and disk storage
 are not one transaction. Regeneration/commit errors do not expose a new token in
 the generic error response.
 
+Each record is staged privately beside its destination, synchronized, and replaced
+once. Cancellation is checked before staging, between 64 KiB payload writes and
+immediately before publication; failures before publication preserve the old
+record. Destination file kind and private/writable permissions are checked again
+before replacement. A cancellation arriving after replacement does not roll back
+that record. Record locks use separate stable files, so replacing data does not
+release another request's lock. Invalid, truncated or oversized records fail
+without being rewritten as valid session data.
+
+Atomic replacement applies to one record. Regeneration publishes the new record
+and revokes the old record separately; interruption between those steps can leave
+the old token valid. Only a successful complete commit guarantees revocation.
+The backend synchronizes staged data but does not synchronize directory entries,
+so it does not promise power-loss durability. Cooperative staging failures attempt
+to remove the temporary file; forced process death or failed deletion may leave
+staging files for the existing maintenance pass when creating a later session.
+
 Session responses use `Cache-Control: no-store`. The session cookie is host-only,
 Path=/, HttpOnly, SameSite=Lax, and Secure by default, with Max-Age matching the
 idle lifetime. Successful commits refresh the server expiry and browser lifetime. Persistent

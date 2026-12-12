@@ -207,6 +207,20 @@ native-resource create/close when changing these paths. Keep default and all-fea
 test runs sequential when sharing a target directory: building one feature variant
 can replace the CLI executable while another suite is still using it.
 
+Persistent-record interruption tests live in the session backend's unit tests in
+`crates/scr-stdlib/src/web_sessions.rs`. They inject cancellation before staging,
+after the header, between payload chunks and before publication; partial-write
+and rename failures verify preservation and staging cleanup. A child-process
+fixture pauses at six prepublication boundaries or immediately after publication;
+the parent terminates it and checks complete records, released stable locks and
+reclamation through the existing maintenance path. This fixture is test-only.
+`crates/scr-stdlib/tests/web_sessions.rs` covers truncated/malformed records and
+concurrent commits. Package unit tests in `crates/scr-cli/src/packages.rs` check
+rollback after the second metadata publication fails, including exact original
+lock bytes and absent-lock restoration. They do not establish a multi-file crash
+journal or power-loss durability. Benchmark session creation, repeated commits and
+larger payload writes after changing these paths.
+
 Full-URL behavior is covered by `crates/scr-stdlib/tests/full_url.rs`, alongside
 the retained component/query/form tests in `tests/url.rs`. Native exact byte budgets
 and cancellation checks live in `src/full_url.rs`; paths here are relative to

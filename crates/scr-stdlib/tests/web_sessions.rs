@@ -636,3 +636,90 @@ fn readonly_session_records_fail_without_replacement_or_data_loss() {
     assert_eq!(fs::read(&path).unwrap(), before);
     fs::set_permissions(path, permissions).unwrap();
 }
+
+#[test]
+fn truncated_and_malformed_session_records_fail_without_mutation_or_held_locks() {
+    let store = Store::new();
+    let id = store
+        .execute(None, "Session::start();Session::set('key','preserve');")
+        .unwrap()
+        .id();
+    let path = store.directory.path().join(format!("{id}.data"));
+    let lock_path = store.directory.path().join(format!("{id}.lock"));
+    let original = fs::read(&path).unwrap();
+    let mut cases: Vec<Vec<u8>> = (0..original.len())
+        .map(|n| original[..n].to_vec())
+        .collect();
+    for malformed in [
+        br#"{"UnknownVersion":[]}"#.as_slice(),
+        br#"{"List":[]}"#,
+        br#"{"Map":[]} trailing"#,
+        b"\xff\xfe",
+    ] {
+        cases.push([original[..8].as_ref(), malformed].concat());
+    }
+    cases.push(
+        [
+            original[..8].as_ref(),
+            vec![b' '; store.config.max_bytes + 1].as_slice(),
+        ]
+        .concat(),
+    );
+    for bytes in cases {
+        fs::write(&path, &bytes).unwrap();
+        assert!(
+            store.execute(Some(&id), "Session::start();").is_err(),
+            "accepted malformed record of {} bytes",
+            bytes.len()
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let lock = fs::File::open(&lock_path).unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    }
+    fs::write(&path, &original).unwrap();
+    assert_eq!(
+        store
+            .execute(Some(&id), "Session::start();echo Session::get('key');")
+            .unwrap()
+            .body,
+        b"preserve"
+    );
+}
+
+#[test]
+fn concurrent_session_commits_keep_stable_record_locks_and_complete_updates() {
+    let store = Store::new();
+    let id = store
+        .execute(None, "Session::start();Session::set('count',0);")
+        .unwrap()
+        .id();
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let config = store.config.clone();
+            let id = id.clone();
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    execute(
+                        config.clone(),
+                        Some(&id),
+                        "Session::start();Session::set('count',Session::get('count')+1);",
+                    )
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(
+        store
+            .execute(
+                Some(&id),
+                "Session::start();echo str(Session::get('count'));"
+            )
+            .unwrap()
+            .body,
+        b"32"
+    );
+}

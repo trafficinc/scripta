@@ -61,6 +61,13 @@ remain supported. Request input tracking retains only live open states; closed
 aliases cannot grow its weak registry indefinitely. Native extension instances
 retain destructor failure history until their registered cleanup reports it.
 
+Session records use same-directory staging with cancellation checks during bounded
+writes and before publication. Stable per-record locks are independent of replaced
+data inodes. Publication has no trailing cancellation check that could report an
+uncommitted record after replacement. Atomicity is per record; ID rotation and
+old-ID revocation do not form a multi-record crash transaction. File synchronization
+does not establish directory-entry durability after power loss.
+
 The [experimental embedding API](experimental-fibers.md) makes the execution driver
 and teardown inseparable. It registers execution-scoped bindings, validates parent
 ownership/generations, unwinds children before native resource cleanup, then

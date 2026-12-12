@@ -195,10 +195,42 @@ fn expiry(path: &Path) -> NativeResult<u64> {
         .map_err(storage)?;
     Ok(u64::from_be_bytes(bytes))
 }
-fn atomic_record(config: &Config, id: &str, expires: u64, bytes: &[u8]) -> NativeResult<()> {
+fn atomic_record(
+    config: &Config,
+    id: &str,
+    expires: u64,
+    bytes: &[u8],
+    check: &impl Fn() -> NativeResult<()>,
+) -> NativeResult<()> {
     if bytes.len() > config.max_bytes {
         return Err(error("session value byte limit exceeded"));
     }
+    replace_record(
+        config,
+        id,
+        check,
+        |file| {
+            file.write_all(&expires.to_be_bytes()).map_err(storage)?;
+            check()?;
+            for chunk in bytes.chunks(64 * 1024) {
+                file.write_all(chunk).map_err(storage)?;
+                check()?;
+            }
+            Ok(())
+        },
+        |file, path| file.persist(path).map(|_| ()).map_err(|e| storage(e.error)),
+    )
+}
+// Caller holds the stable store/record locks. I/O seams exercise failures against
+// the real staging lifetime without requiring disk exhaustion in tests.
+fn replace_record(
+    config: &Config,
+    id: &str,
+    check: &impl Fn() -> NativeResult<()>,
+    stage: impl FnOnce(&mut File) -> NativeResult<()>,
+    publish: impl FnOnce(tempfile::NamedTempFile, &Path) -> NativeResult<()>,
+) -> NativeResult<()> {
+    check()?;
     let (_, path) = paths(config, id);
     if exists(&path)? {
         check_file(&path)?;
@@ -207,13 +239,14 @@ fn atomic_record(config: &Config, id: &str, expires: u64, bytes: &[u8]) -> Nativ
         .prefix(".session-tmp-")
         .tempfile_in(&config.directory)
         .map_err(storage)?;
-    temporary
-        .write_all(&expires.to_be_bytes())
-        .map_err(storage)?;
-    temporary.write_all(bytes).map_err(storage)?;
+    stage(temporary.as_file_mut())?;
     temporary.as_file().sync_all().map_err(storage)?;
-    temporary.persist(path).map_err(|e| storage(e.error))?;
-    Ok(())
+    check()?;
+    if exists(&path)? {
+        check_file(&path)?;
+    }
+    // Publication is the commit point: no cancellation/fallible work follows it.
+    publish(temporary, &path)
 }
 // Caller holds the store lock. Per-record lock attempts are nonblocking, so a
 // long-running request never blocks unrelated sessions or deadlocks regeneration.
@@ -311,7 +344,7 @@ fn create(
             Err(e) => return Err(storage(e)),
         };
         lock(&file, check)?;
-        atomic_record(config, &id, 0, br#"{"Map":[]}"#)?;
+        atomic_record(config, &id, 0, br#"{"Map":[]}"#, check)?;
         return Ok(Lease { id, _file: file });
     }
     Err(error("could not allocate a unique session ID"))
@@ -635,9 +668,10 @@ fn finish(state: &Rc<RefCell<State>>) -> NativeResult<()> {
         } else {
             &state.encoded
         },
+        &check,
     )?;
     for old in state.leases.iter().take(state.leases.len() - 1) {
-        atomic_record(&state.config, &old.id, 0, br#"{"Map":[]}"#)?;
+        atomic_record(&state.config, &old.id, 0, br#"{"Map":[]}"#, &check)?;
     }
     *state.response.borrow_mut() = response;
     state.closed = true;
@@ -814,4 +848,317 @@ pub fn register(
         )?;
     }
     Ok(Session(Rc::new(SessionLifetime { state })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::Cell,
+        process::{Child, Command, Stdio},
+    };
+
+    const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const CHUNK: usize = 64 * 1024;
+
+    fn config(directory: &Path) -> Config {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut config = Config::new(directory.into());
+        config.max_bytes = 1024 * 1024;
+        config.prepare().unwrap();
+        config
+    }
+    fn payload() -> Vec<u8> {
+        serde_json::to_vec(&Stored::Map(vec![(
+            Key::String("key".into()),
+            Stored::String("n".repeat(2 * CHUNK + 17)),
+        )]))
+        .unwrap()
+    }
+    fn no_staging(config: &Config) {
+        assert!(fs::read_dir(&config.directory).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".session-tmp-")
+        }));
+    }
+    fn record(expires: u64, bytes: &[u8]) -> Vec<u8> {
+        [expires.to_be_bytes().as_slice(), bytes].concat()
+    }
+
+    #[test]
+    fn cancelled_record_staging_preserves_old_bytes_and_removes_every_partial_file() {
+        let bytes = payload();
+        let checkpoints = Cell::new(0);
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        atomic_record(&config, ID, 200, &bytes, &|| {
+            checkpoints.set(checkpoints.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            checkpoints.get(),
+            6,
+            "include prefix, partial payloads and prepublication"
+        );
+        for existing in [false, true] {
+            for fail_at in 1..=checkpoints.get() {
+                let directory = tempfile::tempdir().unwrap();
+                let config = self::config(directory.path());
+                let (_, path) = paths(&config, ID);
+                if existing {
+                    atomic_record(&config, ID, 100, br#"{"Map":[]}"#, &|| Ok(())).unwrap();
+                }
+                let original = fs::read(&path).ok();
+                let calls = Cell::new(0);
+                let error = atomic_record(&config, ID, 200, &bytes, &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == fail_at {
+                        Err(NativeError::new(
+                            "Interrupted",
+                            "injected record interruption",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+                assert_eq!(error.kind, "Interrupted");
+                assert_eq!(fs::read(&path).ok(), original, "checkpoint {fail_at}");
+                no_staging(&config);
+                atomic_record(&config, ID, 200, &bytes, &|| Ok(())).unwrap();
+                assert_eq!(fs::read(&path).unwrap(), record(200, &bytes));
+                no_staging(&config);
+            }
+        }
+    }
+
+    #[test]
+    fn staging_and_publication_errors_preserve_record_and_permissions() {
+        for during_write in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let config = config(directory.path());
+            atomic_record(&config, ID, 100, br#"{"Map":[]}"#, &|| Ok(())).unwrap();
+            let (_, path) = paths(&config, ID);
+            let original = fs::read(&path).unwrap();
+            let permissions = fs::metadata(&path).unwrap().permissions();
+            let result = replace_record(
+                &config,
+                ID,
+                &|| Ok(()),
+                |file| {
+                    file.write_all(b"partial record").map_err(storage)?;
+                    if during_write {
+                        Err(storage(io::Error::other("injected write error")))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |file, _| {
+                    // An actual failed rename retains the staged file for RAII removal.
+                    file.persist(config.directory.join("missing/record"))
+                        .map(|_| ())
+                        .map_err(|e| storage(e.error))
+                },
+            );
+            assert_eq!(result.unwrap_err().kind, "SessionError");
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(fs::metadata(&path).unwrap().permissions(), permissions);
+            no_staging(&config);
+        }
+    }
+
+    #[test]
+    fn cancellation_after_publication_does_not_report_a_rolled_back_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        let cancelled = Cell::new(false);
+        let result = replace_record(
+            &config,
+            ID,
+            &|| {
+                if cancelled.get() {
+                    Err(NativeError::new("Interrupted", "execution interrupted"))
+                } else {
+                    Ok(())
+                }
+            },
+            |file| {
+                file.write_all(&record(200, br#"{"Map":[]}"#))
+                    .map_err(storage)
+            },
+            |file, path| {
+                file.persist(path).map_err(|e| storage(e.error))?;
+                cancelled.set(true);
+                Ok(())
+            },
+        );
+        result.unwrap();
+        assert!(cancelled.get());
+        assert_eq!(
+            fs::read(paths(&config, ID).1).unwrap(),
+            record(200, br#"{"Map":[]}"#)
+        );
+        no_staging(&config);
+    }
+
+    #[test]
+    fn publication_rechecks_readonly_and_symlink_destinations() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        let (_, path) = paths(&config, ID);
+        atomic_record(&config, ID, 100, br#"{"Map":[]}"#, &|| Ok(())).unwrap();
+        let before = fs::read(&path).unwrap();
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let calls = Cell::new(0);
+        let result = atomic_record(&config, ID, 200, &payload(), &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 6 {
+                let mut readonly = permissions.clone();
+                readonly.set_readonly(true);
+                fs::set_permissions(&path, readonly).unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.unwrap_err().message.contains("writable"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::set_permissions(&path, permissions).unwrap();
+        no_staging(&config);
+        #[cfg(unix)]
+        {
+            let saved = config.directory.join("saved");
+            let external = tempfile::NamedTempFile::new().unwrap();
+            fs::write(external.path(), b"external").unwrap();
+            let calls = Cell::new(0);
+            let result = atomic_record(&config, ID, 200, &payload(), &|| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 6 {
+                    fs::rename(&path, &saved).unwrap();
+                    std::os::unix::fs::symlink(external.path(), &path).unwrap();
+                }
+                Ok(())
+            });
+            assert!(result.unwrap_err().message.contains("regular files"));
+            assert_eq!(fs::read(&saved).unwrap(), before);
+            assert_eq!(fs::read(external.path()).unwrap(), b"external");
+            assert!(
+                fs::symlink_metadata(&path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            no_staging(&config);
+        }
+    }
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn pause(marker: &Path) -> ! {
+        fs::write(marker, b"ready").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    // The parent invokes just this test in a fresh process; no production hook or
+    // environment-dependent behavior is compiled into the session backend.
+    #[test]
+    fn record_writer_child() {
+        let Some(directory) = std::env::var_os("SCRIPTA_RECORD_TEST_DIRECTORY") else {
+            return;
+        };
+        let marker = PathBuf::from(std::env::var_os("SCRIPTA_RECORD_TEST_MARKER").unwrap());
+        let stop: usize = std::env::var("SCRIPTA_RECORD_TEST_STOP")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let config = config(Path::new(&directory));
+        let _store = store_lock(&config, &|| Ok(())).unwrap();
+        let (lock_path, _) = paths(&config, ID);
+        let lease = open(&lock_path, false).unwrap();
+        lock(&lease, &|| Ok(())).unwrap();
+        let calls = Cell::new(0);
+        atomic_record(&config, ID, u64::MAX, &payload(), &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == stop {
+                pause(&marker);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(stop, 7);
+        pause(&marker);
+    }
+
+    #[test]
+    fn killed_writers_leave_complete_records_releasable_locks_and_reclaimable_staging() {
+        for stop in 1..=7 {
+            let directory = tempfile::tempdir().unwrap();
+            let config = config(directory.path());
+            let control = tempfile::tempdir().unwrap();
+            let marker = control.path().join("ready");
+            let (lock_path, path) = paths(&config, ID);
+            drop(open(&lock_path, true).unwrap());
+            let old = br#"{"Map":[]}"#;
+            atomic_record(&config, ID, u64::MAX, old, &|| Ok(())).unwrap();
+            let mut child = ChildGuard(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "web::session::tests::record_writer_child",
+                        "--nocapture",
+                    ])
+                    .env("SCRIPTA_RECORD_TEST_DIRECTORY", directory.path())
+                    .env("SCRIPTA_RECORD_TEST_MARKER", &marker)
+                    .env("SCRIPTA_RECORD_TEST_STOP", stop.to_string())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let started = Instant::now();
+            while !marker.exists() {
+                assert!(
+                    child.0.try_wait().unwrap().is_none(),
+                    "writer exited before checkpoint {stop}"
+                );
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "writer checkpoint {stop} timed out"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Sample at a deterministic write boundary, not after an arbitrary delay.
+            let new = payload();
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                record(u64::MAX, if stop == 7 { &new } else { old })
+            );
+            child.0.kill().unwrap();
+            child.0.wait().unwrap();
+            let store = open(&config.directory.join(".store.lock"), false).unwrap();
+            store.try_lock_exclusive().unwrap();
+            let lease = open(&lock_path, false).unwrap();
+            lease.try_lock_exclusive().unwrap();
+            drop(lease);
+            drop(store);
+            let (_, loaded) = resume(&config, ID, &|| Ok(())).unwrap().unwrap();
+            assert_eq!(loaded, if stop == 7 { payload() } else { old.to_vec() });
+            let store = store_lock(&config, &|| Ok(())).unwrap();
+            assert_eq!(collect(&config, &|| Ok(())).unwrap(), 1);
+            no_staging(&config);
+            drop(store);
+        }
+    }
 }

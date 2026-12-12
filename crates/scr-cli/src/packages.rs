@@ -1141,6 +1141,74 @@ mod tests {
     use super::windows_git_path;
 
     #[test]
+    fn metadata_publication_failure_restores_previous_tree_and_lock_bytes() {
+        use super::*;
+        for had_lock in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            fs::create_dir_all(root.join(STORE)).unwrap();
+            fs::write(root.join(STORE).join("previous"), b"keep snapshot").unwrap();
+            let old = b"format = 1\n# preserve exact original metadata\n";
+            if had_lock {
+                fs::write(root.join(LOCK), old).unwrap();
+            }
+            // Force the second metadata publication to fail after the tree and
+            // lockfile replacements. The preexisting destination stays intact.
+            fs::create_dir(root.join(MANIFEST)).unwrap();
+            fs::write(root.join(MANIFEST).join("sentinel"), b"preserve").unwrap();
+            let result = install(
+                root,
+                &Manifest::default(),
+                InstallOptions {
+                    update: false,
+                    locked: false,
+                    offline: true,
+                    new_manifest: Some("[dependencies]\n".into()),
+                    reuse_installed: true,
+                    extensions: &[],
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(
+                fs::read(root.join(STORE).join("previous")).unwrap(),
+                b"keep snapshot"
+            );
+            assert_eq!(
+                fs::read(root.join(LOCK)).ok(),
+                had_lock.then(|| old.to_vec())
+            );
+            assert_eq!(
+                fs::read(root.join(MANIFEST).join("sentinel")).unwrap(),
+                b"preserve"
+            );
+            assert!(!root.join(".scripta-install.lock").exists());
+            assert_eq!(fs::read_dir(root.join(".scripta")).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(root).unwrap().count(),
+                2 + usize::from(had_lock)
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_and_unsupported_lock_records_are_rejected_without_replacement() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        for bytes in [
+            b"format =".as_slice(),
+            b"format = 2\n",
+            b"format = 1\n[packages.a]\nversion = '1.0.0'\n",
+            b"format = 1\nunknown_version = true\n",
+            b"\xff\xfe",
+        ] {
+            fs::write(directory.path().join(LOCK), bytes).unwrap();
+            assert!(read_lock(directory.path()).is_err());
+            assert_eq!(fs::read(directory.path().join(LOCK)).unwrap(), bytes);
+            assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn compatibility_preflight_and_snapshot_hashing_check_cancellation() {
         use std::sync::{
             Arc,
