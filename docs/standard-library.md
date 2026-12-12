@@ -1322,6 +1322,7 @@ let policy = FilesystemPolicy {
     read: true,
     write: false,
     roots: Some(vec![std::fs::canonicalize("/data/input")?]),
+    ..Default::default()
 };
 register_with_filesystem_policy(&mut runtime, policy)?;
 ```
@@ -1332,6 +1333,13 @@ canonicalized at registration. `roots: None` permits all paths; `Some(vec![])`
 denies all paths. Checks resolve symlinks and existing ancestors before checking
 component-based containment, including paths with missing suffixes that may be
 created. Relative traversal and stable symlinks escaping the roots are denied.
+Hosts can set `denied_roots` to existing absolute directories to exclude private
+storage, even within allowed roots or when `roots` is `None`. Registration
+canonicalizes these exclusions; reads, writes and module loading reject their
+descendants, including missing paths and symlink aliases. Sibling paths remain
+available. Directory listings of an accessible parent can still show an excluded
+directory's name; recursive discovery refuses to enter it. Rust policy literals
+should use `..Default::default()` for fields they do not configure.
 These standard-library checks are not a race-proof OS sandbox: directory trees
 must be trusted against concurrent path/symlink replacement. Trusted Rust modules
 can access host APIs directly.

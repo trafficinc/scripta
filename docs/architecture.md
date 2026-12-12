@@ -127,6 +127,9 @@ no script callbacks. Redirect validation, retained-buffer accounting and cleanup
 stay outside the runtime/std HTTP backend. Batch wrappers preserve input order and
 reuse stdlib response/retry/filesystem policy; downloads publish after checks,
 not as a filesystem transaction. Custom hosts pass matching policies to registrars.
+The shared filesystem policy supports denied directory roots for host-private
+storage, overriding allowed roots across standard-library I/O and module loading.
+These checks assume trusted directory trees; native extensions retain host access.
 Discovery itself is metadata-only; see [database connectors](database-connectors.md).
 
 [Packages](packages.md) validate native requirements at install and execution,

@@ -25,12 +25,15 @@ pub use temporary::recovery as temporary_recovery;
 pub use temporary::{OwnedTemporary, TemporaryAllocator};
 
 /// Optional host restrictions. None means unrestricted roots; Some([]) denies
-/// every path. Configured roots must be existing absolute directories.
+/// every path. Denied roots take precedence over allowed roots. Configured roots
+/// must be existing absolute directories.
 #[derive(Debug, Clone)]
 pub struct FilesystemPolicy {
     pub read: bool,
     pub write: bool,
     pub roots: Option<Vec<PathBuf>>,
+    /// Host-private directories, denied even within an allowed root.
+    pub denied_roots: Vec<PathBuf>,
 }
 impl Default for FilesystemPolicy {
     fn default() -> Self {
@@ -38,6 +41,7 @@ impl Default for FilesystemPolicy {
             read: true,
             write: true,
             roots: None,
+            denied_roots: Vec::new(),
         }
     }
 }
@@ -61,6 +65,23 @@ impl FilesystemPolicy {
                         "filesystem policy root must be a directory",
                     ));
                 }
+            }
+        }
+        for root in &mut self.denied_roots {
+            if !root.is_absolute() {
+                return Err(NativeError::type_error(
+                    "denied filesystem roots must be absolute",
+                ));
+            }
+            *root = fs::canonicalize(&*root)
+                .map_err(|error| failure("resolve denied policy root", root, error))?;
+            if !fs::metadata(&*root)
+                .map_err(|error| failure("inspect denied policy root", root, error))?
+                .is_dir()
+            {
+                return Err(NativeError::type_error(
+                    "denied filesystem root must be a directory",
+                ));
             }
         }
         Ok(self)
@@ -94,9 +115,26 @@ impl FilesystemPolicy {
                 "filesystem policy denies this operation",
             ));
         }
-        if let Some(roots) = &self.roots {
+        if self.roots.is_some() || !self.denied_roots.is_empty() {
             let resolved = canonical_candidate(path)?;
-            if !roots.iter().any(|root| resolved.starts_with(root)) {
+            if self
+                .denied_roots
+                .iter()
+                .any(|root| resolved.starts_with(root))
+            {
+                return Err(NativeError::new(
+                    "PermissionError",
+                    format!(
+                        "path is inside a denied filesystem root: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            if self
+                .roots
+                .as_ref()
+                .is_some_and(|roots| !roots.iter().any(|root| resolved.starts_with(root)))
+            {
                 return Err(NativeError::new(
                     "PermissionError",
                     format!(

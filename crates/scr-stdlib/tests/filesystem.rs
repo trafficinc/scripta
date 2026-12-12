@@ -70,6 +70,103 @@ fn error(runtime: &mut Runtime, source: &str, kind: &str) {
 }
 
 #[test]
+fn denied_roots_override_allow_lists_and_protect_shared_file_apis() {
+    let temp = Temp::new();
+    let private = temp.0.join("private");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("record"), "original").unwrap();
+    fs::write(private.join("module.scripta"), "echo 'private';").unwrap();
+    fs::write(temp.0.join("source"), "source").unwrap();
+    for roots in [None, Some(vec![temp.0.clone()])] {
+        let mut runtime = temp.with_policy(FilesystemPolicy {
+            roots,
+            denied_roots: vec![private.clone()],
+            ..Default::default()
+        });
+        for source in [
+            "File::exists('private/record');",
+            "File::read('private/record');",
+            "File::readBytes('private/record');",
+            "require 'private/module.scripta';",
+            "File::write('private/record','changed');",
+            "File::writeAtomic('private/new','changed');",
+            "File::delete('private/record');",
+            "File::copy('source','private/new');",
+            "File::move('private/record','escaped');",
+            "Dir::entries('private');",
+            "Dir::walk('private');",
+            "Dir::change('private');",
+            "Dir::remove('private');",
+            "Dir::createAll('private/missing/child');",
+            "File::openLines('private/record');",
+            "Stream::open('private/record');",
+            "Csv::open('private/record');",
+            "File::lock('private/record','shared');",
+            "Temp::file('private');",
+            "Temp::directory('private');",
+            "File::write('missing/../private/new','changed');",
+        ] {
+            error(&mut runtime, source, "PermissionError");
+        }
+        run(&mut runtime, "Dir::createAll('private-sibling/child'); File::write('private-sibling/child/file','ok'); $t=Temp::directory('.'); Temp::close($t);").unwrap();
+        assert_eq!(fs::read(private.join("record")).unwrap(), b"original");
+        assert!(!private.join("new").exists());
+        assert!(!temp.0.join("escaped").exists());
+        assert_eq!(fs::read(temp.0.join("source")).unwrap(), b"source");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn denied_roots_resolve_aliases_before_traversal() {
+    use std::os::unix::fs::symlink;
+    let temp = Temp::new();
+    fs::create_dir_all(temp.0.join("private/child")).unwrap();
+    symlink("private", temp.0.join("alias")).unwrap();
+    symlink("private/child", temp.0.join("deep-alias")).unwrap();
+    let mut runtime = temp.with_policy(FilesystemPolicy {
+        denied_roots: vec![temp.0.join("alias")],
+        ..Default::default()
+    });
+    for source in [
+        "File::write('alias/new','bad');",
+        "File::write('deep-alias/../new','bad');",
+        "File::write('alias/missing/../new','bad');",
+        "Path::canonical('alias');",
+        "Dir::walk('.', ['includeHidden'=>true]);",
+    ] {
+        error(&mut runtime, source, "PermissionError");
+    }
+    assert!(!temp.0.join("private/new").exists());
+    run(
+        &mut runtime,
+        "File::write('deep-alias/../../sibling','ok');",
+    )
+    .unwrap();
+    assert_eq!(fs::read(temp.0.join("sibling")).unwrap(), b"ok");
+}
+
+#[test]
+fn denied_roots_must_be_existing_absolute_directories() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("file"), "data").unwrap();
+    for root in [
+        PathBuf::from("relative"),
+        temp.0.join("missing"),
+        temp.0.join("file"),
+    ] {
+        assert!(
+            FilesystemPolicy {
+                denied_roots: vec![root],
+                ..Default::default()
+            }
+            .prepare()
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn file_roundtrip_overwrite_append_metadata_copy_move_and_delete() {
     let temp = Temp::new();
     let mut runtime = temp.runtime();
@@ -302,6 +399,7 @@ fn permission_policies_restrict_operations_roots_and_traversal() {
         read: true,
         write: false,
         roots: Some(vec![temp.0.clone()]),
+        ..Default::default()
     });
     run(&mut runtime, r#"$read = File::read("allowed/read");"#).unwrap();
     for source in [
