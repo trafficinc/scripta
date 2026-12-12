@@ -51,6 +51,16 @@ the supplied optional hook through `scr_stdlib::register_with_temporary_allocato
 No filesystem backend is added to scr-runtime and no arbitrary startup recovery
 scan is performed.
 
+Request session lifetime is owned by the host's last `session::Session` guard,
+independently of script/native callable references to the session state. Ending
+that lifetime closes leases and expires uncommitted state without evaluating
+script code. Session and Web response/cookie functions check their originating
+runtime, as do file/CSV stream constructors and readers. Existing capability-free
+line/CSV close operations and deliberately host-owned stream/database lifetimes
+remain supported. Request input tracking retains only live open states; closed
+aliases cannot grow its weak registry indefinitely. Native extension instances
+retain destructor failure history until their registered cleanup reports it.
+
 The [experimental embedding API](experimental-fibers.md) makes the execution driver
 and teardown inseparable. It registers execution-scoped bindings, validates parent
 ownership/generations, unwinds children before native resource cleanup, then

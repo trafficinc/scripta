@@ -1082,7 +1082,10 @@ pub(crate) fn request_input(
     input.request_guard = Some(scope.clone());
     input.extra_payload = payload;
     let mut handles = scope.handles.borrow_mut();
-    handles.retain(|h| h.strong_count() != 0);
+    handles.retain(|h| h.upgrade().is_some_and(|state| state.borrow().is_some()));
+    handles
+        .try_reserve(1)
+        .map_err(|_| crate::bytes::resource("request input registry allocation failed"))?;
     handles.push(Rc::downgrade(&input.state));
     drop(handles);
     Ok(Value::NativeObject(Rc::new(input)))
@@ -1128,4 +1131,76 @@ pub(crate) fn download(
         sent += n as u64;
     }
     Ok(Value::Int(sent as i64))
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use super::*;
+
+    struct TrackedReader {
+        input: std::io::Cursor<Vec<u8>>,
+        drops: Rc<Cell<usize>>,
+    }
+    impl Read for TrackedReader {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.input.read(bytes)
+        }
+    }
+    impl Drop for TrackedReader {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    #[test]
+    fn retaining_closed_request_inputs_does_not_grow_the_scope_registry() {
+        let mut runtime = Runtime::new();
+        crate::register(&mut runtime).unwrap();
+        let scope = InputScope::new();
+        let inputs = scope.clone();
+        let drops = Rc::new(Cell::new(0));
+        let closed = drops.clone();
+        runtime
+            .register(
+                "Input::open",
+                NativeFunction::new(
+                    NativeSignature::new(vec![], NativeType::Object("ByteStream")),
+                    move |context, _| {
+                        request_input(
+                            context,
+                            Box::new(TrackedReader {
+                                input: std::io::Cursor::new(b"data".to_vec()),
+                                drops: closed.clone(),
+                            }),
+                            4,
+                            inputs.clone(),
+                            0,
+                        )
+                    },
+                ),
+            )
+            .unwrap();
+        let open = runtime.get_callable("Input::open").unwrap();
+        let close = runtime.get_callable("Stream::close").unwrap();
+        let mut retained = vec![];
+        for _ in 0..256 {
+            let stream = runtime.invoke(open.clone(), &[], &mut vec![]).unwrap();
+            runtime
+                .invoke(close.clone(), std::slice::from_ref(&stream), &mut vec![])
+                .unwrap();
+            retained.push(stream);
+            assert!(
+                scope.handles.borrow().len() <= 1,
+                "closed aliases grew request tracking"
+            );
+        }
+        scope.close();
+        assert_eq!(drops.get(), 256);
+        for value in retained {
+            let Value::NativeObject(handle) = value else {
+                panic!("expected input")
+            };
+            assert_eq!(handle.get_property("closed"), Ok(Value::Bool(true)));
+        }
+    }
 }

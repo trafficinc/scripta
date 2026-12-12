@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader},
     mem::size_of,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 const DEFAULT_MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -48,6 +48,20 @@ fn stream(value: &Value) -> NativeResult<&FileStream> {
 }
 fn resource(message: &str) -> NativeError {
     NativeError::new("ResourceLimitError", message)
+}
+
+fn require_runtime(context: &RuntimeContext<'_>, owner: &Weak<()>) -> NativeResult<()> {
+    if context
+        .runtime_identity
+        .as_ref()
+        .is_some_and(|id| owner.ptr_eq(&Rc::downgrade(id)))
+    {
+        Ok(())
+    } else {
+        Err(NativeError::type_error(
+            "FileStream registration belongs to another runtime",
+        ))
+    }
 }
 
 fn read_line(
@@ -132,6 +146,8 @@ fn next_line<R: BufRead>(
 
 pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> NativeResult<()> {
     let owner = Rc::new(());
+    let runtime_owner = Rc::downgrade(&runtime.native_identity());
+    let open_runtime = runtime_owner.clone();
     let open_owner = owner.clone();
     let read_policy = policy.clone();
     runtime.register(
@@ -140,6 +156,7 @@ pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> N
             NativeSignature::new(vec![NativeType::String], NativeType::Object("FileStream"))
                 .with_optional(vec![NativeType::Int]),
             move |context, args| {
+                require_runtime(context, &open_runtime)?;
                 let max_line_bytes = match args.get(1) {
                     Some(Value::Int(value)) => usize::try_from(*value)
                         .ok()
@@ -170,6 +187,7 @@ pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> N
                 NativeType::OneOf(vec![NativeType::String, NativeType::Null]),
             ),
             move |context, args| {
+                require_runtime(context, &runtime_owner)?;
                 let stream = stream(&args[0])?;
                 if !Rc::ptr_eq(&owner, &stream.owner) {
                     return Err(NativeError::type_error(

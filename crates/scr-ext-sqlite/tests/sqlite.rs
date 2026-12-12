@@ -425,6 +425,29 @@ fn handles_cannot_cross_registrations_even_for_close() {
         "TypeError",
     );
     fails(&mut second, "Sqlite::close($foreign);", "TypeError");
+    let handle = second.get_global("foreign").unwrap().clone();
+    for (name, args) in [
+        ("Sqlite::open", vec![Value::String(":memory:".into())]),
+        (
+            "Sqlite::query",
+            vec![handle.clone(), Value::String("SELECT 1".into())],
+        ),
+        (
+            "Sqlite::execute",
+            vec![
+                handle.clone(),
+                Value::String("CREATE TABLE foreign_write(v)".into()),
+            ],
+        ),
+        ("Sqlite::close", vec![handle]),
+    ] {
+        let callback = first.get_callable(name).unwrap();
+        let failure = second.invoke(callback, &args, &mut vec![]).unwrap_err();
+        assert!(
+            failure.to_string().contains("another runtime"),
+            "{name}: {failure}"
+        );
+    }
     assert_eq!(
         run(
             &mut first,

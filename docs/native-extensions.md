@@ -291,6 +291,11 @@ scoped to an extension instance, so cached SDK tokens cannot alias another runti
 local resource counter. They are not script-visible addresses. resource_get borrows open state for the
 current call; resource_close clears state before running its destructor. Destructor
 failure does not reopen a resource and cannot prevent cleanup of other resources.
+Destructor failure is sticky for that extension instance, including failure while
+dropping the last handle outside an execute boundary. The next registered cleanup
+reports it even if the weak handle entry has already disappeared. Web workers
+therefore retire rather than silently reusing an instance whose destructor failed.
+This does not retry a destructor or change the ABI's exactly-once state transfer.
 
 New resources are held until the call completes. Failed calls, missing/invalid
 results, wrong return types, panics and cancellation release unreturned resources.

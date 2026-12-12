@@ -360,6 +360,8 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
     )?;
     let policy = Rc::new(policy.prepare()?);
     let owner = Rc::new(());
+    let runtime_owner = Rc::downgrade(&runtime.native_identity());
+    let open_runtime = runtime_owner.clone();
     let open_policy = policy.clone();
     let open_owner = owner.clone();
     runtime.register(
@@ -367,6 +369,15 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
         NativeFunction::new(
             NativeSignature::new(vec![Text], Object("CsvReader")).with_optional(optional),
             move |context, args| {
+                if !context
+                    .runtime_identity
+                    .as_ref()
+                    .is_some_and(|id| open_runtime.ptr_eq(&Rc::downgrade(id)))
+                {
+                    return Err(NativeError::type_error(
+                        "CsvReader registration belongs to another runtime",
+                    ));
+                }
                 let options = options(args.get(1))?;
                 let path = paths::resolve(context, paths::string(&args[0])?)?;
                 open_policy.check(context, &path, false)?;
@@ -389,6 +400,15 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
         NativeFunction::new(
             NativeSignature::new(vec![Object("CsvReader")], Any),
             move |context, args| {
+                if !context
+                    .runtime_identity
+                    .as_ref()
+                    .is_some_and(|id| runtime_owner.ptr_eq(&Rc::downgrade(id)))
+                {
+                    return Err(NativeError::type_error(
+                        "CsvReader registration belongs to another runtime",
+                    ));
+                }
                 let reader = reader(&args[0])?;
                 if !Rc::ptr_eq(&reader.owner, &owner) {
                     return Err(NativeError::type_error(

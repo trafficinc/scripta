@@ -482,7 +482,10 @@ does not sanitize spreadsheet formulas.
 
 Readers retain an open descriptor, close on read errors, and release their
 resources when dropped. They cannot be used by another standard-library
-registration. Use `try`/`finally` to close them promptly. `Csv::parse` bounds the
+registration. Saved `Csv::open` and `Csv::readRow` callables also reject invocation
+from another runtime with `TypeError`; transferring a callable does not transfer
+the registration's file authority. `Csv::close` still permits capability-free
+cleanup of a real reader. Use `try`/`finally` to close them promptly. `Csv::parse` bounds the
 entire output value; streaming bounds one raw record and returned row at a time.
 
 ```scr
@@ -1267,8 +1270,11 @@ serialize selected scalar results instead.
 Each stream belongs to its filesystem registration. Reading checks the runtime's
 `filesystem.read` permission and the registration's read policy. A stream passed
 by a host to another registration raises `TypeError` on read; closing a real
-stream remains available without read permission. Reads continue on the original
-open descriptor after renames or path replacement and do not resolve the path
+stream remains available without read permission.
+Saved `File::openLines` and `File::readLine` callables check the originating
+runtime too; using them in another runtime raises `TypeError` before opening or
+advancing a descriptor. Cleanup of a real stream remains capability-free.
+Reads continue on the original open descriptor after renames or path replacement and do not resolve the path
 again. The root check applies at opening. Concurrent path replacement has the
 same documented limitations as other filesystem operations.
 
@@ -2526,6 +2532,10 @@ requests: `scripta examples/url-handling.scripta`.
 
 ## Web requests
 
+Web functions, including saved native callables for response metadata and cookies,
+belong to their request runtime. Transferring them to another runtime raises
+`WebError` before exposing the old request or modifying its response.
+
 The `scripta serve` host explicitly registers nine `Web` and ten `Session` functions per
 request. They are absent from ordinary CLI execution and from the default export
 count above. Embedders can use `scr_stdlib::web::register` with a bounded request
@@ -2735,6 +2745,14 @@ local directory. They require explicit `Session::start()`; endpoints that never
 start a session do not allocate records or emit a session cookie. Only the
 `SCRIPTA_SESSION` cookie supplies an ID; query/form fields are never session IDs.
 That cookie name is reserved for the session runtime. Do not set it manually.
+
+Session functions belong to their request runtime, including retained native
+callables. Foreign invocation raises `SessionError` before reading or changing
+the original request's session. The host's `session::Session` guard controls the
+request lifetime: clones keep it alive, while dropping its last clone expires
+saved callables, releases record locks and discards uncommitted state even during
+cancellation. Retaining a native callable does not extend that guard's lifetime.
+Successful `finish`/`Session::close` still commits and releases locks immediately.
 
 | Function | Behavior |
 | --- | --- |
@@ -3290,6 +3308,9 @@ applications choose a destination explicitly using a writable stream and normal
 filesystem policy. Every input cursor shares the configured stream-handle quota.
 Request completion closes input descriptors and releases their quota, even when
 Rust hosts retain a stream value. Expired or foreign request streams reject I/O.
+Closed input aliases do not remain in the request's active-handle tracking list;
+the list is compacted before another input is registered and reservation failure
+returns `ResourceLimitError` without publishing a partial handle.
 
 `Web::download` requires an actual readable file stream, a basename of 1–255
 UTF-8 bytes without path separators/control characters, and an unused response

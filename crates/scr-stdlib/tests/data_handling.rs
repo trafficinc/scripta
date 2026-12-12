@@ -847,6 +847,16 @@ fn csv_readers_cannot_cross_registrations() {
         .set_global("reader", first.get_global("reader").unwrap().clone())
         .unwrap();
     error(&mut second, "Csv::readRow($reader);", "TypeError");
+    let open = first.get_callable("Csv::open").unwrap();
+    let read = first.get_callable("Csv::readRow").unwrap();
+    let handle = first.get_global("reader").unwrap().clone();
+    for (callable, args) in [
+        (open, vec![first.get_global("path").unwrap().clone()]),
+        (read, vec![handle]),
+    ] {
+        let failure = second.invoke(callable, &args, &mut Vec::new()).unwrap_err();
+        assert!(failure.to_string().contains("another runtime"), "{failure}");
+    }
     run(
         &mut first,
         "$row = Csv::readRow($reader); Csv::close($reader);",

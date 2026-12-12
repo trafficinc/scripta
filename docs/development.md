@@ -189,6 +189,24 @@ multi-handle workloads: each supervised allocation adds a worker/parent exchange
 and a retained identity handle. Retain a baseline from before this change so that
 its cost is not conflated with cleanup-failure retirement.
 
+Resource-lifetime regressions cover retained session callables and host-guard
+expiry in `crates/scr-stdlib/tests/web_sessions.rs`, saved Web/cookie functions in
+`tests/web.rs`, and transferred file/CSV callables in `tests/streams.rs` and
+`tests/data_handling.rs` (test paths relative to scr-stdlib). The input-scope unit
+test in `src/streams.rs` retains 256 closed aliases while checking bounded tracking
+and reader destruction. Reused-runtime cancellation tests reap three successive
+children in `tests/process.rs`; `crates/scr-db/src/tests.rs` checks 64 unpublished
+cancelled connections against backend drop counts. SDK tests in
+`crates/scr-extension-ffi/src/sdk_tests.rs` cover last-alias destructor failure
+before registered cleanup. Existing foreign-handle, request-upload expiry and
+native teardown cases remain part of the inventory.
+The legacy SQLite registration checks transferred constructor/query/execute/close
+callables in `crates/scr-ext-sqlite/tests/sqlite.rs` as well as foreign handles.
+Benchmark healthy Web/session requests, input-stream churn, line/CSV reads and
+native-resource create/close when changing these paths. Keep default and all-feature
+test runs sequential when sharing a target directory: building one feature variant
+can replace the CLI executable while another suite is still using it.
+
 Full-URL behavior is covered by `crates/scr-stdlib/tests/full_url.rs`, alongside
 the retained component/query/form tests in `tests/url.rs`. Native exact byte budgets
 and cancellation checks live in `src/full_url.rs`; paths here are relative to

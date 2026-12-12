@@ -13,7 +13,7 @@ use scr_runtime::{
     RuntimeContext, Value,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     marker::PhantomData,
@@ -269,6 +269,7 @@ impl Extension {
             destroy: self.destroy,
             identity: runtime.native_identity(),
             resources: RefCell::new(BTreeMap::new()),
+            cleanup_failed: Cell::new(false),
         });
         if status != abi::OK {
             return Err(invalid());
@@ -348,6 +349,7 @@ struct Instance {
     destroy: unsafe extern "C" fn(*mut c_void),
     identity: Rc<()>,
     resources: RefCell<BTreeMap<i64, Weak<resources::Resource>>>,
+    cleanup_failed: Cell<bool>,
 }
 impl Drop for Instance {
     fn drop(&mut self) {

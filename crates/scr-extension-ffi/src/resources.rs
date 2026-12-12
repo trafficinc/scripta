@@ -75,6 +75,9 @@ impl Resource {
             // SAFETY: state was transferred once by resource_create. Removing it
             // first makes close idempotent even if destruction reports failure.
             if unsafe { (self.destroy)(state) } != abi::OK {
+                if let Some(instance) = self.instance.upgrade() {
+                    instance.cleanup_failed.set(true);
+                }
                 return Err(NativeError::new(
                     "ExtensionError",
                     "native resource cleanup failed",
@@ -147,6 +150,12 @@ pub(super) fn cleanup(instance: &Instance) -> NativeResult<()> {
         if let Err(error) = resource.close() {
             failure.get_or_insert(error);
         }
+    }
+    if failure.is_none() && instance.cleanup_failed.get() {
+        failure = Some(NativeError::new(
+            "ExtensionError",
+            "native resource cleanup failed",
+        ));
     }
     failure.map_or(Ok(()), Err)
 }

@@ -427,13 +427,22 @@ fn denied_network_blocks_connect_and_cancellation_drops_unpublished_connections(
         vec![Rc::new(TestDriver(observed.clone()))],
     )
     .unwrap();
-    let error = interrupted
-        .execute_source(CONNECT, &mut Vec::new())
-        .unwrap_err();
-    assert!(error.message.contains("execution interrupted"));
-    assert_eq!(observed.drops.get(), 1);
-    assert!(interrupted.get_global("db").is_none());
+    for attempt in 1..=64 {
+        flag.store(false, Ordering::Relaxed);
+        let error = interrupted
+            .execute_source(CONNECT, &mut Vec::new())
+            .unwrap_err();
+        assert!(error.message.contains("execution interrupted"));
+        assert_eq!(observed.connects.get(), attempt);
+        assert_eq!(
+            observed.drops.get(),
+            attempt,
+            "cancelled connections must not accumulate"
+        );
+        assert!(interrupted.get_global("db").is_none());
+    }
     flag.store(false, Ordering::Relaxed);
+    run(&mut interrupted, "$recovered=true;");
 }
 
 #[test]

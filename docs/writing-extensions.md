@@ -228,6 +228,9 @@ Discovery metadata must describe the API actually registered.
   teardown. It does not catch panics or report failures silently discarded inside
   an unrelated `Drop` implementation. Isolated hosts should retire workers after
   failed cleanup; trusted embedders may still explicitly retry cleanup.
+  A failed native resource destructor remains a cleanup failure even after its
+  last wrapper alias disappears. It is not retried, and must not be hidden by
+  treating an empty weak registry as successful cleanup.
   Supervised web embedders can use `scr_web::run_worker_with_temporary_allocator`
   and pass its optional hook to `scr_stdlib::register_with_temporary_allocator`
   together with the usual `StdlibOptions`. `filesystem::OwnedTemporary` retains identity-checked

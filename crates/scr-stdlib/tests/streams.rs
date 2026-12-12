@@ -221,6 +221,40 @@ fn opening_obeys_capabilities_roots_and_regular_file_rules() {
 }
 
 #[test]
+fn transferred_line_reader_callables_cannot_reuse_another_runtimes_registration() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("input.txt"), "first\nsecond\n").unwrap();
+    let mut first = runtime(directory.path(), None, FilesystemPolicy::default());
+    run(&mut first, "$stream=File::openLines('input.txt');").unwrap();
+    let handle = first.get_global("stream").unwrap().clone();
+    let open = first.get_callable("File::openLines").unwrap();
+    let read = first.get_callable("File::readLine").unwrap();
+    let mut other = runtime(
+        directory.path(),
+        None,
+        FilesystemPolicy {
+            roots: Some(vec![]),
+            ..Default::default()
+        },
+    );
+    for (callable, args) in [
+        (open, vec![Value::String("input.txt".into())]),
+        (read.clone(), vec![handle.clone()]),
+    ] {
+        let error = other.invoke(callable, &args, &mut vec![]).unwrap_err();
+        assert!(error.to_string().contains("another runtime"), "{error}");
+    }
+    assert_eq!(
+        first
+            .invoke(read.clone(), std::slice::from_ref(&handle), &mut vec![])
+            .unwrap(),
+        Value::String("first".into())
+    );
+    drop(first);
+    assert!(other.invoke(read, &[handle], &mut vec![]).is_err());
+}
+
+#[test]
 fn handles_keep_the_open_descriptor_and_cannot_cross_registrations() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("input.txt"), "first\nsecond\n").unwrap();

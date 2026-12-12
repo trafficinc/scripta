@@ -1,7 +1,6 @@
 use super::{Response, error};
 use scr_runtime::{
-    MapKey, NativeError, NativeFunction, NativeResult, NativeSignature, NativeType, Runtime,
-    RuntimeContext, Value,
+    MapKey, NativeError, NativeResult, NativeSignature, NativeType, Runtime, RuntimeContext, Value,
 };
 use std::{cell::RefCell, rc::Rc};
 fn failure(message: &str) -> NativeError {
@@ -284,7 +283,8 @@ pub(super) fn register(runtime: &mut Runtime, response: Rc<RefCell<Response>>) -
         }
         runtime.register(
             name,
-            NativeFunction::new(
+            super::request_function(
+                runtime,
                 NativeSignature::new(parameters, NativeType::Null)
                     .with_optional(vec![NativeType::Any]),
                 move |context, args| {

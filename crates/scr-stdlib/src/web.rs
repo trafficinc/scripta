@@ -54,6 +54,25 @@ pub struct Response {
 fn error(message: &str) -> NativeError {
     NativeError::new("WebError", message)
 }
+
+fn request_function(
+    runtime: &Runtime,
+    signature: NativeSignature,
+    callback: impl Fn(&mut scr_runtime::RuntimeContext<'_>, &[Value]) -> NativeResult + 'static,
+) -> NativeFunction {
+    let owner = Rc::downgrade(&runtime.native_identity());
+    NativeFunction::new(signature, move |context, arguments| {
+        context.check_cancelled()?;
+        if !context
+            .runtime_identity
+            .as_ref()
+            .is_some_and(|id| owner.ptr_eq(&Rc::downgrade(id)))
+        {
+            return Err(error("web registration belongs to another request runtime"));
+        }
+        callback(context, arguments)
+    })
+}
 fn text(bytes: &[u8]) -> NativeResult<&str> {
     std::str::from_utf8(bytes)
         .map_err(|_| NativeError::new("EncodingError", "request body is not UTF-8"))
@@ -395,7 +414,7 @@ fn register_inner(
     }));
     let download_state = response.clone();
     let head = request.method == "HEAD";
-    runtime.register("Web::download",NativeFunction::new(NativeSignature::new(vec![NativeType::Object("ByteStream"),NativeType::String],NativeType::Int),move |context,args| {
+    runtime.register("Web::download",request_function(runtime,NativeSignature::new(vec![NativeType::Object("ByteStream"),NativeType::String],NativeType::Int),move |context,args| {
         context.check_cancelled()?;crate::bytes::budget(context,size_of::<Value>())?;
         let Value::String(filename)=&args[1] else {unreachable!()};
         if filename.is_empty() || filename.len()>255 || filename.chars().any(|c|c.is_control() || matches!(c,'/'|'\\')) {return Err(error("download filename must be a basename without controls, at most 255 UTF-8 bytes"))}
@@ -423,7 +442,8 @@ fn register_inner(
     });
     runtime.register(
         "Web::request",
-        NativeFunction::new(
+        request_function(
+            runtime,
             NativeSignature::new(vec![], NativeType::Object("WebRequest")),
             move |context, _| {
                 context.check_cancelled()?;
@@ -434,7 +454,8 @@ fn register_inner(
     let state = response.clone();
     runtime.register(
         "Web::status",
-        NativeFunction::new(
+        request_function(
+            runtime,
             NativeSignature::new(vec![NativeType::Int], NativeType::Null),
             move |context, args| {
                 context.check_cancelled()?;
@@ -455,7 +476,8 @@ fn register_inner(
         let state = response.clone();
         runtime.register(
             name,
-            NativeFunction::new(
+            request_function(
+                runtime,
                 NativeSignature::new(
                     vec![NativeType::String, NativeType::String],
                     NativeType::Null,
@@ -474,7 +496,8 @@ fn register_inner(
     let state = response.clone();
     runtime.register(
         "Web::redirect",
-        NativeFunction::new(
+        request_function(
+            runtime,
             NativeSignature::new(vec![NativeType::String], NativeType::Null)
                 .with_optional(vec![NativeType::Int]),
             move |context, args| {
@@ -519,7 +542,8 @@ fn register_inner(
     )?;
     runtime.register(
         "Web::write",
-        NativeFunction::new(
+        request_function(
+            runtime,
             NativeSignature::new(
                 vec![NativeType::OneOf(vec![
                     NativeType::String,

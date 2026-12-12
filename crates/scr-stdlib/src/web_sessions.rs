@@ -570,64 +570,79 @@ impl State {
 /// Keeps the record lease alive until the request finishes. Dropping without
 /// finish discards mutations; the OS releases file locks even after worker death.
 #[derive(Clone)]
-pub struct Session(Rc<RefCell<State>>);
+pub struct Session(Rc<SessionLifetime>);
+struct SessionLifetime {
+    state: Rc<RefCell<State>>,
+}
+impl Drop for SessionLifetime {
+    fn drop(&mut self) {
+        let mut state = self.state.borrow_mut();
+        state.closed = true;
+        state.leases.clear();
+        state.data = Value::Null;
+        state.encoded.clear();
+    }
+}
 impl Session {
     /// Save an active session and forbid opening/restarting sessions after transmission.
     pub fn seal(&self) -> NativeResult<()> {
         self.finish()?;
-        self.0.borrow_mut().closed = true;
+        self.0.state.borrow_mut().closed = true;
         Ok(())
     }
     pub fn finish(&self) -> NativeResult<()> {
-        let mut state = self.0.borrow_mut();
-        if !state.started || state.closed {
-            return Ok(());
-        }
-        let check = || {
-            if state
-                .cancellation
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                Err(NativeError::new("Interrupted", "execution interrupted"))
-            } else {
-                Ok(())
-            }
-        };
-        let _store = store_lock(&state.config, &check)?;
-        // Validate final cookie/header space before changing persistent state.
-        let current = state.leases.last().unwrap();
-        let mut response = state.response.borrow().clone();
-        cookies::managed_session_cookie(
-            &mut response,
-            &current.id,
-            state.config.secure,
-            state.config.ttl.as_secs(),
-            state.destroyed,
-        )?;
-        let expires = if state.destroyed {
-            0
-        } else {
-            now()?.saturating_add(state.config.ttl.as_millis() as u64)
-        };
-        atomic_record(
-            &state.config,
-            &current.id,
-            expires,
-            if state.destroyed {
-                br#"{"Map":[]}"#
-            } else {
-                &state.encoded
-            },
-        )?;
-        for old in state.leases.iter().take(state.leases.len() - 1) {
-            atomic_record(&state.config, &old.id, 0, br#"{"Map":[]}"#)?;
-        }
-        *state.response.borrow_mut() = response;
-        state.closed = true;
-        state.leases.clear();
-        Ok(())
+        finish(&self.0.state)
     }
+}
+fn finish(state: &Rc<RefCell<State>>) -> NativeResult<()> {
+    let mut state = state.borrow_mut();
+    if !state.started || state.closed {
+        return Ok(());
+    }
+    let check = || {
+        if state
+            .cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Err(NativeError::new("Interrupted", "execution interrupted"))
+        } else {
+            Ok(())
+        }
+    };
+    let _store = store_lock(&state.config, &check)?;
+    // Validate final cookie/header space before changing persistent state.
+    let current = state.leases.last().unwrap();
+    let mut response = state.response.borrow().clone();
+    cookies::managed_session_cookie(
+        &mut response,
+        &current.id,
+        state.config.secure,
+        state.config.ttl.as_secs(),
+        state.destroyed,
+    )?;
+    let expires = if state.destroyed {
+        0
+    } else {
+        now()?.saturating_add(state.config.ttl.as_millis() as u64)
+    };
+    atomic_record(
+        &state.config,
+        &current.id,
+        expires,
+        if state.destroyed {
+            br#"{"Map":[]}"#
+        } else {
+            &state.encoded
+        },
+    )?;
+    for old in state.leases.iter().take(state.leases.len() - 1) {
+        atomic_record(&state.config, &old.id, 0, br#"{"Map":[]}"#)?;
+    }
+    *state.response.borrow_mut() = response;
+    state.closed = true;
+    state.leases.clear();
+    Ok(())
 }
 /// Register request-local Session APIs with access only to the host's dedicated store.
 pub fn register(
@@ -680,6 +695,7 @@ pub fn register(
         "close",
     ] {
         let state = state.clone();
+        let owner = Rc::downgrade(&runtime.native_identity());
         let (parameters, returns) = match name {
             "get" => (vec![NativeType::String], NativeType::Any),
             "has" | "remove" => (vec![NativeType::String], NativeType::Bool),
@@ -698,6 +714,13 @@ pub fn register(
             NativeFunction::new(signature, move |context, args| {
                 context.check_cancelled()?;
                 context.permissions.require("web.session")?;
+                if !context
+                    .runtime_identity
+                    .as_ref()
+                    .is_some_and(|id| owner.ptr_eq(&Rc::downgrade(id)))
+                {
+                    return Err(error("session belongs to another request runtime"));
+                }
                 let state_ref = state.clone();
                 let mut state = state.borrow_mut();
                 if name == "start" {
@@ -710,7 +733,7 @@ pub fn register(
                 state.active()?;
                 if name == "close" {
                     drop(state);
-                    Session(state_ref).finish()?;
+                    finish(&state_ref)?;
                     return Ok(Value::Null);
                 }
                 match name {
@@ -790,5 +813,5 @@ pub fn register(
             }),
         )?;
     }
-    Ok(Session(state))
+    Ok(Session(Rc::new(SessionLifetime { state })))
 }

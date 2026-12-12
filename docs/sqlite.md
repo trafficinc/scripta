@@ -44,6 +44,10 @@ a handle into another runtime and use or close it through that runtime's SQLite
 functions. Dropping the last reference to a connection releases it; outstanding
 transactions roll back. Host-held references keep a connection alive after the
 runtime is dropped.
+Saved SQLite native callables also check their originating runtime before opening,
+querying, executing or closing a connection. Transferring both a callable and its
+handle to another runtime still raises `TypeError`; it does not transfer the
+original registration's authority. Close still needs no filesystem capability.
 
 ```scr
 $db = Sqlite::open("app.db");

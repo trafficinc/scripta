@@ -14,7 +14,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -105,6 +105,19 @@ fn database<'a>(value: &'a Value, owner: &Rc<()>) -> NativeResult<&'a Database> 
     }
     Ok(db)
 }
+fn require_runtime(context: &RuntimeContext<'_>, owner: &Weak<()>) -> NativeResult<()> {
+    if context
+        .runtime_identity
+        .as_ref()
+        .is_some_and(|id| owner.ptr_eq(&Rc::downgrade(id)))
+    {
+        Ok(())
+    } else {
+        Err(NativeError::type_error(
+            "SQLite registration belongs to another runtime",
+        ))
+    }
+}
 fn error(kind: &str, message: impl Into<String>) -> NativeError {
     NativeError::new(kind, message)
 }
@@ -176,6 +189,8 @@ pub fn register_with_options(
     }
     let options = Rc::new(options);
     let owner = Rc::new(());
+    let runtime_owner = Rc::downgrade(&runtime.native_identity());
+    let open_runtime = runtime_owner.clone();
     let live = Rc::new(Cell::new(0));
     let open_owner = owner.clone();
     let open_options = options.clone();
@@ -189,6 +204,7 @@ pub fn register_with_options(
             .with_optional(vec![NativeType::Bool, NativeType::Int]),
             move |context, args| {
                 context.check_cancelled()?;
+                require_runtime(context, &open_runtime)?;
                 let Value::String(path) = &args[0] else {
                     unreachable!()
                 };
@@ -269,6 +285,7 @@ pub fn register_with_options(
         ),
     )?;
     for query in [false, true] {
+        let runtime_identity = runtime_owner.clone();
         let owner = owner.clone();
         let options = options.clone();
         runtime.register(
@@ -288,6 +305,7 @@ pub fn register_with_options(
                 )
                 .with_optional(vec![NativeType::List]),
                 move |context, args| {
+                    require_runtime(context, &runtime_identity)?;
                     let db = database(&args[0], &owner)?;
                     let Value::String(sql) = &args[1] else {
                         unreachable!()
@@ -305,7 +323,8 @@ pub fn register_with_options(
         "Sqlite::close",
         NativeFunction::new(
             NativeSignature::new(vec![NativeType::Object("SqliteDatabase")], NativeType::Null),
-            move |_, args| {
+            move |context, args| {
+                require_runtime(context, &runtime_owner)?;
                 let db = database(&args[0], &owner)?;
                 let mut state = db.connection.borrow_mut();
                 if let Some(connection) = state.take() {

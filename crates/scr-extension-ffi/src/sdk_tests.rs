@@ -163,6 +163,20 @@ fn extension() -> Extension {
 #[test]
 fn sdk_rolls_back_failed_results_contains_panics_and_cleans_all_resources() {
     let extension = extension();
+    {
+        let mut runtime = Runtime::new();
+        extension.register(&mut runtime).unwrap();
+        let cleanup = runtime.execution_cleanup_status();
+        let bad = invoke(&mut runtime, "Probe::create", &[Value::Bool(true)]).unwrap();
+        drop(bad);
+        assert_eq!(ALIVE.load(Ordering::SeqCst), 0);
+        let error = run(&mut runtime, "$ready=1;").unwrap_err();
+        assert!(error.message.contains("native resource cleanup failed"));
+        assert!(
+            cleanup.failed(),
+            "a dropped resource's destructor failure must remain visible"
+        );
+    }
     let mut runtime = Runtime::new();
     extension.register(&mut runtime).unwrap();
     assert_eq!(ALIVE.load(Ordering::SeqCst), 0);

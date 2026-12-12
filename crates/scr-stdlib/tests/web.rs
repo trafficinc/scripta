@@ -121,6 +121,45 @@ fn bodies_reject_malformed_encoding_and_wrong_media_types_without_assignment() {
     );
 }
 #[test]
+fn saved_web_functions_cannot_read_or_mutate_a_different_requests_state() {
+    let (mut first, state) = runtime(b"private body", "text/plain", "secret=value");
+    let mut other = Runtime::new();
+    for (name, args) in [
+        ("Web::request", vec![]),
+        ("Web::status", vec![Value::Int(201)]),
+        (
+            "Web::header",
+            vec![
+                Value::String("x-leak".into()),
+                Value::String("value".into()),
+            ],
+        ),
+        (
+            "Web::cookie",
+            vec![
+                Value::String("cookie".into()),
+                Value::String("value".into()),
+            ],
+        ),
+        ("Web::redirect", vec![Value::String("/old".into())]),
+        ("Web::write", vec![Value::String("private body".into())]),
+    ] {
+        let callable = first.get_callable(name).unwrap();
+        let mut output = vec![];
+        let error = other.invoke(callable, &args, &mut output).unwrap_err();
+        assert!(
+            error.to_string().contains("another request"),
+            "{name}: {error}"
+        );
+        assert!(output.is_empty());
+    }
+    assert_eq!(state.borrow().status, 200);
+    assert!(state.borrow().headers.is_empty());
+    run(&mut first, "Web::status(201);");
+    assert_eq!(state.borrow().status, 201);
+}
+
+#[test]
 fn headers_redirects_and_failure_are_atomic() {
     let (mut runtime, state) = runtime(b"", "text/plain", "");
     run(

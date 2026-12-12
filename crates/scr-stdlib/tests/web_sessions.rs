@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 fn host_runtime() -> Runtime {
-    let mut options = RuntimeOptions::default();
+    host_runtime_with_options(RuntimeOptions::default())
+}
+fn host_runtime_with_options(mut options: RuntimeOptions) -> Runtime {
     options
         .context
         .permissions
@@ -214,6 +216,123 @@ fn regeneration_and_destroy_revoke_old_ids_and_work_at_store_capacity() {
     assert_ne!(replacement.id(), second);
     assert_eq!(replacement.body, b"false");
 }
+#[test]
+fn retained_session_callable_cannot_operate_in_another_request_runtime() {
+    let store = Store::new();
+    let mut runtime = host_runtime();
+    scr_stdlib::register(&mut runtime).unwrap();
+    let response = web::register(
+        &mut runtime,
+        web::Request {
+            method: "GET".into(),
+            path: "/".into(),
+            query_string: String::new(),
+            headers: vec![],
+            body: vec![],
+            connection: Default::default(),
+            request_id: None,
+        },
+        32768,
+    )
+    .unwrap();
+    let _session = session::register(&mut runtime, store.config.clone(), &[], response).unwrap();
+    runtime
+        .execute_source(
+            "Session::start();Session::set('private','original');",
+            &mut vec![],
+        )
+        .unwrap();
+    let get = runtime.get_callable("Session::get").unwrap();
+    let mut other = host_runtime();
+    let error = other
+        .invoke(
+            get,
+            &[scr_runtime::Value::String("private".into())],
+            &mut vec![],
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("another request"), "{error}");
+}
+
+#[test]
+fn last_host_session_guard_expires_saved_callables_and_releases_uncommitted_locks() {
+    let store = Store::new();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut runtime = host_runtime_with_options(RuntimeOptions {
+        interrupt_flag: Some(cancelled.clone()),
+        ..Default::default()
+    });
+    scr_stdlib::register(&mut runtime).unwrap();
+    let response = web::register(
+        &mut runtime,
+        web::Request {
+            method: "GET".into(),
+            path: "/".into(),
+            query_string: String::new(),
+            headers: vec![],
+            body: vec![],
+            connection: Default::default(),
+            request_id: None,
+        },
+        32768,
+    )
+    .unwrap();
+    let session = session::register(&mut runtime, store.config.clone(), &[], response).unwrap();
+    runtime
+        .execute_source(
+            "Session::start();Session::set('pending','unsaved');$id=Session::id();",
+            &mut vec![],
+        )
+        .unwrap();
+    let id = match runtime.get_global("id").unwrap() {
+        scr_runtime::Value::String(id) => id.clone(),
+        _ => panic!("expected ID"),
+    };
+    let get = runtime.get_callable("Session::get").unwrap();
+    let start = runtime.get_callable("Session::start").unwrap();
+    let last = session.clone();
+    drop(session);
+    assert!(
+        runtime
+            .invoke(
+                get.clone(),
+                &[scr_runtime::Value::String("pending".into())],
+                &mut vec![]
+            )
+            .is_ok()
+    );
+    cancelled.store(true, std::sync::atomic::Ordering::Release);
+    assert!(
+        runtime
+            .execute_source("while(true){}", &mut vec![])
+            .unwrap_err()
+            .message
+            .contains("interrupted")
+    );
+    drop(last);
+    let lock = fs::File::open(store.directory.path().join(format!("{id}.lock"))).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    drop(lock);
+    cancelled.store(false, std::sync::atomic::Ordering::Release);
+    assert!(
+        runtime
+            .invoke(
+                get,
+                &[scr_runtime::Value::String("pending".into())],
+                &mut vec![]
+            )
+            .is_err()
+    );
+    assert!(runtime.invoke(start, &[], &mut vec![]).is_err());
+    let reply = store
+        .execute(
+            Some(&id),
+            "Session::start();echo str(Session::has('pending'));",
+        )
+        .unwrap();
+    assert_eq!(reply.body, b"false");
+}
+
 #[test]
 fn attacker_chosen_unknown_expired_and_ambiguous_ids_are_not_adopted() {
     let store = Store::new();

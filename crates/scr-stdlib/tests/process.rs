@@ -405,21 +405,35 @@ fn cancellation_kills_and_reaps_running_child_before_returning() {
             Value::String(std::env::current_exe().unwrap().to_str().unwrap().into()),
         )
         .unwrap();
-    runtime
-        .set_global("pidFile", Value::String(pid_file.to_str().unwrap().into()))
-        .unwrap();
-    let observer = pid_file.clone();
-    let cancel = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !observer.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        flag.store(true, Ordering::Relaxed);
-    });
-    let failure = run(&mut runtime, r#"Env::set("SCR_PROCESS_FIXTURE", "sleep"); Env::set("SCR_CHILD_PID_FILE", $pidFile); try { Process::run($program, ["--exact", "child_fixture", "--nocapture"]); } catch (Error $e) {}"#).unwrap_err();
-    cancel.join().unwrap();
-    assert!(failure.message.contains("interrupted"));
-    assert!(gone(fs::read_to_string(pid_file).unwrap().parse().unwrap()));
+    for attempt in 0..3 {
+        flag.store(false, Ordering::Relaxed);
+        let pid_file = pid_file.with_extension(attempt.to_string());
+        runtime
+            .set_global("pidFile", Value::String(pid_file.to_str().unwrap().into()))
+            .unwrap();
+        let observer = pid_file.clone();
+        let interrupt = flag.clone();
+        let cancel = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Ok(text) = fs::read_to_string(&observer)
+                    && let Ok(pid) = text.parse::<u32>()
+                {
+                    interrupt.store(true, Ordering::Relaxed);
+                    return pid;
+                }
+                assert!(Instant::now() < deadline, "child did not publish its PID");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let failure = run(&mut runtime, r#"Env::set("SCR_PROCESS_FIXTURE", "sleep"); Env::set("SCR_CHILD_PID_FILE", $pidFile); try { Process::run($program, ["--exact", "child_fixture", "--nocapture"]); } catch (Error $e) {}"#).unwrap_err();
+        let pid = cancel.join().unwrap();
+        assert!(failure.message.contains("interrupted"));
+        assert!(gone(pid));
+    }
+    flag.store(false, Ordering::Relaxed);
+    run(&mut runtime, "$recovered=42;").unwrap();
+    assert_eq!(runtime.get_global("recovered"), Some(&Value::Int(42)));
 }
 
 #[test]
