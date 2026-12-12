@@ -405,7 +405,7 @@ fn cancellation_kills_and_reaps_running_child_before_returning() {
             Value::String(std::env::current_exe().unwrap().to_str().unwrap().into()),
         )
         .unwrap();
-    for attempt in 0..3 {
+    for attempt in 0..16 {
         flag.store(false, Ordering::Relaxed);
         let pid_file = pid_file.with_extension(attempt.to_string());
         runtime

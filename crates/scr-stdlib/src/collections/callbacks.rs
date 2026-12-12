@@ -68,6 +68,9 @@ fn measure(context: &mut InvocationContext<'_>, value: &Value, depth: usize) -> 
     budget(context, size)
 }
 fn reserve<T>(context: &InvocationContext<'_>, values: &mut Vec<T>, count: usize) -> Result<()> {
+    #[cfg(test)]
+    tests::allocation_checkpoint(values, count)
+        .map_err(|_| resource(context, "callback collection allocation failed"))?;
     values
         .try_reserve_exact(count)
         .map_err(|_| resource(context, "callback collection allocation failed"))
@@ -75,6 +78,9 @@ fn reserve<T>(context: &InvocationContext<'_>, values: &mut Vec<T>, count: usize
 // Filters do not know their final length. Use geometric capacity growth after
 // checking each logical output size, rather than reallocating for every item.
 fn reserve_next<T>(context: &InvocationContext<'_>, values: &mut Vec<T>) -> Result<()> {
+    #[cfg(test)]
+    tests::allocation_checkpoint(values, 1)
+        .map_err(|_| resource(context, "callback collection allocation failed"))?;
     values
         .try_reserve(1)
         .map_err(|_| resource(context, "callback collection allocation failed"))

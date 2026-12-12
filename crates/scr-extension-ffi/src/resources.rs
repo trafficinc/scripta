@@ -7,6 +7,35 @@ use std::{
 };
 
 pub(super) const MAX_RESOURCES: usize = 1024;
+#[cfg(test)]
+thread_local! {
+    // Fail the nth actual pending-vector growth on this test thread only.
+    pub(super) static FAIL_PENDING_GROWTH: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+fn reserve_pending(pending: &mut Vec<Rc<Resource>>) -> NativeResult<()> {
+    let failure = |_| {
+        NativeError::new(
+            "ResourceLimitError",
+            "native pending resource allocation failed",
+        )
+    };
+    #[cfg(test)]
+    if pending.len() == pending.capacity() {
+        FAIL_PENDING_GROWTH
+            .with(|fault| {
+                let (stop, count) = fault.get();
+                fault.set((stop, count + 1));
+                if stop != 0 && count + 1 == stop {
+                    Vec::<u8>::new().try_reserve(usize::MAX)
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(failure)?;
+    }
+    pending.try_reserve(1).map_err(failure)
+}
 // Tokens remain unique across runtimes/extensions, including borrowed SDK handles
 // retained outside an invocation. Never recycle an ID after close or teardown.
 static NEXT_RESOURCE_ID: AtomicI64 = AtomicI64::new(0);
@@ -206,6 +235,9 @@ pub(super) unsafe extern "C" fn create(
                 "native resource count limit exceeded",
             ));
         }
+        // Reserve before constructing a wrapper or accepting native ownership.
+        // On failure the SDK/caller still owns state and must destroy it once.
+        reserve_pending(&mut frame.pending)?;
         let id = next_id(frame.context)?;
         let resource = Rc::new(Resource {
             instance: Rc::downgrade(frame.instance),

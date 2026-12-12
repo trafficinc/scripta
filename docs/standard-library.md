@@ -3250,7 +3250,12 @@ transfer ceiling. Each handle counts bytes read **plus** bytes written, includin
 repeated reads after seeks and full received datagrams. Exactly at the read
 ceiling, a subsequent positive read probes at most one byte: EOF succeeds, while
 extra data closes the stream with `StreamLimitError`. Failed reads never assign
-partial results. Write requests exceeding the remaining budget fail before I/O.
+partial results. Cancellation observed after an I/O operation makes progress closes
+the affected byte stream before returning the interruption; retained aliases stay
+closed and its handle slot is released. Socket operations also check cancellation
+after successful readiness/I/O completion. Bytes already read, sent or written
+are incremental effects and are not rolled back. Write requests exceeding the
+remaining budget fail before I/O.
 Copy conservatively requires its maximum count to fit both remaining budgets,
 even if EOF could occur sooner. Transfers between two handles count against each
 handle separately. Zero-length operations still validate ownership and mode.

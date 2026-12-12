@@ -673,3 +673,183 @@ fn large_copy_uses_bounded_working_memory_and_reads_preflight_exact_result_limit
         }
     }
 }
+
+#[test]
+fn interruption_schedule_sweep_releases_owned_resources_and_preserves_runtime_authority() {
+    use scr_runtime::{NativeFunction, NativeSignature, NativeType};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::{Rc, Weak},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("allowed");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("input"), b"unchanged input\n").unwrap();
+    let outside = directory.path().join("outside");
+    fs::write(&outside, b"outside unchanged").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("input"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    let ticks = Rc::new(Cell::new(0));
+    let stop = Rc::new(Cell::new(usize::MAX));
+    let observed: Rc<RefCell<Vec<Weak<dyn NativeObject>>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut options = RuntimeOptions {
+        interrupt_flag: Some(flag.clone()),
+        ..Default::default()
+    };
+    for capability in ["process.execute", "network.connect", "http.request"] {
+        options.context.permissions.allowed.remove(capability);
+    }
+    let mut rt = runtime(
+        &root,
+        StdlibOptions {
+            filesystem: FilesystemPolicy {
+                roots: Some(vec![root.clone()]),
+                ..Default::default()
+            },
+            streams: StreamConfig {
+                max_handles: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        options,
+    );
+    let signal = flag.clone();
+    let count = ticks.clone();
+    let at = stop.clone();
+    rt.register(
+        "Test::tick",
+        NativeFunction::new(
+            NativeSignature::new(vec![], NativeType::Null),
+            move |_, _| {
+                count.set(count.get() + 1);
+                if count.get() == at.get() {
+                    signal.store(true, Ordering::Release);
+                }
+                Ok(Value::Null)
+            },
+        ),
+    )
+    .unwrap();
+    let tracked = observed.clone();
+    rt.register(
+        "Test::observe",
+        NativeFunction::new(
+            NativeSignature::new(vec![NativeType::Any], NativeType::Null),
+            move |_, args| {
+                let Value::NativeObject(object) = &args[0] else {
+                    panic!("resource expected");
+                };
+                tracked.borrow_mut().push(Rc::downgrade(object));
+                Ok(Value::Null)
+            },
+        ),
+    )
+    .unwrap();
+    let cleanups = Rc::new(Cell::new(0));
+    let cleaned = cleanups.clone();
+    rt.add_execution_cleanup(move || {
+        cleaned.set(cleaned.get() + 1);
+        Ok(())
+    });
+    run(
+        &mut rt,
+        r#"
+        function campaign() {
+            $d=Temp::directory('.');Test::observe($d);Test::tick();
+            $f=Temp::file($d->path);Test::observe($f);Test::tick();
+            $lock=File::lock('input','exclusive',100);Test::observe($lock);Test::tick();
+            $s=Stream::open('input');Test::observe($s);Test::tick();
+            $bytes=Stream::read($s,4);Test::tick();
+            $items=[];for($i=0;$i<16;$i+=1){Test::tick();$items[]=$i;Test::tick();}
+            $mapped=List::map($items,function($n){
+                $f=Temp::file('.');Test::observe($f);Test::tick();
+                $text=File::read('input');Test::tick();return [$n,$text];
+            });
+            Test::tick();return $mapped;
+        }
+        $result=campaign();
+    "#,
+    )
+    .unwrap();
+    let checkpoints = ticks.get();
+    assert_eq!(checkpoints, 70);
+    rt.set_global("result", Value::Int(42)).unwrap();
+    rt.collect_garbage();
+    assert!(
+        observed
+            .borrow()
+            .iter()
+            .all(|weak| weak.upgrade().is_none())
+    );
+    observed.borrow_mut().clear();
+    rt.set_global("outside", Value::String(outside.to_str().unwrap().into()))
+        .unwrap();
+    for _ in 0..3 {
+        for checkpoint in 1..=checkpoints {
+            stop.set(checkpoint);
+            ticks.set(0);
+            let before = cleanups.get();
+            let error = run(&mut rt, "$result=campaign();").unwrap_err();
+            assert!(
+                error.message.contains("interrupted"),
+                "checkpoint {checkpoint}: {error}"
+            );
+            assert_eq!(ticks.get(), checkpoint);
+            assert_eq!(cleanups.get(), before + 1);
+            assert_global(&rt, "result", Value::Int(42));
+            rt.collect_garbage();
+            assert!(
+                observed
+                    .borrow()
+                    .iter()
+                    .all(|weak| weak.upgrade().is_none()),
+                "retained resource at checkpoint {checkpoint}"
+            );
+            observed.borrow_mut().clear();
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                1,
+                "temporary paths retained at checkpoint {checkpoint}"
+            );
+            assert_eq!(fs::read(root.join("input")).unwrap(), b"unchanged input\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(root.join("input"))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600
+                );
+            }
+            flag.store(false, Ordering::Release);
+            run(&mut rt, "$probe=Stream::open('input');Stream::close($probe);$probe=null;$lease=File::lock('input','exclusive',100);File::unlock($lease);$lease=null;$recovered=6*7;").unwrap();
+            assert_global(&rt, "recovered", Value::Int(42));
+            for denied in [
+                "File::write($outside,'corrupt');",
+                "Stream::open('tcp://127.0.0.1:1');",
+                "Process::run('forbidden-command',[]);",
+            ] {
+                assert!(
+                    run(&mut rt, denied)
+                        .unwrap_err()
+                        .message
+                        .contains("PermissionError")
+                );
+            }
+            assert_eq!(fs::read(&outside).unwrap(), b"outside unchanged");
+            assert!(!rt.execution_cleanup_status().failed());
+        }
+    }
+}

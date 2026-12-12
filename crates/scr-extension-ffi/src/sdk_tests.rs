@@ -9,6 +9,8 @@ use std::sync::{
 };
 
 static ALIVE: AtomicI64 = AtomicI64::new(0);
+static CREATED: AtomicI64 = AtomicI64::new(0);
+static RESOURCE_DROPS: AtomicI64 = AtomicI64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static STATE_DROPS: AtomicI64 = AtomicI64::new(0);
 static REMEMBERED: std::sync::Mutex<Option<sdk::Handle>> = std::sync::Mutex::new(None);
@@ -21,12 +23,14 @@ impl Drop for ProbeState {
 struct Tracked(bool);
 impl Tracked {
     fn new(panic: bool) -> Self {
+        CREATED.fetch_add(1, Ordering::SeqCst);
         ALIVE.fetch_add(1, Ordering::SeqCst);
         Self(panic)
     }
 }
 impl Drop for Tracked {
     fn drop(&mut self) {
+        RESOURCE_DROPS.fetch_add(1, Ordering::SeqCst);
         ALIVE.fetch_sub(1, Ordering::SeqCst);
         assert!(!self.0, "resource destructor fixture panic");
     }
@@ -48,6 +52,18 @@ impl sdk::Plugin for Probe {
     }
     fn functions() -> &'static [sdk::Function<ProbeState>] {
         &[
+            sdk::Function {
+                name: "Probe::many",
+                parameters: &[sdk::Type::Int],
+                returns: sdk::Type::Resource,
+                callback: |_, ctx, args| {
+                    let mut last = None;
+                    for _ in 0..args[0].int()? {
+                        last = Some(ctx.resource(Tracked::new(false), 0)?);
+                    }
+                    Ok(sdk::Output::Resource(last.ok_or(sdk::Error::Failed)?))
+                },
+            },
             sdk::Function {
                 name: "Probe::create",
                 parameters: &[sdk::Type::Bool],
@@ -163,6 +179,52 @@ fn extension() -> Extension {
 #[test]
 fn sdk_rolls_back_failed_results_contains_panics_and_cleans_all_resources() {
     let extension = extension();
+    {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                resources::FAIL_PENDING_GROWTH.with(|fault| fault.set((0, 0)));
+            }
+        }
+        let _reset = Reset;
+        let mut runtime = Runtime::new();
+        extension.register(&mut runtime).unwrap();
+        resources::FAIL_PENDING_GROWTH.with(|fault| fault.set((0, 0)));
+        run(&mut runtime, "$result=Probe::many(12);").unwrap();
+        let growths = resources::FAIL_PENDING_GROWTH.with(|fault| fault.get().1);
+        assert!(
+            growths >= 2,
+            "exercise failure after prior ownership transfers"
+        );
+        for _ in 0..32 {
+            for stop in 1..=growths {
+                runtime.set_global("result", Value::Int(7)).unwrap();
+                let created = CREATED.load(Ordering::SeqCst);
+                let dropped = RESOURCE_DROPS.load(Ordering::SeqCst);
+                resources::FAIL_PENDING_GROWTH.with(|fault| fault.set((stop, 0)));
+                let result = run(&mut runtime, "$result=Probe::many(12);");
+                resources::FAIL_PENDING_GROWTH.with(|fault| fault.set((0, 0)));
+                let error = result.unwrap_err();
+                assert!(error.message.starts_with("ResourceLimitError:"), "{error}");
+                assert!(error.message.contains("pending resource allocation failed"));
+                assert_eq!(runtime.get_global("result"), Some(&Value::Int(7)));
+                assert_eq!(ALIVE.load(Ordering::SeqCst), 0);
+                assert!(CREATED.load(Ordering::SeqCst) > created);
+                assert_eq!(
+                    CREATED.load(Ordering::SeqCst) - created,
+                    RESOURCE_DROPS.load(Ordering::SeqCst) - dropped,
+                    "every transferred and rejected state must drop exactly once"
+                );
+                assert!(!runtime.execution_cleanup_status().failed());
+                run(&mut runtime, "$result=Probe::many(12);").unwrap();
+                assert_eq!(ALIVE.load(Ordering::SeqCst), 0);
+                let Value::NativeObject(handle) = runtime.get_global("result").unwrap() else {
+                    panic!("expected a recovered resource")
+                };
+                assert_eq!(handle.get_property("closed"), Ok(Value::Bool(true)));
+            }
+        }
+    }
     {
         let mut runtime = Runtime::new();
         extension.register(&mut runtime).unwrap();

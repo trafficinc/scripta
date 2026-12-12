@@ -286,7 +286,12 @@ ResourceClosedError; foreign handles raise ResourceOwnershipError.
 
 Each invocation can create resources using resource_create. State plus a destructor
 transfers to the host only on success; failed admission leaves ownership with the
-extension. Resource IDs are positive, host-wide monotonic i64 tokens. Lookups remain
+extension. Pending-resource vector capacity is reserved fallibly before accepting
+state or publishing an ID. A reservation failure raises `ResourceLimitError`; the
+caller still owns the rejected state, while earlier pending resources are released
+when the failed invocation unwinds. This does not make all host/SDK allocations
+fallible or provide recovery from allocator abort. Resource IDs are positive,
+host-wide monotonic i64 tokens. Lookups remain
 scoped to an extension instance, so cached SDK tokens cannot alias another runtime's
 local resource counter. They are not script-visible addresses. resource_get borrows open state for the
 current call; resource_close clears state before running its destructor. Destructor

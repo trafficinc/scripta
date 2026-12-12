@@ -221,6 +221,28 @@ lock bytes and absent-lock restoration. They do not establish a multi-file crash
 journal or power-loss durability. Benchmark session creation, repeated commits and
 larger payload writes after changing these paths.
 
+Bounded interruption campaigns cover 70 explicit setup/loop/callback checkpoints,
+repeated three times in one runtime, in `crates/scr-stdlib/tests/binary_streams.rs`.
+They assert native-wrapper release, temporary-path cleanup, lock/stream quota
+reuse, failed-assignment preservation and unchanged denied capabilities. Stream
+unit tests in `src/streams.rs` (relative to scr-stdlib) interrupt a reader after
+progress 64 times and real loopback TCP reads/writes at completion 16 times each,
+retaining closed aliases and requiring peer EOF. The socket completion trigger
+is thread-local and compiled only in unit tests. Child cancellation coverage in
+`tests/process.rs` reaps 16 consecutive processes before runtime recovery.
+
+Reservation hooks in `crates/scr-stdlib/src/collections/callbacks/tests.rs` sweep
+actual vector-growth points in six map/filter/sort paths with partial callback
+results. Native SDK tests in `crates/scr-extension-ffi/src/sdk_tests.rs` sweep
+pending-wrapper growth repeatedly and check exactly-once destruction of both
+accepted and rejected state. These thread-local hooks synthesize a returned
+`TryReserveError` using a capacity-overflow request; they do not exhaust the
+allocator or instrument every allocation. They are compiled out of production.
+`crates/scr-runtime/tests/native_cleanup.rs` combines repeated fatal cancellation
+with cleanup failure, preserving spans/traces, bypassed finally and sticky history.
+Benchmark file read/write chunks, transport I/O and native create/close after
+changing their production paths; test-only fault hooks need no production timing.
+
 Full-URL behavior is covered by `crates/scr-stdlib/tests/full_url.rs`, alongside
 the retained component/query/form tests in `tests/url.rs`. Native exact byte budgets
 and cancellation checks live in `src/full_url.rs`; paths here are relative to

@@ -4,6 +4,11 @@ use mio::{Events, Interest, Poll, Token, event::Source as MioSource};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::net::Shutdown;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CANCEL_AFTER_IO: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) trait Source {
     fn source(&self) -> io::Result<Box<dyn MioSource>>;
 }
@@ -39,7 +44,16 @@ pub(super) fn io<S: Source, T>(
     loop {
         context.check_cancelled()?;
         match operation(socket) {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                #[cfg(test)]
+                CANCEL_AFTER_IO.with(|flag| {
+                    if let Some(flag) = flag.borrow_mut().take() {
+                        flag.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                });
+                context.check_cancelled()?;
+                return Ok(value);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 if !blocking {

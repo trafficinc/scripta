@@ -68,6 +68,13 @@ uncommitted record after replacement. Atomicity is per record; ID rotation and
 old-ID revocation do not form a multi-record crash transaction. File synchronization
 does not establish directory-entry durability after power loss.
 
+Binary streams check cancellation again after I/O progress, closing state when
+that check rejects an undelivered result. Socket readiness operations apply the
+same completion check; incremental network/file effects cannot be rolled back.
+Native FFI admission reserves pending-wrapper vector capacity before accepting
+caller-owned state. Failure leaves the rejected state with its caller and drops
+previously pending wrappers during invocation unwind.
+
 The [experimental embedding API](experimental-fibers.md) makes the execution driver
 and teardown inseparable. It registers execution-scoped bindings, validates parent
 ownership/generations, unwinds children before native resource cleanup, then

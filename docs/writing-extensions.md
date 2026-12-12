@@ -238,6 +238,11 @@ Discovery metadata must describe the API actually registered.
   its worker is stopped; do not delegate allocation before script policy checks
   or use a hook that returns unrelated existing paths. See
   [temporary resources](standard-library.md#temporary-resources-and-file-locks).
+  The FFI host reserves pending-wrapper vector capacity before accepting native
+  state. If admission fails, the caller retains ownership; the SDK drops its
+  rejected value, and host-held pending resources from that failed invocation
+  unwind separately. This is a recoverable reservation boundary, not a promise
+  that every Rust or extension allocation can return an error.
 - **Values and output:** construct collections with `Value::list(values)` and
   `Value::map(entries)`; preserve unique map keys and valid values. Use
   `Value::Bytes` / `NativeType::Bytes` for binary data. Write through

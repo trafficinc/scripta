@@ -276,6 +276,10 @@ impl Resource {
                 )?,
                 Backend::Udp(_) | Backend::Listener(_) => unreachable!(),
             };
+            // I/O can complete as cancellation arrives. Its bytes must not be
+            // discarded by the outer native boundary while leaving an open,
+            // advanced cursor that the caller believes it has not consumed.
+            context.check_cancelled()?;
             if count as u64 > remaining {
                 return Err(limit());
             }
@@ -312,6 +316,7 @@ impl Resource {
             _ => Err(error("stream is not writable")),
         }
         .and_then(|n| {
+            context.check_cancelled()?;
             if n == 0 && !buffer.is_empty() {
                 Err(error("stream made no write progress"))
             } else {
@@ -1137,13 +1142,114 @@ pub(crate) fn download(
 mod lifetime_tests {
     use super::*;
 
+    #[test]
+    fn cancellation_after_tcp_progress_closes_retained_aliases_and_recovers_quota() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                sockets::CANCEL_AFTER_IO.with(|slot| slot.borrow_mut().take());
+            }
+        }
+        let _reset = Reset;
+        for writing in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let worker = std::thread::spawn(move || {
+                for _ in 0..16 {
+                    let started = Instant::now();
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                assert!(started.elapsed() < Duration::from_secs(5));
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(error) => panic!("accept failed: {error}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    if writing {
+                        let mut bytes = [0; 2];
+                        socket.read_exact(&mut bytes).unwrap();
+                        assert_eq!(&bytes, b"xy");
+                    } else {
+                        socket.write_all(b"xy").unwrap();
+                    }
+                    assert_eq!(
+                        socket.read(&mut [0; 1]).unwrap(),
+                        0,
+                        "cancelled peer retained a descriptor"
+                    );
+                }
+            });
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut runtime = Runtime::with_options(scr_runtime::RuntimeOptions {
+                interrupt_flag: Some(flag.clone()),
+                ..Default::default()
+            });
+            crate::register_with_options(
+                &mut runtime,
+                crate::StdlibOptions {
+                    streams: StreamConfig {
+                        max_handles: 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            runtime
+                .set_global("url", Value::String(format!("tcp://{address}")))
+                .unwrap();
+            let mut aliases = Vec::new();
+            for _ in 0..16 {
+                runtime
+                    .execute_source("$stream=Stream::open($url);$result=42;", &mut vec![])
+                    .unwrap();
+                aliases.push(runtime.get_global("stream").unwrap().clone());
+                sockets::CANCEL_AFTER_IO.with(|slot| *slot.borrow_mut() = Some(flag.clone()));
+                let source = if writing {
+                    "$result=Stream::write($stream,Bytes::encodeUtf8('xy'));"
+                } else {
+                    "$result=Stream::read($stream,2);"
+                };
+                let error = runtime.execute_source(source, &mut vec![]).unwrap_err();
+                assert!(error.message.contains("interrupted"));
+                assert_eq!(runtime.get_global("result"), Some(&Value::Int(42)));
+                let Value::NativeObject(handle) = aliases.last().unwrap() else {
+                    panic!("expected stream");
+                };
+                assert_eq!(handle.get_property("closed"), Ok(Value::Bool(true)));
+                flag.store(false, Ordering::Release);
+                runtime
+                    .execute_source("$recovered=42;", &mut vec![])
+                    .unwrap();
+                assert!(!runtime.execution_cleanup_status().failed());
+            }
+            worker.join().unwrap();
+        }
+    }
+
     struct TrackedReader {
         input: std::io::Cursor<Vec<u8>>,
         drops: Rc<Cell<usize>>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     }
     impl Read for TrackedReader {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-            self.input.read(bytes)
+            let count = self.input.read(bytes)?;
+            if let Some(flag) = &self.cancel {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }
+            Ok(count)
         }
     }
     impl Drop for TrackedReader {
@@ -1171,6 +1277,7 @@ mod lifetime_tests {
                             Box::new(TrackedReader {
                                 input: std::io::Cursor::new(b"data".to_vec()),
                                 drops: closed.clone(),
+                                cancel: None,
                             }),
                             4,
                             inputs.clone(),
@@ -1202,5 +1309,76 @@ mod lifetime_tests {
             };
             assert_eq!(handle.get_property("closed"), Ok(Value::Bool(true)));
         }
+    }
+
+    #[test]
+    fn cancellation_during_successful_read_closes_ambiguous_input_and_releases_its_slot() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut runtime = Runtime::with_options(scr_runtime::RuntimeOptions {
+            interrupt_flag: Some(flag.clone()),
+            ..Default::default()
+        });
+        crate::register(&mut runtime).unwrap();
+        let scope = InputScope::new();
+        let inputs = scope.clone();
+        let drops = Rc::new(Cell::new(0));
+        let closed = drops.clone();
+        let interrupt = flag.clone();
+        runtime
+            .register(
+                "Input::open",
+                NativeFunction::new(
+                    NativeSignature::new(vec![], NativeType::Object("ByteStream")),
+                    move |context, _| {
+                        request_input(
+                            context,
+                            Box::new(TrackedReader {
+                                input: std::io::Cursor::new(b"data".to_vec()),
+                                drops: closed.clone(),
+                                cancel: Some(interrupt.clone()),
+                            }),
+                            4,
+                            inputs.clone(),
+                            0,
+                        )
+                    },
+                ),
+            )
+            .unwrap();
+        let mut aliases = Vec::new();
+        for attempt in 1..=64 {
+            runtime
+                .execute_source("$input=Input::open();$result=42;", &mut vec![])
+                .unwrap();
+            let input = runtime.get_global("input").unwrap().clone();
+            let error = runtime
+                .execute_source("$result=Stream::read($input,2);", &mut vec![])
+                .unwrap_err();
+            assert!(error.message.contains("interrupted"));
+            assert_eq!(runtime.get_global("result"), Some(&Value::Int(42)));
+            let Value::NativeObject(handle) = &input else {
+                panic!("expected input");
+            };
+            assert_eq!(
+                handle.get_property("closed"),
+                Ok(Value::Bool(true)),
+                "read advanced before cancellation but retained ambiguous state"
+            );
+            assert_eq!(drops.get(), attempt);
+            aliases.push(input);
+            flag.store(false, Ordering::Release);
+            runtime
+                .execute_source("$recovered=6*7;", &mut vec![])
+                .unwrap();
+            assert_eq!(runtime.get_global("recovered"), Some(&Value::Int(42)));
+            assert!(!runtime.execution_cleanup_status().failed());
+            assert!(scope.handles.borrow().len() <= 1);
+        }
+        scope.close();
+        assert_eq!(drops.get(), aliases.len());
     }
 }

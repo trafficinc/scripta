@@ -160,3 +160,82 @@ fn output_failures_still_run_native_cleanup() {
     );
     assert!(*ran.borrow());
 }
+
+#[test]
+fn repeated_interruption_and_cleanup_failure_preserve_fatal_errors_and_sticky_history() {
+    use scr_runtime::{NativeFunction, NativeSignature, NativeType, Value};
+    use std::{cell::Cell, sync::atomic::Ordering};
+    let flag = Arc::new(AtomicBool::new(false));
+    let fail = Rc::new(Cell::new(false));
+    let runs = Rc::new(Cell::new([0usize; 3]));
+    let mut runtime = Runtime::with_options(RuntimeOptions {
+        interrupt_flag: Some(flag.clone()),
+        ..Default::default()
+    });
+    let signal = flag.clone();
+    runtime
+        .register(
+            "Test::cancel",
+            NativeFunction::new(
+                NativeSignature::new(vec![], NativeType::Null),
+                move |_, _| {
+                    signal.store(true, Ordering::Release);
+                    Ok(Value::Null)
+                },
+            ),
+        )
+        .unwrap();
+    for index in 0..3 {
+        let fail = fail.clone();
+        let counts = runs.clone();
+        runtime.add_execution_cleanup(move || {
+            let mut all = counts.get();
+            all[index] += 1;
+            counts.set(all);
+            if index == 1 && fail.get() {
+                Err(NativeError::new(
+                    "CleanupError",
+                    "injected repeated cleanup failure",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut diagnostic = None;
+    for round in 0..32 {
+        let cleanup_failure = round % 3 == 1;
+        fail.set(cleanup_failure);
+        let error = runtime
+            .execute_source(
+                "$finallyRan=false;try{Test::cancel();}finally{$finallyRan=true;}",
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+        assert!(error.message.contains("interrupted"));
+        assert_eq!(
+            error.message.contains("injected repeated cleanup failure"),
+            cleanup_failure
+        );
+        if let Some((span, trace)) = &diagnostic {
+            assert_eq!(&error.span, span);
+            assert_eq!(&error.trace, trace);
+        } else {
+            diagnostic = Some((error.span, error.trace.clone()));
+        }
+        assert_eq!(runtime.get_global("finallyRan"), Some(&Value::Bool(false)));
+        assert_eq!(runs.get(), [round * 2 + 1; 3]);
+        flag.store(false, Ordering::Release);
+        fail.set(false);
+        runtime
+            .execute_source("$recovered=42;", &mut Vec::new())
+            .unwrap();
+        assert_eq!(runtime.get_global("recovered"), Some(&Value::Int(42)));
+        assert_eq!(runs.get(), [(round + 1) * 2; 3]);
+        assert_eq!(runtime.execution_cleanup_status().failed(), round >= 1);
+    }
+    let status = runtime.execution_cleanup_status();
+    drop(runtime);
+    assert_eq!(runs.get(), [65; 3]);
+    assert!(status.failed());
+}
