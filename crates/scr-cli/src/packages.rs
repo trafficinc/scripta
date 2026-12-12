@@ -1544,6 +1544,210 @@ mod git_supervision {
         receive: Receiver<Reply>,
         stopped: bool,
     }
+    #[cfg(unix)]
+    fn storage_operation<T>(
+        dead: &AtomicBool,
+        operation: impl FnMut() -> io::Result<T>,
+    ) -> Result<T> {
+        storage_retry(dead, false, operation)
+    }
+    #[cfg(unix)]
+    fn storage_retry<T>(
+        dead: &AtomicBool,
+        admitting: bool,
+        mut operation: impl FnMut() -> io::Result<T>,
+    ) -> Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if dead.load(Ordering::Acquire) {
+                return Err(fail("Git owner disconnected"));
+            }
+            match operation() {
+                Ok(value) => return Ok(value),
+                Err(error)
+                    if (error.kind() == io::ErrorKind::WouldBlock
+                        || (admitting
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                            )))
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(POLL)
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    struct Storage {
+        #[cfg(unix)]
+        registry: scr_stdlib::filesystem::temporary_recovery::Registry,
+        #[cfg(unix)]
+        owner: Option<scr_stdlib::filesystem::temporary_recovery::Owner>,
+        #[cfg(unix)]
+        generation: String,
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(unix)]
+        exposed: bool,
+        #[cfg(not(unix))]
+        root: scr_stdlib::filesystem::OwnedTemporary,
+    }
+    #[cfg(unix)]
+    fn join_storage(
+        root: &Path,
+        dead: &AtomicBool,
+    ) -> Result<scr_stdlib::filesystem::temporary_recovery::WorkerLease> {
+        use scr_stdlib::filesystem::temporary_recovery::Registry;
+        let generation = root
+            .parent()
+            .ok_or_else(|| fail("invalid Git storage path"))?;
+        if root.file_name().is_none_or(|name| name != "payload") {
+            return Err(fail("invalid Git storage path"));
+        }
+        let name = generation
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| fail("invalid Git storage generation"))?;
+        let directory = generation
+            .parent()
+            .ok_or_else(|| fail("invalid Git storage domain"))?;
+        let registry = storage_operation(dead, || Registry::open_for_current_user(directory))?;
+        storage_operation(dead, || {
+            registry.join_worker(name)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::WouldBlock, "Git storage is being recovered")
+            })
+        })
+    }
+    impl Storage {
+        fn create(parent: &Path, dead: &AtomicBool) -> Result<Self> {
+            #[cfg(unix)]
+            {
+                use scr_stdlib::filesystem::temporary_recovery::{Registry, State};
+                let registry = storage_retry(dead, true, || {
+                    Registry::open_or_create_for_current_user(parent, "git-recovery")
+                })?;
+                // Keep a backlog of small abandoned generations from consuming
+                // the entire readiness timeout. Remaining evidence stays owned.
+                let mut recovered = 0;
+                let mut retained = 0;
+                let mut report = |generation: &str| {
+                    retained += 1;
+                    if retained <= 8 {
+                        eprintln!(
+                            "Git temporary storage retained for diagnosis or unconfirmed writer shutdown: {generation}"
+                        );
+                    }
+                };
+                for generation in storage_operation(dead, || registry.generations())? {
+                    if dead.load(Ordering::Acquire) {
+                        return Err(fail("Git owner disconnected"));
+                    }
+                    if recovered == 16 {
+                        break;
+                    }
+                    let claim = match registry.try_claim(&generation) {
+                        Ok(None) => continue,
+                        Ok(Some(claim)) => claim,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                        Err(_) => {
+                            report(&generation);
+                            continue;
+                        }
+                    };
+                    if !matches!(
+                        claim.state(),
+                        State::Ready | State::CleanupEligible | State::Cleaning
+                    ) {
+                        report(&generation);
+                        continue;
+                    }
+                    let mut claim = claim;
+                    let cleanup = claim
+                        .begin_managed_recovery()
+                        .and_then(|()| claim.cleanup_managed_directory())
+                        .and_then(|()| claim.retire());
+                    if cleanup.is_err() {
+                        report(&generation);
+                    } else {
+                        recovered += 1;
+                    }
+                }
+                if retained > 8 {
+                    eprintln!(
+                        "Additional Git temporary records retained: {}",
+                        retained - 8
+                    );
+                }
+                let mut owner = storage_operation(dead, || registry.reserve())?;
+                let generation = owner.generation().to_owned();
+                let path = owner.create_managed_directory()?;
+                Ok(Self {
+                    registry,
+                    owner: Some(owner),
+                    generation,
+                    path,
+                    exposed: false,
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = dead;
+                Ok(Self {
+                    root: scr_stdlib::filesystem::OwnedTemporary::create(parent, true)?,
+                })
+            }
+        }
+        fn path(&self) -> &Path {
+            #[cfg(unix)]
+            {
+                &self.path
+            }
+            #[cfg(not(unix))]
+            {
+                self.root.path()
+            }
+        }
+        fn expose(&mut self) -> Result<()> {
+            #[cfg(unix)]
+            if !self.exposed {
+                self.owner
+                    .as_mut()
+                    .ok_or_else(|| fail("Git temporary owner is closed"))?
+                    .expose_writers()?;
+                self.exposed = true;
+            }
+            Ok(())
+        }
+        fn close(&mut self) -> Result<()> {
+            #[cfg(unix)]
+            {
+                let alive = AtomicBool::new(false);
+                if let Some(owner) = &mut self.owner {
+                    storage_operation(&alive, || owner.confirm_shutdown())?;
+                }
+                self.owner.take();
+                storage_operation(&alive, || {
+                    if let Some(mut claim) = self.registry.try_claim(&self.generation)? {
+                        claim.begin_cleanup()?;
+                        claim.cleanup_managed_directory()?;
+                        return claim.retire();
+                    }
+                    if !self.registry.generations()?.contains(&self.generation) {
+                        return Ok(());
+                    }
+                    Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Git temporary cleanup is busy",
+                    ))
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                self.root.close().map_err(Into::into)
+            }
+        }
+    }
     impl Executor {
         fn start(root: &Path) -> Result<Self> {
             let mut command = Command::new(std::env::current_exe()?);
@@ -1604,6 +1808,8 @@ mod git_supervision {
         let dead = Arc::new(AtomicBool::new(false));
         let invalid = Arc::new(AtomicBool::new(false));
         let receive = requests(dead.clone(), invalid.clone());
+        #[cfg(unix)]
+        let _storage = join_storage(root, &dead)?;
         let mut output = io::stdout().lock();
         send_reply(
             &mut output,
@@ -1645,7 +1851,7 @@ mod git_supervision {
         if parent.to_str().is_none() {
             return Err(fail("Git temporary paths must be UTF-8"));
         }
-        let mut root = scr_stdlib::filesystem::OwnedTemporary::create(&parent, true)?;
+        let mut root = Storage::create(&parent, &dead)?;
         if root.path().to_str().is_none() {
             return Err(fail("Git temporary paths must be UTF-8"));
         }
@@ -1674,6 +1880,7 @@ mod git_supervision {
                 if dead.load(Ordering::Acquire) {
                     break;
                 }
+                root.expose()?;
                 write_frame(
                     executor.input.as_mut().unwrap(),
                     &serde_json::to_vec(&request)?,
@@ -1697,7 +1904,7 @@ mod git_supervision {
         let stopped = executor.stop();
         let retained_path = root.path().to_owned();
         let cleanup = if stopped.is_ok() {
-            root.close().map_err(Into::into)
+            root.close()
         } else {
             // This helper exits immediately after reporting failure. Retain the
             // directory if stopping its writers could not be established.
@@ -1706,10 +1913,10 @@ mod git_supervision {
                 "cannot stop Git process group; temporary storage retained",
             ))
         };
-        let error = cleanup.err().map(|_| {
+        let error = cleanup.err().map(|error| {
             format!(
-                "Git temporary cleanup failed; storage retained: {}",
-                retained_path.display()
+                "Git temporary cleanup failed; storage retained: {}: {error}",
+                retained_path.display(),
             )
         });
         let _ = send_reply(
@@ -1746,6 +1953,8 @@ mod git_supervision {
         input: Option<ChildStdin>,
         receive: Receiver<Reply>,
         root: PathBuf,
+        #[cfg(unix)]
+        storage: Option<scr_stdlib::filesystem::temporary_recovery::WorkerLease>,
         closed: bool,
     }
     impl Client {
@@ -1774,10 +1983,16 @@ mod git_supervision {
                 input,
                 receive,
                 root: PathBuf::new(),
+                #[cfg(unix)]
+                storage: None,
                 closed: false,
             };
             match client.receive.recv_timeout(Duration::from_secs(30)) {
                 Ok((Message::Ready { version: 1, root }, bytes)) if bytes.is_empty() => {
+                    #[cfg(unix)]
+                    {
+                        client.storage = Some(join_storage(&root, &AtomicBool::new(false))?);
+                    }
                     client.root = root;
                     Ok(client)
                 }
@@ -1811,6 +2026,8 @@ mod git_supervision {
             if self.closed {
                 return Ok(());
             }
+            #[cfg(unix)]
+            self.storage.take();
             self.input.take();
             let acknowledged = self.receive.recv_timeout(Duration::from_secs(10));
             let start = Instant::now();

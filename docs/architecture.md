@@ -146,16 +146,19 @@ CLI Git work lazily uses a separate temporary-root owner and persistent group/jo
 executor. Pipe disconnect triggers signalling before reaping, then identity-checked
 cleanup; normal completion requires acknowledgement. Frames/output are bounded;
 replaced roots are preserved. Embedding remains direct, with no guessed worker
-support in arbitrary executables. Helper/OS death and escaped groups require
-separate ownership policy; there is no arbitrary startup scan.
+support in arbitrary executables. Unix helpers use a private per-user registry in
+the configured temporary parent. CLI and executor acquire independent worker leases;
+startup reclaims abandoned Ready/confirmed-cleanup generations. Unconfirmed Git
+writers, changed identities and incomplete preparation remain for diagnosis.
 
-`filesystem::temporary_recovery` is an opt-in host registry, currently unused by
-CLI/web startup and script Temp allocation. Bounded versioned records and stable
-exclusive leases separate live ownership, writer exposure and confirmed shutdown.
-Recovery cannot promote unconfirmed writers; it never deletes payloads. Detached
-control directories support interrupted retirement. Hosts must provide trusted
-private storage, payload identity checks and worker lifetime integration before
-enabling automatic payload recovery.
+`filesystem::temporary_recovery` separates owner and worker leases, writer exposure
+and confirmed shutdown. Unix managed directories persist device/inode identities
+plus a private witness hard-linked to an internal marker; inode identity alone
+cannot authorize deletion. Explicit managed cleanup preserves replacements and keeps
+the marker until ordinary contents are gone. A final marker-unlink/rmdir interruption
+retains the ambiguous empty directory. Detached controls support retirement replay.
+Web/script Temp allocation remains separate; embedders supply trusted storage and
+supervision for untracked children. This is not an arbitrary temporary-directory scan.
 Immediate handoff can combine identity and writer exposure in one publication;
 unchanged cleanup retries and empty retirement passes avoid persistence writes.
 

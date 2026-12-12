@@ -1166,10 +1166,10 @@ printf '%s\n' "$(dirname "$hooks")" > "$ctl/root"
 printf '%s\n' "$$" > "$ctl/git.pid"
 case "$SCRIPTA_GIT_MODE" in
  block)
-  /bin/sh -c 'n=0; while [ "$n" -lt 6000 ]; do printf x >> "$SCRIPTA_GIT_CONTROL/descendant-pulse"; n=$((n+1)); sleep 0.01; done' &
+  /bin/sh -c 'n=0; while [ "$n" -lt 6000 ] && [ -d "$SCRIPTA_GIT_CONTROL" ] && [ ! -e "$SCRIPTA_GIT_CONTROL/stop" ]; do printf x >> "$SCRIPTA_GIT_CONTROL/descendant-pulse"; n=$((n+1)); sleep 0.01; done' &
   printf '%s\n' "$!" > "$ctl/descendant.pid"
   printf ready > "$ctl/ready"
-  n=0; while [ "$n" -lt 6000 ]; do printf x >> "$ctl/pulse"; n=$((n+1)); sleep 0.01; done
+  n=0; while [ "$n" -lt 6000 ] && [ -d "$ctl" ] && [ ! -e "$ctl/stop" ]; do printf x >> "$ctl/pulse"; n=$((n+1)); sleep 0.01; done
   ;;
  exact) dd if=/dev/zero bs=1048576 count=4 2>/dev/null ;;
  stderr-exact) { dd if=/dev/zero bs=1048576 count=4 2>/dev/null; } >&2 ;;
@@ -1223,11 +1223,41 @@ esac
             }
         }
         fn empty(&self) {
-            assert_eq!(
-                fs::read_dir(&self.tmp).unwrap().count(),
-                0,
-                "Git temporary storage remained"
-            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let mut complete = true;
+                for entry in fs::read_dir(&self.tmp).unwrap() {
+                    let entry = entry.unwrap();
+                    assert!(
+                        entry
+                            .file_name()
+                            .to_str()
+                            .unwrap()
+                            .starts_with(".scripta-git-recovery-"),
+                        "unregistered Git temporary storage remained"
+                    );
+                    let registry = match
+                    scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(
+                        &entry.path(),
+                    ) { Ok(registry) => registry, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => { complete = false; continue; }, Err(error) => panic!("invalid recovery domain: {error}") };
+                    match registry.generations() {
+                        Ok(names) => complete &= names.is_empty(),
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            complete = false
+                        }
+                        Err(error) => panic!("invalid recovery ownership: {error}"),
+                    }
+                    complete &= fs::read_dir(entry.path()).unwrap().count() == 1;
+                }
+                if complete {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "owned Git storage or incomplete retirement remained"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
     struct Process(Child);
@@ -1261,6 +1291,7 @@ esac
         input: Option<ChildStdin>,
         receive: Receiver<Reply>,
         root: PathBuf,
+        storage: Option<scr_stdlib::filesystem::temporary_recovery::WorkerLease>,
     }
     impl Protocol {
         fn start(fixture: &Fixture, mode: &str) -> Self {
@@ -1293,11 +1324,24 @@ esac
                 input,
                 receive,
                 root: PathBuf::new(),
+                storage: None,
             };
             let (ready, bytes) = client.reply();
             assert!(bytes.is_empty());
             client.root = ready["Ready"]["root"].as_str().unwrap().into();
             assert!(client.root.is_dir());
+            let generation = client.root.parent().unwrap();
+            let registry =
+                scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(
+                    generation.parent().unwrap(),
+                )
+                .unwrap();
+            client.storage = Some(
+                registry
+                    .join_worker(generation.file_name().unwrap().to_str().unwrap())
+                    .unwrap()
+                    .unwrap(),
+            );
             client
         }
         fn request(&mut self, args: &[&str]) {
@@ -1311,6 +1355,7 @@ esac
             self.receive.recv_timeout(Duration::from_secs(10)).unwrap()
         }
         fn finish(&mut self) -> Reply {
+            self.storage.take();
             self.input.take();
             let reply = self.reply();
             let start = Instant::now();
@@ -1323,6 +1368,114 @@ esac
             }
             reply
         }
+    }
+    #[test]
+    fn idle_supervisor_death_preserves_cli_leases_and_restart_recovers_abandoned_storage() {
+        let fixture = Fixture::new();
+        let mut client = Protocol::start(&fixture, "ok");
+        let original = client.root.clone();
+        fs::write(original.join("cli-staging"), b"keep while CLI lives\r\n").unwrap();
+        client.child.0.kill().unwrap();
+        client.child.0.wait().unwrap();
+        let mut another = Protocol::start(&fixture, "ok");
+        assert_eq!(
+            fs::read(original.join("cli-staging")).unwrap(),
+            b"keep while CLI lives\r\n"
+        );
+        assert!(another.finish().0["Stopped"]["error"].is_null());
+        client.storage.take();
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while original.exists() {
+            let mut restarted = Protocol::start(&fixture, "ok");
+            assert!(restarted.finish().0["Stopped"]["error"].is_null());
+            assert!(
+                Instant::now() < deadline,
+                "abandoned idle storage was not recovered"
+            );
+        }
+        fixture.empty();
+    }
+    #[test]
+    fn restart_replays_confirmed_cleanup_and_preserves_replaced_storage() {
+        use scr_stdlib::filesystem::temporary_recovery::Registry;
+        let fixture = Fixture::new();
+        let registry =
+            Registry::open_or_create_for_current_user(&fixture.tmp, "git-recovery").unwrap();
+        let mut owner = registry.reserve().unwrap();
+        let root = owner.create_managed_directory().unwrap();
+        fs::create_dir(root.join("partial")).unwrap();
+        fs::write(root.join("partial/data"), b"owned").unwrap();
+        owner.confirm_shutdown().unwrap();
+        let name = owner.generation().to_owned();
+        drop(owner);
+        let mut claim = registry.try_claim(&name).unwrap().unwrap();
+        claim.begin_cleanup().unwrap();
+        drop(claim);
+        let mut client = Protocol::start(&fixture, "ok");
+        assert!(!root.exists());
+        assert!(client.finish().0["Stopped"]["error"].is_null());
+        fixture.empty();
+        let mut owner = registry.reserve().unwrap();
+        let root = owner.create_managed_directory().unwrap();
+        drop(owner);
+        let moved = fixture.directory.path().join("moved-owned");
+        fs::rename(&root, &moved).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sentinel"), b"foreign\r\n").unwrap();
+        let mut client = Protocol::start(&fixture, "ok");
+        assert!(client.finish().0["Stopped"]["error"].is_null());
+        assert_eq!(fs::read(root.join("sentinel")).unwrap(), b"foreign\r\n");
+        assert!(moved.is_dir());
+    }
+    #[test]
+    fn startup_recovers_a_bounded_batch_and_later_commands_finish_the_backlog() {
+        use scr_stdlib::filesystem::temporary_recovery::Registry;
+        let fixture = Fixture::new();
+        let registry =
+            Registry::open_or_create_for_current_user(&fixture.tmp, "git-recovery").unwrap();
+        for _ in 0..17 {
+            let mut owner = registry.reserve().unwrap();
+            owner.create_managed_directory().unwrap();
+        }
+        let mut first = Protocol::start(&fixture, "ok");
+        assert!(first.finish().0["Stopped"]["error"].is_null());
+        assert_eq!(registry.generations().unwrap().len(), 1);
+        let mut second = Protocol::start(&fixture, "ok");
+        assert!(second.finish().0["Stopped"]["error"].is_null());
+        fixture.empty();
+    }
+    #[test]
+    fn supervisor_death_during_git_retains_unconfirmed_writer_storage() {
+        let fixture = Fixture::new();
+        let mut client = Protocol::start(&fixture, "block");
+        client.request(&["--version"]);
+        fixture.wait("ready");
+        let root = client.root.clone();
+        client.child.0.kill().unwrap();
+        client.child.0.wait().unwrap();
+        client.storage.take();
+        drop(client);
+        fs::write(fixture.control.join("stop"), b"stop bounded fixture").unwrap();
+        let mut restarted = Protocol::start(&fixture, "ok");
+        assert!(restarted.finish().0["Stopped"]["error"].is_null());
+        assert!(root.is_dir(), "unconfirmed Git storage was deleted");
+        let generation = root.parent().unwrap();
+        let registry = scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(
+            generation.parent().unwrap(),
+        )
+        .unwrap();
+        let name = generation.file_name().unwrap().to_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut claim = loop {
+            if let Some(claim) = registry.try_claim(name).unwrap() {
+                break claim;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(claim.begin_managed_recovery().is_err());
+        assert!(root.is_dir());
     }
     impl Drop for Protocol {
         fn drop(&mut self) {

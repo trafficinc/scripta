@@ -262,13 +262,30 @@ cleanup acknowledgement. Configured temporary-parent links are resolved before
 allocation; replaced owned roots are preserved and reported. Local-only commands
 start no helper. Git TLS, no-prompt, disabled-hook and LF policies stay in force.
 
+On Unix, one registry generation covers the helper's lifetime, shared by all its
+Git operations. A private per-user `.scripta-git-recovery-UID` directory persists
+under the canonical temporary parent; its stable lock is not stale debris. This
+requires private permissions, hard links and reliable advisory locks; unsupported
+storage fails closed. The CLI
+and executor hold independent leases before using storage. Startup scans only this
+authenticated registry, recovering up to 16 abandoned idle or confirmed-cleanup
+generations per startup; later commands continue any remaining backlog.
+Writer exposure is recorded before forwarding Git requests. If the helper dies
+during Git, unconfirmed storage is retained even after tracked processes exit;
+their exit cannot prove every descendant stopped. Replaced roots/markers and
+incomplete ownership records are preserved and reported for diagnosis. An interrupted
+final marker removal can leave an ambiguous empty directory. Do not delete live
+registry locks or edit records to force recovery. Windows keeps supervised cleanup;
+durable recovery there is pending native identity/ACL integration.
+
 Git arguments allow 256 entries/1 MiB raw bytes; versioned metadata frames allow
 1 MiB encoded. Stdout/stderr each have a 4 MiB threshold checked during execution
 and before result allocation. Captures can overshoot between checks: this is not
 a disk quota. Credential-shaped/known URL diagnostics are redacted before a 16 KiB
-display limit. Helpers must remain alive for cleanup; helper/OS death, escaped
-groups and uninterruptible kernel work remain outside the contract, with no startup
-scan. Library APIs remain direct; embedding hosts own force-kill supervision.
+display limit. Surviving valid registry evidence supports process-restart recovery;
+this is not power-loss durability. Escaped groups and uninterruptible kernel work
+remain outside the supervision contract. Library APIs remain direct; embedding
+hosts own force-kill supervision.
 
 ### Execution and snapshot limits
 

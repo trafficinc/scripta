@@ -1409,15 +1409,32 @@ permission is granted by the guard. The CLI web host uses this hook for cleanup
 after worker death; standalone execution keeps local creation. See
 [web worker supervision](web-servers.md) for host handle ceilings and crash limits.
 
-The opt-in Rust host module `filesystem::temporary_recovery` provides `Registry`,
-`Owner`, `Claim` and `State`; it is not a script API or an enabled startup scan.
+The Rust host module `filesystem::temporary_recovery` provides `Registry`,
+`Owner`, `Claim`, `WorkerLease` and `State`; it is not a script API. Unix CLI Git
+hosting uses it; web/script Temp allocation does not.
 `Registry::create` exclusively creates a dedicated control directory;
 `open` reopens a trusted existing domain. The host must authenticate its ownership
 and Windows ACLs; Unix entries must be private, with singly linked regular files.
+Unix `open_for_current_user` authenticates against the kernel's effective user;
+`open_or_create_for_current_user(parent, namespace)` uses a private per-user domain
+in a trusted real parent. Unknown pre-existing contents are not initialized/adopted.
 Operations use nonblocking leases and return I/O errors, including `WouldBlock`
-for registry contention. `reserve` retains an exclusive owner lease;
+for registry contention. Initial creation may retry its new domain lock for up to
+two seconds. `reserve` retains an exclusive owner lease;
 `generations` returns a bounded snapshot and `try_claim` returns `None` for a live
 owner/recoverer or missing generation. Dropping guards retains ownership records.
+
+Unix `Owner::create_managed_directory` exclusively creates `payload_path`, a
+protected ownership witness and a hard-linked internal marker, then publishes Ready.
+Persisted directory/witness/owner/worker-lock identities and the linked marker prevent
+inode reuse or copied marker bytes alone from proving ownership. Partial preparation
+remains for diagnosis. Other platforms return `Unsupported` before payload creation.
+`Registry::join_worker` admits Ready/WriterExposed managed generations with an
+independently opened shared lease; hold `WorkerLease` through all tracked work.
+Acquire before Ready/access, and publish writer exposure before untracked work such
+as spawning external children. Recovery takes exclusive owner and worker leases;
+shutdown confirmation returns `WouldBlock` while a worker lives. A worker lease does
+not supervise descendants. Plain opaque identities cannot admit workers.
 
 An owner reserves `payload_path`, exclusively creates its payload, and records
 host-verified identity with `publish_ready` before `expose_writers`. The host must
@@ -1426,16 +1443,24 @@ For immediate handoff, `publish_ready_for_writers` publishes identity and writer
 exposure in one atomic record before any user receives the path.
 `Claim::begin_cleanup` accepts only confirmed shutdown or interrupted cleanup.
 Repeating it during cleanup rechecks ownership without rewriting the record.
-The identity is opaque evidence for the host to verify, not proof supplied by the
-registry. No method deletes payloads. After host cleanup, `retire` removes only
+Plain identity strings remain opaque host evidence. For managed directories,
+`verify_managed_directory` checks persisted proof; `begin_managed_recovery` also
+admits abandoned Ready generations after excluding tracked users. Unconfirmed
+WriterExposed generations stay ineligible. After cleanup begins,
+`cleanup_managed_directory` explicitly removes only a verified managed directory,
+preserving its marker until ordinary contents are gone. A crash between final marker
+unlink and rmdir retains the ambiguous empty directory for diagnosis. Missing
+payloads/witnesses replay idempotently; changed paths and lost markers fail closed.
+After host cleanup, `retire` removes only
 control storage; surviving payloads/unknown entries prevent retirement. Unused
 preparations can also retire if empty. `reap_retired` resumes detached control-file
 deletion. Incomplete preparations and unknown staging files remain for diagnosis.
 Limits are 4096 generations, 4 KiB per record and 1024 identity bytes; they do not
 cap payload disk use. Failed record publication prevents further transitions
 through that guard; drop and reopen to
-inspect surviving evidence. These primitives do not yet cover supervisor death
-in CLI/web hosts, explicitly parented script Temp paths or power-loss durability.
+inspect surviving evidence. Web/embedding supervision, explicitly parented script
+Temp recovery and power-loss durability remain separate requirements. Managed
+payload markers/witnesses are reserved; do not move or edit them or their roots.
 
 All three handle types expose read-only `path: string` and `closed: bool`;
 FileLock also exposes `mode: string`. Paths remain descriptive snapshots after
