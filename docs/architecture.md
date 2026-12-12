@@ -149,6 +149,14 @@ replaced roots are preserved. Embedding remains direct, with no guessed worker
 support in arbitrary executables. Helper/OS death and escaped groups require
 separate ownership policy; there is no arbitrary startup scan.
 
+`filesystem::temporary_recovery` is an opt-in host registry, currently unused by
+CLI/web startup and script Temp allocation. Bounded versioned records and stable
+exclusive leases separate live ownership, writer exposure and confirmed shutdown.
+Recovery cannot promote unconfirmed writers; it never deletes payloads. Detached
+control directories support interrupted retirement. Hosts must provide trusted
+private storage, payload identity checks and worker lifetime integration before
+enabling automatic payload recovery.
+
 ## Web request hosting
 
 `scripta serve` combines an asynchronous supervisor and bounded worker pool.

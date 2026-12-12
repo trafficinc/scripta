@@ -1409,6 +1409,31 @@ permission is granted by the guard. The CLI web host uses this hook for cleanup
 after worker death; standalone execution keeps local creation. See
 [web worker supervision](web-servers.md) for host handle ceilings and crash limits.
 
+The opt-in Rust host module `filesystem::temporary_recovery` provides `Registry`,
+`Owner`, `Claim` and `State`; it is not a script API or an enabled startup scan.
+`Registry::create` exclusively creates a dedicated control directory;
+`open` reopens a trusted existing domain. The host must authenticate its ownership
+and Windows ACLs; Unix entries must be private, with singly linked regular files.
+Operations use nonblocking leases and return I/O errors, including `WouldBlock`
+for registry contention. `reserve` retains an exclusive owner lease;
+`generations` returns a bounded snapshot and `try_claim` returns `None` for a live
+owner/recoverer or missing generation. Dropping guards retains ownership records.
+
+An owner reserves `payload_path`, exclusively creates its payload, and records
+host-verified identity with `publish_ready` before `expose_writers`. The host must
+establish writer shutdown before `confirm_shutdown`; a claimant cannot do so.
+`Claim::begin_cleanup` accepts only confirmed shutdown or interrupted cleanup.
+The identity is opaque evidence for the host to verify, not proof supplied by the
+registry. No method deletes payloads. After host cleanup, `retire` removes only
+control storage; surviving payloads/unknown entries prevent retirement. Unused
+preparations can also retire if empty. `reap_retired` resumes detached control-file
+deletion. Incomplete preparations and unknown staging files remain for diagnosis.
+Limits are 4096 generations, 4 KiB per record and 1024 identity bytes; they do not
+cap payload disk use. Failed record
+publication prevents further transitions through that guard; drop and reopen to
+inspect surviving evidence. These primitives do not yet cover supervisor death
+in CLI/web hosts, explicitly parented script Temp paths or power-loss durability.
+
 All three handle types expose read-only `path: string` and `closed: bool`;
 FileLock also exposes `mode: string`. Paths remain descriptive snapshots after
 close. Handles are shared by identity, cannot be serialized as JSON, and must

@@ -21,6 +21,7 @@ use std::{
     rc::Rc,
     time::UNIX_EPOCH,
 };
+pub use temporary::recovery as temporary_recovery;
 pub use temporary::{OwnedTemporary, TemporaryAllocator};
 
 /// Optional host restrictions. None means unrestricted roots; Some([]) denies
