@@ -1422,15 +1422,18 @@ owner/recoverer or missing generation. Dropping guards retains ownership records
 An owner reserves `payload_path`, exclusively creates its payload, and records
 host-verified identity with `publish_ready` before `expose_writers`. The host must
 establish writer shutdown before `confirm_shutdown`; a claimant cannot do so.
+For immediate handoff, `publish_ready_for_writers` publishes identity and writer
+exposure in one atomic record before any user receives the path.
 `Claim::begin_cleanup` accepts only confirmed shutdown or interrupted cleanup.
+Repeating it during cleanup rechecks ownership without rewriting the record.
 The identity is opaque evidence for the host to verify, not proof supplied by the
 registry. No method deletes payloads. After host cleanup, `retire` removes only
 control storage; surviving payloads/unknown entries prevent retirement. Unused
 preparations can also retire if empty. `reap_retired` resumes detached control-file
 deletion. Incomplete preparations and unknown staging files remain for diagnosis.
 Limits are 4096 generations, 4 KiB per record and 1024 identity bytes; they do not
-cap payload disk use. Failed record
-publication prevents further transitions through that guard; drop and reopen to
+cap payload disk use. Failed record publication prevents further transitions
+through that guard; drop and reopen to
 inspect surviving evidence. These primitives do not yet cover supervisor death
 in CLI/web hosts, explicitly parented script Temp paths or power-loss durability.
 

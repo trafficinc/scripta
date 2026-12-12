@@ -811,10 +811,17 @@ pub mod recovery {
         }
         fn reap_retired_with(
             &self,
+            checkpoint: impl FnMut() -> io::Result<()>,
+        ) -> io::Result<usize> {
+            self.reap_retired_names(self.names()?, checkpoint)
+        }
+        fn reap_retired_names(
+            &self,
+            names: Vec<String>,
             mut checkpoint: impl FnMut() -> io::Result<()>,
         ) -> io::Result<usize> {
             let mut count = 0;
-            for name in self.names()?.into_iter().filter(|name| retired(name)) {
+            for name in names.into_iter().filter(|name| retired(name)) {
                 let path = self.0.path.join(name);
                 let identity = same_file::Handle::from_path(&path)?;
                 for entry in fs::read_dir(&path)? {
@@ -840,15 +847,22 @@ pub mod recovery {
                 checkpoint()?;
                 count += 1;
             }
-            sync_directory(&self.0.path)?;
+            // A no-op pass changes no directory entries. Actual removals still
+            // synchronize before reporting success.
+            if count != 0 {
+                sync_directory(&self.0.path)?;
+            }
             Ok(count)
         }
         /// Reserve ownership before the host creates or exposes any payload.
         /// Dropping the owner releases its lease but deliberately retains evidence.
         pub fn reserve(&self) -> io::Result<Owner> {
             let _domain = self.lock()?;
-            self.reap_retired_with(|| Ok(()))?;
-            if self.names()?.len() == MAX_GENERATIONS {
+            let names = self.names()?;
+            let occupied = names.len();
+            let removed = self.reap_retired_names(names, || Ok(()))?;
+            // The domain lease excludes other reservations and retirements.
+            if occupied - removed == MAX_GENERATIONS {
                 return Err(invalid("temporary registry generation limit reached"));
             }
             let mut random = [0; 16];
@@ -1074,13 +1088,22 @@ pub mod recovery {
             self.0.path.join("payload")
         }
         pub fn publish_ready(&mut self, identity: &str) -> io::Result<()> {
+            self.publish(identity, State::Ready)
+        }
+        /// Atomically publish identity and writer exposure before an immediate
+        /// handoff. A crash before actual handoff conservatively retains storage.
+        /// This combines `publish_ready` and `expose_writers` in one record write.
+        pub fn publish_ready_for_writers(&mut self, identity: &str) -> io::Result<()> {
+            self.publish(identity, State::WriterExposed)
+        }
+        fn publish(&mut self, identity: &str, state: State) -> io::Result<()> {
             if self.0.record.state != State::Prepared
                 || identity.is_empty()
                 || identity.len() > MAX_IDENTITY_BYTES
             {
                 return Err(invalid("invalid temporary ready transition or identity"));
             }
-            self.0.transition(State::Ready, Some(identity.to_owned()))
+            self.0.transition(state, Some(identity.to_owned()))
         }
         /// Publish before handing the payload to any external user.
         pub fn expose_writers(&mut self) -> io::Result<()> {
@@ -1117,6 +1140,9 @@ pub mod recovery {
         /// Only records whose original owner confirmed shutdown are eligible.
         /// The host must still verify payload identity before removing anything.
         pub fn begin_cleanup(&mut self) -> io::Result<()> {
+            if self.0.record.state == State::Cleaning {
+                return self.0.check();
+            }
             if !matches!(
                 self.0.record.state,
                 State::CleanupEligible | State::Cleaning
@@ -1173,6 +1199,65 @@ pub mod recovery {
             drop((duplicate, duplicate_claim));
             assert!(other.generations().unwrap().is_empty());
             assert!(other.try_claim(&name).unwrap().is_none());
+        }
+        #[test]
+        fn cleanup_retries_keep_the_published_record_and_recheck_ownership() {
+            let (directory, registry) = setup();
+            let mut owner = registry.reserve().unwrap();
+            let name = owner.generation().to_owned();
+            owner.publish_ready("verified-empty-payload").unwrap();
+            owner.confirm_shutdown().unwrap();
+            drop(owner);
+            let mut claim = registry.try_claim(&name).unwrap().unwrap();
+            claim.begin_cleanup().unwrap();
+            let path = record_path(&registry, &name);
+            let identity = same_file::Handle::from_path(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            claim.begin_cleanup().unwrap();
+            assert_eq!(identity, same_file::Handle::from_path(&path).unwrap());
+            assert_eq!(bytes, fs::read(&path).unwrap());
+            // Idempotence must not bypass a poisoned guard or replacement checks.
+            claim.0.failed = true;
+            assert!(claim.begin_cleanup().is_err());
+            drop(claim);
+            let mut claim = registry.try_claim(&name).unwrap().unwrap();
+            let root = registry.0.path.join(&name);
+            let moved = directory.path().join("moved");
+            fs::rename(&root, &moved).unwrap();
+            private_directory(&root).unwrap();
+            assert!(claim.begin_cleanup().is_err());
+            assert_eq!(bytes, fs::read(moved.join("record")).unwrap());
+        }
+        #[test]
+        fn combined_handoff_validates_before_publication_and_requires_confirmed_shutdown() {
+            for confirmed in [false, true] {
+                let (_directory, registry) = setup();
+                let mut owner = registry.reserve().unwrap();
+                let name = owner.generation().to_owned();
+                let path = record_path(&registry, &name);
+                let before = fs::read(&path).unwrap();
+                for invalid in [String::new(), "i".repeat(MAX_IDENTITY_BYTES + 1)] {
+                    assert!(owner.publish_ready_for_writers(&invalid).is_err());
+                    assert_eq!(before, fs::read(&path).unwrap());
+                }
+                fs::write(owner.payload_path(), b"preserve original\r\n").unwrap();
+                owner
+                    .publish_ready_for_writers(&"i".repeat(MAX_IDENTITY_BYTES))
+                    .unwrap();
+                assert!(owner.publish_ready("again").is_err());
+                assert!(owner.expose_writers().is_err());
+                assert!(registry.try_claim(&name).unwrap().is_none());
+                if confirmed {
+                    owner.confirm_shutdown().unwrap();
+                }
+                drop(owner);
+                let mut claim = registry.try_claim(&name).unwrap().unwrap();
+                assert_eq!(claim.identity().unwrap().len(), MAX_IDENTITY_BYTES);
+                assert_eq!(claim.begin_cleanup().is_ok(), confirmed);
+                let payload = claim.payload_path();
+                assert!(claim.retire().is_err());
+                assert_eq!(fs::read(payload).unwrap(), b"preserve original\r\n");
+            }
         }
         #[test]
         fn cleanup_needs_original_owner_confirmation_and_never_deletes_payloads() {
@@ -1392,6 +1477,7 @@ pub mod recovery {
                 .unwrap()
                 .parse()
                 .unwrap();
+            let fused = std::env::var("SCRIPTA_REGISTRY_TEST_FUSED").as_deref() == Ok("1");
             let signal = || {
                 fs::write(
                     registry.0.path.parent().unwrap().join("checkpoint"),
@@ -1441,7 +1527,9 @@ pub mod recovery {
                 panic!("retirement checkpoint not reached");
             } else {
                 let mut owner = registry.reserve().unwrap();
-                owner.publish_ready("fixture identity").unwrap();
+                if !fused {
+                    owner.publish_ready("fixture identity").unwrap();
+                }
                 fs::write(owner.payload_path(), b"retain interrupted publication").unwrap();
                 fs::write(
                     registry.0.path.parent().unwrap().join("generation"),
@@ -1450,6 +1538,7 @@ pub mod recovery {
                 .unwrap();
                 let next = Record {
                     state: State::WriterExposed,
+                    identity: Some("fixture identity".to_owned()),
                     ..owner.0.record.clone()
                 };
                 let mut checkpoint = 7;
@@ -1475,7 +1564,10 @@ pub mod recovery {
         }
         #[test]
         fn forced_kill_releases_ownership_and_interrupted_retirement_replays() {
-            for step in 0..13 {
+            for (step, fused) in (0..13)
+                .map(|step| (step, false))
+                .chain((8..13).map(|step| (step, true)))
+            {
                 let (directory, registry) = setup();
                 if (5..8).contains(&step) {
                     let owner = registry.reserve().unwrap();
@@ -1496,6 +1588,7 @@ pub mod recovery {
                         ])
                         .env("SCRIPTA_REGISTRY_TEST_ROOT", &registry.0.path)
                         .env("SCRIPTA_REGISTRY_TEST_STEP", step.to_string())
+                        .env("SCRIPTA_REGISTRY_TEST_FUSED", if fused { "1" } else { "0" })
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
                         .stderr(Stdio::inherit())
@@ -1551,7 +1644,7 @@ pub mod recovery {
                     assert_eq!(
                         claim.state(),
                         if step < 11 {
-                            State::Ready
+                            if fused { State::Prepared } else { State::Ready }
                         } else {
                             State::WriterExposed
                         }

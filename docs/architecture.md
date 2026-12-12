@@ -156,6 +156,8 @@ Recovery cannot promote unconfirmed writers; it never deletes payloads. Detached
 control directories support interrupted retirement. Hosts must provide trusted
 private storage, payload identity checks and worker lifetime integration before
 enabling automatic payload recovery.
+Immediate handoff can combine identity and writer exposure in one publication;
+unchanged cleanup retries and empty retirement passes avoid persistence writes.
 
 ## Web request hosting
 
