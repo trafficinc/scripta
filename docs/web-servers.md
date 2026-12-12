@@ -616,6 +616,15 @@ commits even if later code fails. A network failure/deadline at the commit bound
 can leave committed state without a delivered response. Sessions set no-store
 cache policy; IDs and contents are not included in host access logs.
 
+Rotation uses a private recovery journal in this directory. After a worker dies,
+the next store access completes a decided rotation before granting session leases.
+If recovery cannot validate or update the journal/records, session access fails
+closed; retain the files for diagnosis. A failed request may still have committed
+a rotation, and an undelivered replacement cookie requires a new client session.
+Stop and upgrade every process sharing the store together; old binaries do not
+understand this journal. See the [session persistence contract](standard-library.md#sessions)
+for synchronization and durability limits.
+
 The store must be outside public/static directories and dedicated to the app's
 service account. Existing Unix stores must have private permissions (0700);
 records are private files. On Windows, configure private directory ACLs. Avoid

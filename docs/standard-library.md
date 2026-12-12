@@ -2807,13 +2807,25 @@ that record. Record locks use separate stable files, so replacing data does not
 release another request's lock. Invalid, truncated or oversized records fail
 without being rewritten as valid session data.
 
-Atomic replacement applies to one record. Regeneration publishes the new record
-and revokes the old record separately; interruption between those steps can leave
-the old token valid. Only a successful complete commit guarantees revocation.
-The backend synchronizes staged data but does not synchronize directory entries,
-so it does not promise power-loss durability. Cooperative staging failures attempt
-to remove the temporary file; forced process death or failed deletion may leave
-staging files for the existing maintenance pass when creating a later session.
+Regeneration uses a bounded, versioned private journal to commit the new record
+and revoke the old ID together across process interruption. Publishing the journal
+is the commit decision: failures before it preserve the old record; after it, the
+request's session closes and subsequent store access completes recovery before
+granting a lease. A failed close cannot be retried through that session guard.
+Recovery preserves an already-published new record, including later changes or
+revocation. Invalid journals, missing replacement locks, and policy-denied storage
+fail closed and retain the journal for diagnosis rather than silently discarding it.
+An error response can therefore accompany a rotation that recovery later completes;
+if the new cookie was not delivered, the client must start a new session.
+
+Rotation synchronizes its journal, record files and, on Unix, directory entries.
+Ordinary single-record commits retain file synchronization without directory
+synchronization; the backend makes no general power-loss durability guarantee.
+Windows has no directory synchronization through this implementation and retains
+process-crash recovery only. Upgrade all processes sharing a store together: older
+binaries do not understand the rotation journal. Cooperative staging failures
+attempt to remove temporary files; forced process death or failed deletion may
+leave staging files for maintenance when creating a later session.
 
 Session responses use `Cache-Control: no-store`. The session cookie is host-only,
 Path=/, HttpOnly, SameSite=Lax, and Secure by default, with Max-Age matching the

@@ -194,7 +194,7 @@ expiry in `crates/scr-stdlib/tests/web_sessions.rs`, saved Web/cookie functions 
 `tests/web.rs`, and transferred file/CSV callables in `tests/streams.rs` and
 `tests/data_handling.rs` (test paths relative to scr-stdlib). The input-scope unit
 test in `src/streams.rs` retains 256 closed aliases while checking bounded tracking
-and reader destruction. Reused-runtime cancellation tests reap three successive
+and reader destruction. Reused-runtime cancellation tests reap 16 successive
 children in `tests/process.rs`; `crates/scr-db/src/tests.rs` checks 64 unpublished
 cancelled connections against backend drop counts. SDK tests in
 `crates/scr-extension-ffi/src/sdk_tests.rs` cover last-alias destructor failure
@@ -218,8 +218,16 @@ reclamation through the existing maintenance path. This fixture is test-only.
 concurrent commits. Package unit tests in `crates/scr-cli/src/packages.rs` check
 rollback after the second metadata publication fails, including exact original
 lock bytes and absent-lock restoration. They do not establish a multi-file crash
-journal or power-loss durability. Benchmark session creation, repeated commits and
-larger payload writes after changing these paths.
+journal or power-loss durability for packages.
+
+Session rotation tests additionally inject failures at ten journal/record/removal
+boundaries and terminate children at those ten boundaries plus five recovery
+boundaries. They verify replay, old-ID revocation, preserved later updates/revocation,
+released leases, failed-assignment behavior, exact/plus-one journal limits,
+malformed/truncated intents, denied destinations and cancellable recovery waits.
+Test hooks compile only in unit-test builds. Benchmark healthy requests, session
+creation, repeated commits, rotation and larger payloads after changing these paths;
+use matching optimized binaries and validate cookies/counters during measurements.
 
 Bounded interruption campaigns cover 70 explicit setup/loop/callback checkpoints,
 repeated three times in one runtime, in `crates/scr-stdlib/tests/binary_streams.rs`.
@@ -242,6 +250,48 @@ allocator or instrument every allocation. They are compiled out of production.
 with cleanup failure, preserving spans/traces, bypassed finally and sticky history.
 Benchmark file read/write chunks, transport I/O and native create/close after
 changing their production paths; test-only fault hooks need no production timing.
+
+Sanitizer campaigns use an installed nightly compiler with `rust-src`, a separate
+target directory, explicit native target and unchanged dependency locks. Keep the
+pinned development compiler and minimum Rust version unchanged. For a local ARM
+macOS runtime campaign, use an optimized test build with debug information and
+frame pointers; instrumented unoptimized evaluator frames can overflow the normal
+test-thread stack before the script recursion guard is reached. Optimization does
+not change the guard or test assertions. Start without a `RUST_MIN_STACK` override:
+
+```sh
+sanitizer_root=$(mktemp -d "${TMPDIR:-/tmp}/scripta-asan.XXXXXX")
+env -u RUST_MIN_STACK \
+  MACOSX_DEPLOYMENT_TARGET=15.0 \
+  CARGO_TARGET_DIR="$sanitizer_root" \
+  CARGO_BUILD_JOBS=2 \
+  CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_TEST_OPT_LEVEL=1 \
+  RUSTFLAGS='-Zsanitizer=address -Cforce-frame-pointers=yes -Cdebuginfo=2' \
+  RUSTDOCFLAGS='-Zsanitizer=address -Cforce-frame-pointers=yes -Cdebuginfo=2' \
+  ASAN_OPTIONS='detect_leaks=1:detect_stack_use_after_return=1:abort_on_error=1' \
+  cargo +nightly -Zbuild-std=std,panic_unwind test -p scr-runtime --lib \
+  --locked --target aarch64-apple-darwin -- --test-threads=2
+```
+
+Use `--offline` after dependencies are cached. This command covers runtime unit
+tests, not every native fixture. For FFI validation, instrument the host, SDK
+libraries and independent ABI fixtures with the same compiler/sanitizer. Nested
+Cargo builds must inherit standard-library rebuilding, and directly invoked
+`rustc` does not consume `RUSTFLAGS`; its sanitizer and matching standard-library
+arguments must be supplied explicitly. Nightly artifact layouts and metadata
+formats can change, so record actual fixture compile arguments.
+
+Keep clean and deliberately faulty outside-repository detector controls, original
+failed logs, compiler/host details, flags and ignored counts. On ARM macOS,
+LeakSanitizer may report native thread/TLS allocations while a process-lifetime
+signal thread remains alive, including before interpreter execution. Compare live
+checks before and after repeated runtimes with no-thread and joined-thread
+controls before attributing growth to Scripta. Do not remove cancellation handlers
+or broadly suppress allocator/thread stacks to obtain a clean report. Record
+address-only CLI checks separately from leak-enabled checks. Sanitizer builds are
+test artifacts; their timing does not establish production performance or native
+release support. See the [Rust sanitizer guide](https://doc.rust-lang.org/unstable-book/compiler-flags/sanitizer.html)
+and [Clang AddressSanitizer guide](https://clang.llvm.org/docs/AddressSanitizer.html).
 
 Full-URL behavior is covered by `crates/scr-stdlib/tests/full_url.rs`, alongside
 the retained component/query/form tests in `tests/url.rs`. Native exact byte budgets

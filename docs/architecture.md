@@ -64,9 +64,19 @@ retain destructor failure history until their registered cleanup reports it.
 Session records use same-directory staging with cancellation checks during bounded
 writes and before publication. Stable per-record locks are independent of replaced
 data inodes. Publication has no trailing cancellation check that could report an
-uncommitted record after replacement. Atomicity is per record; ID rotation and
-old-ID revocation do not form a multi-record crash transaction. File synchronization
-does not establish directory-entry durability after power loss.
+uncommitted record after replacement. ID rotation reserves a stable replacement
+lock without data, then atomically publishes a bounded, versioned private journal
+containing both IDs and the complete replacement payload. Journal publication is
+the commit decision. Post-decision errors close the session guard and release its
+leases; store admission replays the journal before granting further leases.
+Recovery validates framing, typed values, bounds and file policies, preserves an
+already-published replacement (including later revocation), and revokes the old ID.
+Contended record locks cause recovery to release the store lock and retry with
+cancellation/deadline checks, avoiding a cycle with an active request's commit.
+Rotation synchronizes directory entries on Unix; Windows recovery covers process
+interruption without directory synchronization. Ordinary record commits remain
+separate atomic replacements without a general power-loss durability promise.
+Processes sharing a store must use the same journal-aware implementation.
 
 Binary streams check cancellation again after I/O progress, closing state when
 that check rejects an undelivered result. Socket readiness operations apply the
