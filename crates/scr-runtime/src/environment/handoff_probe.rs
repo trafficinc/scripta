@@ -45,7 +45,7 @@ impl<'a> Handoff<'a> {
         assert!(peer.environments.scope(0).variables.is_empty());
         assert!(peer.environments.scope(0).functions.is_empty());
         assert!(peer.environments.scope(0).classes.is_empty());
-        assert!(peer.execution_cleanups.0.is_empty());
+        assert!(peer.execution_cleanups.callbacks.is_empty());
         assert!(peer.execution.stack.is_empty());
         assert_eq!(peer.environments.cursor.current, 0);
         assert_eq!(peer.environments.cursor.active, [0]);

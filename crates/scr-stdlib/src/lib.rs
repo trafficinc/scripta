@@ -68,6 +68,16 @@ pub fn register_with_filesystem_policy(
 }
 
 pub fn register_with_options(runtime: &mut Runtime, options: StdlibOptions) -> NativeResult<()> {
+    register_with_temporary_allocator(runtime, options, None)
+}
+
+/// Register the standard library with an optional trusted host-owned temporary
+/// allocator. Ordinary options remain transferable independently of the hook.
+pub fn register_with_temporary_allocator(
+    runtime: &mut Runtime,
+    options: StdlibOptions,
+    temporary_allocator: Option<filesystem::TemporaryAllocator>,
+) -> NativeResult<()> {
     runtime.register_native("float", NativeFunction::float_conversion())?;
     runtime.register_native("str", NativeFunction::string_conversion())?;
     for (name, convert, returns) in [
@@ -146,7 +156,11 @@ pub fn register_with_options(runtime: &mut Runtime, options: StdlibOptions) -> N
         options.http.clone(),
     )?;
     http::register(runtime, options.http, options.filesystem.clone())?;
-    filesystem::register(runtime, options.filesystem.clone())?;
+    filesystem::register_with_temporary_allocator(
+        runtime,
+        options.filesystem.clone(),
+        temporary_allocator,
+    )?;
     system::register(runtime, options.filesystem.clone())?;
     date::register(runtime)?;
     date_operations::register(runtime)?;

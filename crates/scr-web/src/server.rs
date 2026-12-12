@@ -223,6 +223,7 @@ struct Job {
     metadata: RequestMeta,
     body: Vec<u8>,
     spool: Option<Spool>,
+    temporaries: uploads::Temporaries,
     deadline: Deadline,
     reply: Option<oneshot::Sender<Result<(ResponseMeta, Body), u16>>>,
     stream: Option<mpsc::Sender<Bytes>>,
@@ -350,7 +351,10 @@ impl Worker {
                         || !code
                             .bytes()
                             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                        || !matches!(category.as_str(), "script" | "session" | "output" | "exit")
+                        || !matches!(
+                            category.as_str(),
+                            "script" | "session" | "output" | "exit" | "cleanup"
+                        )
                     {
                         return Err(io::Error::other("invalid diagnostic frame"));
                     }
@@ -447,6 +451,21 @@ impl Worker {
                     write_frame(
                         &mut self.input,
                         &serde_json::to_vec(&ParentMessage::StageReply { path })?,
+                    )
+                    .await?;
+                }
+                ChildMessage::TemporaryRequest { parent, directory } => {
+                    let result = parent
+                        .path()
+                        .map_err(|_| {
+                            scr_runtime::NativeError::new("PathError", "invalid temporary parent")
+                        })
+                        .and_then(|parent| job.temporaries.allocate(&parent, directory))
+                        .map(|path| uploads::WirePath::new(&path))
+                        .map_err(|error| error.kind);
+                    write_frame(
+                        &mut self.input,
+                        &serde_json::to_vec(&ParentMessage::TemporaryReply { result })?,
                     )
                     .await?;
                 }
@@ -859,6 +878,7 @@ async fn handle(
         },
         body,
         spool,
+        temporaries: uploads::Temporaries::new(host.budget.clone(), trace.clone()),
         deadline,
         reply: Some(reply),
         stream: None,
@@ -1370,7 +1390,7 @@ mod tests {
             let (reply, answer) = oneshot::channel();
             let trace = observer.request().unwrap();
             send.send(Job {
-                trace,
+                trace: trace.clone(),
                 queued: Some(Gauge::new(&observer, GaugeKind::Queue)),
                 logs: 0,
                 application_error: false,
@@ -1385,6 +1405,7 @@ mod tests {
                 },
                 body: vec![],
                 spool: None,
+                temporaries: uploads::Temporaries::new(Budget::new(1024, None), trace.clone()),
                 deadline: Deadline::now() + Duration::from_secs(2),
                 reply: Some(reply),
                 stream: None,

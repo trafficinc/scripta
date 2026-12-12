@@ -87,6 +87,7 @@ use scr_ast::{
 use scr_diagnostics::Span;
 use std::{
     borrow::Cow,
+    cell::Cell,
     io::Write,
     rc::Rc,
     sync::{
@@ -331,12 +332,31 @@ pub struct Runtime {
     module_resolver: Option<Rc<modules::ModuleResolver>>,
 }
 
+/// Sticky native-cleanup failure state, including failures during runtime teardown.
+/// Retaining this observer does not retain the runtime or its native resources.
+#[derive(Clone, Default, Debug)]
+pub struct ExecutionCleanupStatus(Rc<Cell<bool>>);
+impl ExecutionCleanupStatus {
+    /// Whether any execution or teardown cleanup callback has returned an error.
+    /// A successful retry does not clear the failure history.
+    pub fn failed(&self) -> bool {
+        self.0.get()
+    }
+}
+
 #[derive(Default)]
-struct ExecutionCleanups(Vec<Rc<dyn Fn() -> NativeResult<()>>>);
+struct ExecutionCleanups {
+    callbacks: Vec<Rc<dyn Fn() -> NativeResult<()>>>,
+    status: Option<ExecutionCleanupStatus>,
+}
 impl Drop for ExecutionCleanups {
     fn drop(&mut self) {
-        for cleanup in self.0.iter().rev() {
-            let _ = cleanup();
+        for cleanup in self.callbacks.iter().rev() {
+            if cleanup().is_err()
+                && let Some(status) = &self.status
+            {
+                status.0.set(true);
+            }
         }
     }
 }
@@ -368,7 +388,19 @@ impl Runtime {
     /// dropped at runtime teardown. Callbacks must be idempotent and must not
     /// panic. Keep backend state in the registering crate.
     pub fn add_execution_cleanup(&mut self, cleanup: impl Fn() -> NativeResult<()> + 'static) {
-        self.execution_cleanups.0.push(Rc::new(cleanup));
+        self.execution_cleanups.callbacks.push(Rc::new(cleanup));
+    }
+
+    /// Observe native cleanup failures before and after dropping this runtime.
+    /// Hosts can use the sticky status to retire an isolated worker after failed
+    /// cleanup without parsing script diagnostics. This does not close resources
+    /// or prohibit retries in trusted reusable runtimes. Allocate the shared
+    /// observer only when requested or when cleanup first fails.
+    pub fn execution_cleanup_status(&mut self) -> ExecutionCleanupStatus {
+        self.execution_cleanups
+            .status
+            .get_or_insert_with(ExecutionCleanupStatus::default)
+            .clone()
     }
 
     /// Opaque identity shared with native call contexts; contains no backend state.
@@ -537,8 +569,16 @@ impl Runtime {
         {
             result = Err(*self.error(error.to_string(), Span::default()));
         }
-        for cleanup in self.execution_cleanups.0.iter().rev() {
+        self.finish_execution_cleanup(result)
+    }
+    fn finish_execution_cleanup(
+        &mut self,
+        mut result: std::result::Result<ExecutionOutcome, RuntimeError>,
+    ) -> std::result::Result<ExecutionOutcome, RuntimeError> {
+        let mut cleanup_failed = false;
+        for cleanup in self.execution_cleanups.callbacks.iter().rev() {
             if let Err(error) = cleanup() {
+                cleanup_failed = true;
                 match &mut result {
                     Ok(_) => result = Err(*self.error(error.to_string(), Span::default())),
                     Err(original) => original
@@ -546,6 +586,9 @@ impl Runtime {
                         .push_str(&format!("; native cleanup failed: {error}")),
                 }
             }
+        }
+        if cleanup_failed {
+            self.execution_cleanup_status().0.set(true);
         }
         result
     }

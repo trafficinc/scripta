@@ -152,6 +152,37 @@ The server reserves queue capacity before buffering bodies. Overload returns
 terminated and replaced automatically with bounded backoff. Queued requests that expire
 are discarded. Already completed external side effects are not rolled back.
 
+A registered native-cleanup callback error also retires the worker, including an
+error first reported during runtime teardown. A later successful cleanup retry
+does not make that worker reusable. Before response headers are committed, the
+failed exchange returns `502`; after streaming has started, the connection ends
+without a successful final body chunk. A bounded `CLEANUP` diagnostic with category
+`cleanup` identifies the failure without logging arbitrary callback error text.
+Startup teardown failure prevents the ready handshake. Ordinary buffered script
+errors still return `500` and may reuse a successfully cleaned worker. Completed
+external effects are not rolled back.
+
+The CLI web host delegates `Temp::file` and `Temp::directory` creation to the
+supervisor after checking the script's explicit parent, write capability, root
+policy, handle quota and minimum value budget. The supervisor retains a filesystem
+identity before returning the path, including for requests without upload bodies.
+After completion or worker termination it removes remaining owned paths in reverse
+creation order; this covers a killed worker that cannot run script/native cleanup.
+Replacement files and final symlinks are refused, and contained symlinks are not
+followed. Explicit close still removes the path immediately. Closed paths release
+supervisor slots on the next allocation or when the request ends.
+
+There are at most 64 tracked temporary paths per request and 4096 across the host,
+including failed cleanup awaiting retry. These are handle bounds, not disk-byte
+limits; existing upload disk accounting remains separate. Failed removal emits
+`temporary_cleanup_failed`, retains ownership and its slot, and is retried before
+later temporary allocations. Missing paths close ownership; renamed roots can
+leave moved data requiring operator cleanup. The identity check and removal use
+separate OS operations and retain the existing non-adversarial filesystem race
+limitations. A supervisor/OS kill, standalone CLI kill, or paths created through
+ordinary File/Dir APIs still require external recovery. There is no startup scan
+of arbitrary temporary directories or another server's resources.
+
 Worker recovery runs independently of application traffic and health probes.
 Idle child exit, closed output, or unsolicited IPC invalidates its ready lease and
 schedules replacement; a worker lost during a request fails that request without

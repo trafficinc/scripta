@@ -18,6 +18,137 @@ use std::{
 
 const MAX_HANDLES: usize = 64;
 const HANDLE_BYTES: usize = size_of::<Resource>() + size_of::<State>();
+
+/// Trusted host hook for exclusively creating an owned temporary path. Called
+/// only after the script's parent, capability, policy and handle quota checks.
+/// The host must retain ownership until the execution's worker has stopped.
+type AllocateTemporary = dyn Fn(&Path, bool) -> NativeResult<std::path::PathBuf>;
+#[derive(Clone)]
+pub struct TemporaryAllocator(Rc<AllocateTemporary>);
+impl std::fmt::Debug for TemporaryAllocator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TemporaryAllocator")
+    }
+}
+impl TemporaryAllocator {
+    pub fn new(
+        allocate: impl Fn(&Path, bool) -> NativeResult<std::path::PathBuf> + 'static,
+    ) -> Self {
+        Self(Rc::new(allocate))
+    }
+}
+
+/// Supervisor-owned temporary path with identity-checked, idempotent cleanup.
+/// It grants no script capabilities and does not follow a replaced final link.
+#[derive(Debug)]
+pub struct OwnedTemporary {
+    path: std::path::PathBuf,
+    identity: Option<same_file::Handle>,
+    directory: bool,
+}
+impl OwnedTemporary {
+    /// Create in an existing real parent. Trusted hosts enforce their own policy
+    /// before calling; `directory` selects a directory rather than a file.
+    pub fn create(parent: &Path, directory: bool) -> NativeResult<Self> {
+        metadata(parent, true)?;
+        let resolved_parent = fs::canonicalize(parent)
+            .map_err(|e| failure("resolve supervised temporary parent", parent, e))?;
+        let parent = resolved_parent.as_path();
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("scripta-").rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(if directory {
+                0o700
+            } else {
+                0o600
+            }));
+        }
+        let (path, identity) = if directory {
+            let temporary = builder
+                .tempdir_in(parent)
+                .map_err(|e| failure("create supervised temporary directory", parent, e))?;
+            let identity = same_file::Handle::from_path(temporary.path()).map_err(|e| {
+                failure(
+                    "identify supervised temporary directory",
+                    temporary.path(),
+                    e,
+                )
+            })?;
+            (temporary.keep(), identity)
+        } else {
+            let temporary = builder
+                .tempfile_in(parent)
+                .map_err(|e| failure("create supervised temporary file", parent, e))?;
+            let identity =
+                same_file::Handle::from_file(temporary.as_file().try_clone().map_err(|e| {
+                    failure("retain supervised temporary file", temporary.path(), e)
+                })?)
+                .map_err(|e| failure("identify supervised temporary file", temporary.path(), e))?;
+            let (_file, path) = temporary.into_parts();
+            let path = path
+                .keep()
+                .map_err(|e| failure("retain supervised temporary file", parent, e.error))?;
+            (path, identity)
+        };
+        Ok(Self {
+            path,
+            identity: Some(identity),
+            directory,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// A failure retains ownership for an explicit retry. A missing path closes
+    /// the guard; renaming the owned path can leave debris for operator cleanup.
+    pub fn close(&mut self) -> NativeResult<()> {
+        if let Some(identity) = &self.identity {
+            remove_temporary(&self.path, identity, self.directory)?;
+            self.identity.take();
+        }
+        Ok(())
+    }
+}
+impl Drop for OwnedTemporary {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+fn remove_temporary(
+    path: &Path,
+    identity: &same_file::Handle,
+    directory: bool,
+) -> NativeResult<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failure("inspect temporary cleanup root", path, e)),
+        Ok(info) => {
+            if info.file_type().is_symlink()
+                || (directory && !info.is_dir())
+                || (!directory && !info.is_file())
+            {
+                return Err(temp_error("temporary path was replaced; refusing cleanup"));
+            }
+        }
+    }
+    let current = same_file::Handle::from_path(path)
+        .map_err(|e| failure("identify temporary cleanup root", path, e))?;
+    if *identity != current {
+        return Err(temp_error(
+            "temporary path identity changed; refusing cleanup",
+        ));
+    }
+    drop(current);
+    if directory {
+        fs::remove_dir_all(path).map_err(|e| failure("remove temporary directory", path, e))?;
+    } else {
+        fs::remove_file(path).map_err(|e| failure("remove temporary file", path, e))?;
+    }
+    Ok(())
+}
 fn resource_error(message: &str) -> NativeError {
     NativeError::new("ResourceLimitError", message)
 }
@@ -95,38 +226,7 @@ impl Resource {
                 // Cleanup does not require ambient capabilities, but never follows a
                 // replaced final link or escapes the registration's root policy.
                 self.policy.check_path(path, true)?;
-                match fs::symlink_metadata(path) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        state.take();
-                        return Ok(());
-                    }
-                    Err(e) => return Err(failure("inspect temporary cleanup root", path, e)),
-                    Ok(info) => {
-                        if info.file_type().is_symlink()
-                            || (self.kind == Kind::Directory && !info.is_dir())
-                            || (self.kind == Kind::File && !info.is_file())
-                        {
-                            return Err(temp_error(
-                                "temporary path was replaced; refusing cleanup",
-                            ));
-                        }
-                    }
-                }
-                let current = same_file::Handle::from_path(path)
-                    .map_err(|e| failure("identify temporary cleanup root", path, e))?;
-                if *identity != current {
-                    return Err(temp_error(
-                        "temporary path identity changed; refusing cleanup",
-                    ));
-                }
-                drop(current);
-                if self.kind == Kind::Directory {
-                    // std removal does not follow links below the verified root.
-                    fs::remove_dir_all(path)
-                        .map_err(|e| failure("remove temporary directory", path, e))?;
-                } else {
-                    fs::remove_file(path).map_err(|e| failure("remove temporary file", path, e))?;
-                }
+                remove_temporary(path, identity, self.kind == Kind::Directory)?;
             }
         }
         state.take();
@@ -143,6 +243,7 @@ struct Registration {
     runtime: Weak<()>,
     policy: Rc<FilesystemPolicy>,
     handles: RefCell<Vec<Rc<Resource>>>,
+    allocator: Option<TemporaryAllocator>,
 }
 impl Registration {
     fn check_runtime(&self, context: &RuntimeContext<'_>) -> NativeResult<()> {
@@ -231,6 +332,31 @@ impl Registration {
         self.policy.check(context, &parent, true)?;
         self.reserve()?;
         payload(context, HANDLE_BYTES)?;
+        if let Some(allocator) = &self.allocator {
+            let path = (allocator.0)(&parent, directory)?;
+            if path.parent() != Some(parent.as_path()) {
+                return Err(temp_error(
+                    "temporary allocator returned a different parent",
+                ));
+            }
+            self.policy.check(context, &path, true)?;
+            metadata(&path, directory)?;
+            let text = paths::text(path.as_os_str())?;
+            payload(context, HANDLE_BYTES + text.len())?;
+            let identity = same_file::Handle::from_path(&path)
+                .map_err(|e| failure("identify supervised temporary path", &path, e))?;
+            context.check_cancelled()?;
+            return Ok(self.publish(
+                text,
+                if directory {
+                    Kind::Directory
+                } else {
+                    Kind::File
+                },
+                "",
+                State::Temporary(identity),
+            ));
+        }
         let mut builder = tempfile::Builder::new();
         builder.prefix("scripta-").rand_bytes(16);
         #[cfg(unix)]
@@ -379,13 +505,18 @@ impl Drop for Registration {
     }
 }
 
-pub(super) fn register(runtime: &mut Runtime, policy: Rc<FilesystemPolicy>) -> NativeResult<()> {
+pub(super) fn register(
+    runtime: &mut Runtime,
+    policy: Rc<FilesystemPolicy>,
+    allocator: Option<TemporaryAllocator>,
+) -> NativeResult<()> {
     use NativeType::{Int, Null, Object, OneOf, String as Text};
     let registration = Rc::new(Registration {
         owner: Rc::new(()),
         runtime: Rc::downgrade(&runtime.native_identity()),
         policy,
         handles: RefCell::new(Vec::new()),
+        allocator,
     });
     let cleanup = registration.clone();
     runtime.add_execution_cleanup(move || cleanup.cleanup());
@@ -494,6 +625,7 @@ mod tests {
             runtime: Rc::downgrade(context.runtime_identity.as_ref().unwrap()),
             policy: Rc::new(FilesystemPolicy::default()),
             handles: RefCell::new(Vec::new()),
+            allocator: None,
         }
     }
     #[test]

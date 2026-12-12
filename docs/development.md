@@ -164,6 +164,31 @@ refusal, permission failures with retry, cancellation while waiting, and the
 `examples/temporary-resources.scripta` with a controlled existing parent directory
 when reviewing this API.
 
+Cleanup failure history and teardown observers are tested in
+`crates/scr-runtime/tests/native_cleanup.rs`. Worker teardown-only failure coverage
+is in `crates/scr-web/src/worker.rs`; the `native_cleanup_failure` test in
+`crates/scr-cli/tests/web_server.rs` verifies retirement for buffered and streamed
+responses, preservation of replacement paths, ordinary-error reuse and recovery
+with a different worker PID. These checks use local processes and HTTP fixtures.
+For changes to cleanup tracking, benchmark optimized fresh-runtime setup/execute/
+drop with `execution_state_bench`, and compare persistent-worker HTTP latency and
+throughput before/after using identical local workloads. Include a resource-using
+request and the failure/replacement path when either is affected. Alternate paired
+builds, verify response contents, retain raw samples outside public assets, and
+report variability rather than inferring an overhead guarantee from a single run.
+
+Supervised temporary-path coverage is in `crates/scr-web/src/uploads.rs` and
+`crates/scr-stdlib/tests/temporary.rs`: exact/plus-one host and request handle
+limits, failed allocation rollback, policy denial before delegation, replaced
+paths, retained failed-cleanup reservations and retry after access restoration.
+The `supervisor_removes_script_temporaries` CLI web test force-kills a local worker
+after it publishes owned paths and verifies cleanup, symlink-target preservation
+and replacement-worker recovery. `supervised_temporary_slots` covers repeated
+explicit close. Benchmark healthy requests separately from temporary-file and
+multi-handle workloads: each supervised allocation adds a worker/parent exchange
+and a retained identity handle. Retain a baseline from before this change so that
+its cost is not conflated with cleanup-failure retirement.
+
 Full-URL behavior is covered by `crates/scr-stdlib/tests/full_url.rs`, alongside
 the retained component/query/form tests in `tests/url.rs`. Native exact byte budgets
 and cancellation checks live in `src/full_url.rs`; paths here are relative to

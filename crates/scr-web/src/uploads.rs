@@ -14,6 +14,9 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 
+const MAX_JOB_TEMPORARIES: usize = 64;
+const MAX_SUPERVISED_TEMPORARIES: usize = 4096;
+
 #[derive(Clone, Debug)]
 pub struct UploadConfig {
     pub directory: PathBuf,
@@ -58,6 +61,8 @@ pub(crate) struct Budget {
     observer: Option<Arc<crate::observe::Observer>>,
     used: AtomicUsize,
     limit: usize,
+    temporary_count: AtomicUsize,
+    failed_temporaries: std::sync::Mutex<Vec<scr_stdlib::filesystem::OwnedTemporary>>,
 }
 impl Budget {
     pub fn new(limit: usize, observer: Option<Arc<crate::observe::Observer>>) -> Arc<Self> {
@@ -65,7 +70,115 @@ impl Budget {
             observer,
             used: AtomicUsize::new(0),
             limit,
+            temporary_count: AtomicUsize::new(0),
+            failed_temporaries: std::sync::Mutex::new(Vec::new()),
         })
+    }
+}
+
+/// Paths created by the supervisor, retained until the owning job has stopped.
+/// Failed cleanup retains its guard and handle reservation for later retry.
+pub(crate) struct Temporaries {
+    paths: Vec<scr_stdlib::filesystem::OwnedTemporary>,
+    budget: Arc<Budget>,
+    trace: Arc<crate::observe::Trace>,
+}
+impl Temporaries {
+    pub fn new(budget: Arc<Budget>, trace: Arc<crate::observe::Trace>) -> Self {
+        Self {
+            paths: Vec::new(),
+            budget,
+            trace,
+        }
+    }
+    pub fn allocate(
+        &mut self,
+        parent: &Path,
+        directory: bool,
+    ) -> scr_runtime::NativeResult<PathBuf> {
+        // Closed script handles disappear from the filesystem. Keep existing or
+        // replaced paths owned; never remove an active resource to free a slot.
+        self.paths.retain_mut(|path| {
+            if matches!(std::fs::symlink_metadata(path.path()), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                self.budget.temporary_count.fetch_sub(1, Ordering::AcqRel);
+                false
+            } else { true }
+        });
+        let mut failed = self
+            .budget
+            .failed_temporaries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        failed.retain_mut(|path| {
+            if path.close().is_ok() {
+                self.budget.temporary_count.fetch_sub(1, Ordering::AcqRel);
+                false
+            } else {
+                true
+            }
+        });
+        drop(failed);
+        if self.paths.len() >= MAX_JOB_TEMPORARIES {
+            return Err(scr_runtime::NativeError::new(
+                "ResourceLimitError",
+                "supervised temporary handle limit exceeded",
+            ));
+        }
+        self.paths.try_reserve(1).map_err(|_| {
+            scr_runtime::NativeError::new(
+                "ResourceLimitError",
+                "supervised temporary registry allocation failed",
+            )
+        })?;
+        let mut count = self.budget.temporary_count.load(Ordering::Acquire);
+        loop {
+            if count >= MAX_SUPERVISED_TEMPORARIES {
+                return Err(scr_runtime::NativeError::new(
+                    "ResourceLimitError",
+                    "supervisor temporary handle limit exceeded",
+                ));
+            }
+            match self.budget.temporary_count.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => count = actual,
+            }
+        }
+        match scr_stdlib::filesystem::OwnedTemporary::create(parent, directory) {
+            Ok(path) => {
+                let result = path.path().to_path_buf();
+                self.paths.push(path);
+                Ok(result)
+            }
+            Err(error) => {
+                self.budget.temporary_count.fetch_sub(1, Ordering::AcqRel);
+                Err(error)
+            }
+        }
+    }
+}
+impl Drop for Temporaries {
+    fn drop(&mut self) {
+        while let Some(mut path) = self.paths.pop() {
+            if path.close().is_ok() {
+                self.budget.temporary_count.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                self.trace.event(
+                    "temporary_cleanup_failed",
+                    serde_json::json!({}),
+                    "temporary cleanup failed; retaining ownership for retry",
+                );
+                self.budget
+                    .failed_temporaries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(path);
+            }
+        }
     }
 }
 pub(crate) struct Spool {
@@ -523,6 +636,107 @@ impl WirePath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn temporaries(budget: Arc<Budget>) -> Temporaries {
+        let observer = crate::observe::Observer::new(
+            crate::observe::LogFormat::Text,
+            1,
+            Arc::new(AtomicBool::new(false)),
+        );
+        Temporaries::new(budget, observer.request().unwrap())
+    }
+    #[test]
+    fn temporary_identity_failures_retain_reservations_and_retry_without_deleting_replacements() {
+        let root = tempfile::tempdir().unwrap();
+        let budget = Budget::new(1024, None);
+        let mut request = temporaries(budget.clone());
+        let path = request.allocate(root.path(), false).unwrap();
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, "replacement").unwrap();
+        drop(request);
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 1);
+        assert_eq!(budget.failed_temporaries.lock().unwrap().len(), 1);
+        let mut next = temporaries(budget.clone());
+        let other = next.allocate(root.path(), false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 2);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(moved, &path).unwrap();
+        next.allocate(root.path(), true).unwrap();
+        assert!(!path.exists());
+        assert_eq!(budget.failed_temporaries.lock().unwrap().len(), 0);
+        drop(next);
+        assert!(!other.exists());
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn temporary_handle_limits_are_exact_and_closed_slots_can_be_reused() {
+        let root = tempfile::tempdir().unwrap();
+        let budget = Budget::new(1024, None);
+        let mut request = temporaries(budget.clone());
+        assert!(
+            request
+                .allocate(&root.path().join("missing"), false)
+                .is_err()
+        );
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 0);
+        for _ in 0..MAX_JOB_TEMPORARIES {
+            request.allocate(root.path(), false).unwrap();
+        }
+        assert!(request.allocate(root.path(), false).is_err());
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            MAX_JOB_TEMPORARIES
+        );
+        let path = request.paths[0].path().to_path_buf();
+        std::fs::remove_file(path).unwrap();
+        request.allocate(root.path(), false).unwrap();
+        drop(request);
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 0);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        // Model reservations held by other requests to exercise the global
+        // exact/plus-one boundary without creating thousands of disk entries.
+        budget
+            .temporary_count
+            .store(MAX_SUPERVISED_TEMPORARIES - 1, Ordering::Release);
+        let mut request = temporaries(budget.clone());
+        request.allocate(root.path(), false).unwrap();
+        assert!(request.allocate(root.path(), false).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        drop(request);
+        assert_eq!(
+            budget.temporary_count.load(Ordering::Acquire),
+            MAX_SUPERVISED_TEMPORARIES - 1
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn temporary_permission_failure_can_be_retried_after_access_is_restored() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let budget = Budget::new(1024, None);
+        let mut request = temporaries(budget.clone());
+        let path = request.allocate(root.path(), true).unwrap();
+        let locked = path.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("data"), "data").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let denied = std::fs::read_dir(&locked).is_err();
+        drop(request);
+        if denied {
+            assert_eq!(budget.temporary_count.load(Ordering::Acquire), 1);
+            assert_eq!(budget.failed_temporaries.lock().unwrap().len(), 1);
+            std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut next = temporaries(budget.clone());
+            next.allocate(root.path(), false).unwrap();
+            assert!(!path.exists());
+            drop(next);
+        }
+        assert_eq!(budget.temporary_count.load(Ordering::Acquire), 0);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
     #[test]
     fn supervisor_owned_stages_and_spools_drop_together_and_release_disk_budget() {
         let root = tempfile::tempdir().unwrap();

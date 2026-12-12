@@ -44,9 +44,12 @@ fn cleanup_runs_after_completion_exit_failure_and_fatal_limits() {
             });
         }
         let _ = runtime.execute_source(source, &mut Vec::new());
+        let cleanup = runtime.execution_cleanup_status();
+        assert!(!cleanup.failed(), "{source}");
         assert_eq!(*order.borrow(), [2, 1, 0], "{source}");
         order.borrow_mut().clear();
         drop(runtime);
+        assert!(!cleanup.failed(), "{source}");
         assert_eq!(*order.borrow(), [2, 1, 0]);
     }
 }
@@ -75,7 +78,62 @@ fn cleanup_errors_preserve_original_failures_and_do_not_skip_other_callbacks() {
             assert_eq!(error.span.start, 0);
         }
         assert_eq!(*ran.borrow(), 1);
+        assert!(runtime.execution_cleanup_status().failed());
     }
+}
+
+#[test]
+fn cleanup_status_observes_teardown_without_retaining_resources() {
+    let mut runtime = Runtime::new();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let owner = Rc::new(());
+    let weak = Rc::downgrade(&owner);
+    let count = calls.clone();
+    runtime.add_execution_cleanup(move || {
+        let _keep = &owner;
+        count.borrow_mut().push("last");
+        Ok(())
+    });
+    let count = calls.clone();
+    runtime.add_execution_cleanup(move || {
+        count.borrow_mut().push("failed");
+        Err(NativeError::new("CleanupError", "teardown failed"))
+    });
+    let cleanup = runtime.execution_cleanup_status();
+    assert!(!cleanup.failed());
+    drop(runtime);
+    assert!(cleanup.failed());
+    assert_eq!(*calls.borrow(), ["failed", "last"]);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn cleanup_failure_history_survives_successful_retry_and_independent_runtimes() {
+    let mut runtime = Runtime::new();
+    let calls = Rc::new(RefCell::new(0));
+    let count = calls.clone();
+    runtime.add_execution_cleanup(move || {
+        *count.borrow_mut() += 1;
+        if *count.borrow() == 1 {
+            Err(NativeError::new("CleanupError", "first attempt failed"))
+        } else {
+            Ok(())
+        }
+    });
+    runtime
+        .execute_source("$answer=1;", &mut Vec::new())
+        .unwrap_err();
+    // Obtaining an observer after the first failure must still expose it.
+    let cleanup = runtime.execution_cleanup_status();
+    assert!(cleanup.failed());
+    runtime
+        .execute_source("$answer=42;", &mut Vec::new())
+        .unwrap();
+    assert!(cleanup.failed());
+    assert!(!Runtime::new().execution_cleanup_status().failed());
+    drop(runtime);
+    assert!(cleanup.failed());
+    assert_eq!(*calls.borrow(), 3);
 }
 struct FailingOutput;
 impl Write for FailingOutput {

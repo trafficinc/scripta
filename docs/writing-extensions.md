@@ -222,6 +222,19 @@ Discovery metadata must describe the API actually registered.
   must expire after each execution, use `Runtime::add_execution_cleanup` with an
   idempotent callback that neither panics nor executes script code; see
   [temporary resources](../crates/scr-stdlib/src/temporary.rs).
+  Hosts can retain `Runtime::execution_cleanup_status()` across runtime drop and
+  inspect `ExecutionCleanupStatus::failed()` without retaining native resources.
+  The flag is sticky across retries and includes registered callback failures at
+  teardown. It does not catch panics or report failures silently discarded inside
+  an unrelated `Drop` implementation. Isolated hosts should retire workers after
+  failed cleanup; trusted embedders may still explicitly retry cleanup.
+  Supervised web embedders can use `scr_web::run_worker_with_temporary_allocator`
+  and pass its optional hook to `scr_stdlib::register_with_temporary_allocator`
+  together with the usual `StdlibOptions`. `filesystem::OwnedTemporary` retains identity-checked
+  host ownership for cleanup after worker death. Keep the host guard alive until
+  its worker is stopped; do not delegate allocation before script policy checks
+  or use a hook that returns unrelated existing paths. See
+  [temporary resources](standard-library.md#temporary-resources-and-file-locks).
 - **Values and output:** construct collections with `Value::list(values)` and
   `Value::map(entries)`; preserve unique map keys and valid values. Use
   `Value::Bytes` / `NativeType::Bytes` for binary data. Write through

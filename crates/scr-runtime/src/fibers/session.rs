@@ -601,20 +601,7 @@ impl Session {
                 .runtime
                 .error(error.to_string(), crate::Span::default()));
         }
-        for cleanup in guard.runtime.execution_cleanups.0.iter().rev() {
-            if let Err(error) = cleanup() {
-                match &mut result {
-                    Ok(_) => {
-                        result = Err(*guard
-                            .runtime
-                            .error(error.to_string(), crate::Span::default()))
-                    }
-                    Err(original) => original
-                        .message
-                        .push_str(&format!("; native cleanup failed: {error}")),
-                }
-            }
-        }
+        result = guard.runtime.finish_execution_cleanup(result);
         guard.finished = true;
         result
     }

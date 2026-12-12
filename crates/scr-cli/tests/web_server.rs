@@ -2533,6 +2533,142 @@ fn shipped_deployment_configs_serve_with_private_local_fixture_storage() {
 }
 
 #[test]
+#[cfg(unix)]
+fn supervisor_removes_script_temporaries_after_worker_kill_without_touching_other_paths() {
+    use std::os::unix::fs::symlink;
+    let server = Server::start(
+        r#"$r=Web::request();
+if($r->path==='/hang'){
+    $d=Temp::directory('.');$f=Temp::file('.');
+    File::write(Path::join($d->path,'partial'),'partial');File::write($f->path,'partial');
+    File::writeAtomic('owned-paths',Json::encode([$d->path,$f->path,Process::currentId()]));
+    Date::sleep(30000);
+}
+echo 'ok';"#,
+        &["--log-format", "json", "--timeout-ms", "10000"],
+    );
+    let unrelated = server.directory.path().join("unrelated");
+    fs::write(&unrelated, "keep").unwrap();
+    let mut stream = TcpStream::connect(server.address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(b"GET /hang HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let ready = server.directory.path().join("owned-paths");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let paths: serde_json::Value = serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
+    let directory = std::path::PathBuf::from(paths[0].as_str().unwrap());
+    let file = std::path::PathBuf::from(paths[1].as_str().unwrap());
+    symlink(&unrelated, directory.join("outside-link")).unwrap();
+    kill_worker(paths[2].as_u64().unwrap());
+    let mut output = vec![];
+    stream.read_to_end(&mut output).unwrap();
+    assert_eq!(parse(&output).0, 502);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while directory.exists() || file.exists() {
+        assert!(Instant::now() < deadline, "supervisor left temporary paths");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
+    let recovered = server.request("GET", "/", b"", "text/plain");
+    assert_eq!(recovered.0, 200);
+    assert_eq!(recovered.2, b"ok");
+}
+
+#[test]
+#[cfg(unix)]
+fn supervised_temporary_creation_preserves_permission_error_kind() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start(
+        "try{$t=Temp::file('locked');echo 'created';}catch(PermissionError $e){echo 'denied';}",
+        &[],
+    );
+    let locked = server.directory.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = locked.join("probe");
+    let denied = fs::File::create(&probe).is_err();
+    let response = server.request("GET", "/", b"", "text/plain");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(response.0, 200);
+    assert_eq!(
+        response.2,
+        if denied {
+            b"denied".as_slice()
+        } else {
+            b"created".as_slice()
+        }
+    );
+}
+
+#[test]
+fn supervised_temporary_slots_are_reused_after_explicit_close() {
+    let server = Server::start(
+        "for($i=0;$i<100;$i+=1){$t=Temp::file('.');Temp::close($t);}echo 'ok';",
+        &[],
+    );
+    let response = server.request("GET", "/", b"", "text/plain");
+    assert_eq!(response.0, 200);
+    assert_eq!(response.2, b"ok");
+    assert!(!fs::read_dir(server.directory.path()).unwrap().any(|p| {
+        p.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("scripta-")
+    }));
+}
+
+#[test]
+fn native_cleanup_failure_retires_worker_and_preserves_replacement_files() {
+    for streamed in [false, true] {
+        let server = Server::start(
+            &format!(
+                r#"$r=Web::request();
+if ($r->path === "/ordinary") {{missing();}}
+if ($r->path === "/cleanup") {{
+    $t=Temp::file('.'); $path=$t->path;
+    File::move($path,$path.'.moved'); File::write($path,'replacement');
+    File::write('replacement-path',$path);
+    {}
+}}
+echo str(Process::currentId());"#,
+                if streamed { "echo 'sent';flush();" } else { "" }
+            ),
+            &["--log-format", "json"],
+        );
+        let first = server.request("GET", "/", b"", "text/plain");
+        assert_eq!(first.0, 200);
+        assert_eq!(server.request("GET", "/ordinary", b"", "text/plain").0, 500);
+        assert_eq!(first.2, server.request("GET", "/", b"", "text/plain").2);
+        let failed = server.request("GET", "/cleanup", b"", "text/plain");
+        assert_eq!(failed.0, if streamed { 200 } else { 502 });
+        if streamed {
+            // Headers were committed, but the failed exchange must not finish
+            // its chunked body successfully or append the buffered PID.
+            assert!(failed.2.windows(4).any(|bytes| bytes == b"sent"));
+            assert!(!failed.2.ends_with(b"0\r\n\r\n"));
+        }
+        let diagnostic = wait_event(&server, |event| {
+            event["event"] == "request_diagnostic" && event["category"] == "cleanup"
+        });
+        assert_eq!(diagnostic["code"], "CLEANUP");
+        let recovered = server.request("GET", "/", b"", "text/plain");
+        assert_eq!(recovered.0, 200);
+        assert_ne!(first.2, recovered.2);
+        assert_eq!(recovered.2, server.request("GET", "/", b"", "text/plain").2);
+        let path = fs::read_to_string(server.directory.path().join("replacement-path")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        assert!(std::path::Path::new(&format!("{path}.moved")).exists());
+    }
+}
+
+#[test]
 fn worker_recycling_counts_completed_requests_and_preserves_the_source_snapshot() {
     let server = Server::start(
         "<?scripta echo str(Process::currentId());",

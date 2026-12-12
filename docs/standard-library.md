@@ -1378,9 +1378,30 @@ The scope retains resources even if script references are discarded. Embedding
 hosts cannot keep them open across execute calls by retaining a Value: aliases
 become closed together. Runtime teardown also performs best-effort cleanup.
 This lifecycle is distinct from existing FileStream and ByteStream lifetimes.
+Embedding hosts can retain `Runtime::execution_cleanup_status()` and inspect
+`ExecutionCleanupStatus::failed()` after execution or runtime teardown. Any
+registered cleanup callback error sets this sticky flag; later successful retries
+do not clear it. The observer retains no runtime or resource handles. Web workers
+retire after such a failure rather than accepting another request; trusted
+reusable runtimes retain the ability to retry explicit cleanup.
 If `Dir::change` points inside a temporary directory, restore a persistent working
 directory before closing it or returning: cleanup does not restore runtime cwd.
 Use explicit close for predictable release and to handle cleanup errors in script.
+
+Trusted embedding hosts can call `scr_stdlib::register_with_temporary_allocator`
+with their usual `StdlibOptions` and an optional
+`filesystem::TemporaryAllocator::new` callback. It receives the validated,
+canonical parent and a directory/file flag after capability, policy, handle and
+minimum payload checks. The callback must exclusively create and retain ownership
+of its returned path in that parent. The runtime validates the result's type,
+policy, full payload budget and cancellation before publishing a script handle.
+The host must clean unpublished paths after failures too.
+`filesystem::OwnedTemporary::create`, `path` and idempotent `close` supply a
+supervisor guard with private creation modes and identity-checked removal. Failed
+close retains the guard for retry; Drop attempts best-effort cleanup. No script
+permission is granted by the guard. The CLI web host uses this hook for cleanup
+after worker death; standalone execution keeps local creation. See
+[web worker supervision](web-servers.md) for host handle ceilings and crash limits.
 
 All three handle types expose read-only `path: string` and `closed: bool`;
 FileLock also exposes `mode: string`. Paths remain descriptive snapshots after
@@ -1414,8 +1435,9 @@ replacement/identity mismatches; the handle remains open for a retry. Cleanup ca
 remove part of an owned tree before an I/O failure. End-of-execution cleanup
 attempts every resource; failure turns a successful outcome into an error or adds
 cleanup details to the original error while preserving its span and trace. It
-keeps failed resources for a later retry. Drop cleanup is best effort and cannot
-report errors. Permissions, open external handles, or filesystem failures can
+keeps failed resources for a later retry. Drop cleanup is best effort; registered
+callback errors are visible through the retained cleanup-status observer, but
+drop cannot return an error. Permissions, open external handles, or filesystem failures can
 leave residue. Cleanup after cancellation bypasses the cancelled flag so it can
 release resources: recursive OS removal is synchronous and cannot be interrupted
 once begun. Normal explicit calls check cancellation before cleanup starts.

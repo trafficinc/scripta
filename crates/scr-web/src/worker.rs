@@ -1,5 +1,5 @@
 use crate::uploads::{MultipartMeta, WirePath};
-use scr_runtime::{NativeResult, Runtime, RuntimeOptions, SourceFile};
+use scr_runtime::{ExecutionCleanupStatus, NativeResult, Runtime, RuntimeOptions, SourceFile};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
 use std::{
@@ -32,6 +32,7 @@ pub(crate) struct ResponseMeta {
 pub(crate) enum ParentMessage {
     Request { metadata: Box<RequestMeta> },
     StageReply { path: Option<WirePath> },
+    TemporaryReply { result: Result<WirePath, String> },
     FlushAck,
 }
 #[derive(Serialize, Deserialize)]
@@ -53,6 +54,10 @@ pub(crate) enum ChildMessage {
     StageRequest {
         index: usize,
         parent: WirePath,
+    },
+    TemporaryRequest {
+        parent: WirePath,
+        directory: bool,
     },
     Start {
         metadata: ResponseMeta,
@@ -82,6 +87,14 @@ fn write_frame(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     output.write_all(&size.to_be_bytes())?;
     output.write_all(bytes)?;
     output.flush()
+}
+fn finish_runtime(runtime: Runtime, status: &ExecutionCleanupStatus) -> io::Result<()> {
+    drop(runtime);
+    if status.failed() {
+        Err(io::Error::other("native worker cleanup failed"))
+    } else {
+        Ok(())
+    }
 }
 struct Output {
     bytes: Vec<u8>,
@@ -147,10 +160,33 @@ impl Write for Output {
 pub fn run_worker(
     path: PathBuf,
     max_output: usize,
+    options: RuntimeOptions,
+    session_config: scr_stdlib::web::session::Config,
+    upload_root: PathBuf,
+    register: impl Fn(&mut Runtime) -> NativeResult<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_worker_with_temporary_allocator(
+        path,
+        max_output,
+        options,
+        session_config,
+        upload_root,
+        |runtime, _| register(runtime),
+    )
+}
+
+/// Worker entry for hosts that register the supplied temporary allocator.
+/// The supervisor owns each allocated path before the worker receives its name.
+pub fn run_worker_with_temporary_allocator(
+    path: PathBuf,
+    max_output: usize,
     mut options: RuntimeOptions,
     mut session_config: scr_stdlib::web::session::Config,
     upload_root: PathBuf,
-    register: impl Fn(&mut Runtime) -> NativeResult<()>,
+    register: impl Fn(
+        &mut Runtime,
+        Option<scr_stdlib::filesystem::TemporaryAllocator>,
+    ) -> NativeResult<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if max_output == 0 || max_output > BODY_CEILING {
         return Err("invalid worker output limit".into());
@@ -192,8 +228,9 @@ pub fn run_worker(
     }
     // Validate host registration and initialization before reporting readiness.
     let mut startup = Runtime::with_options(options.clone());
-    register(&mut startup)?;
-    drop(startup);
+    let startup_cleanup = startup.execution_cleanup_status();
+    register(&mut startup, None)?;
+    finish_runtime(startup, &startup_cleanup)?;
     write_frame(&mut *protocol.borrow_mut(), b"ready")?;
     drop(input);
     // A separate pipe reader observes parent death even while script/native code
@@ -201,6 +238,8 @@ pub fn run_worker(
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let (stage_send, stage_receive) = std::sync::mpsc::sync_channel(1);
     let stage_receive = Rc::new(stage_receive);
+    let (temporary_send, temporary_receive) = std::sync::mpsc::sync_channel(1);
+    let temporary_receive = Rc::new(temporary_receive);
     let (flush_send, flush_receive) = std::sync::mpsc::sync_channel(1);
     let flush_receive = Rc::new(flush_receive);
     std::thread::spawn(move || {
@@ -225,6 +264,11 @@ pub fn run_worker(
                             return Ok(());
                         }
                     }
+                    ParentMessage::TemporaryReply { result } => {
+                        if temporary_send.send(result).is_err() {
+                            return Ok(());
+                        }
+                    }
                 }
             }
             Ok(())
@@ -234,10 +278,52 @@ pub fn run_worker(
     });
     while let Ok((metadata, body)) = receive.recv() {
         let mut runtime = Runtime::with_options(options.clone());
+        let cleanup = runtime.execution_cleanup_status();
         runtime.set_input_stream(io::empty());
         // Script error output belongs to the server log, never its response body.
         runtime.set_error_stream(ApplicationWriter::new(protocol.clone()));
-        register(&mut runtime)?;
+        let temporary_protocol = protocol.clone();
+        let temporary_replies = temporary_receive.clone();
+        let allocator =
+            scr_stdlib::filesystem::TemporaryAllocator::new(move |parent, directory| {
+                write_frame(
+                    &mut *temporary_protocol.borrow_mut(),
+                    &serde_json::to_vec(&ChildMessage::TemporaryRequest {
+                        parent: WirePath::new(parent),
+                        directory,
+                    })
+                    .map_err(|_| {
+                        scr_runtime::NativeError::new(
+                            "TempError",
+                            "cannot request supervised temporary path",
+                        )
+                    })?,
+                )?;
+                temporary_replies
+                    .recv()
+                    .map_err(|_| {
+                        scr_runtime::NativeError::new(
+                            "TempError",
+                            "temporary supervisor disconnected",
+                        )
+                    })?
+                    .map_err(|kind| {
+                        let kind = match kind.as_str() {
+                            "FileNotFoundError" | "AlreadyExistsError" | "PermissionError"
+                            | "FilesystemError" | "ResourceLimitError" | "PathError" => {
+                                kind.as_str()
+                            }
+                            _ => "TempError",
+                        };
+                        scr_runtime::NativeError::new(
+                            kind,
+                            "supervisor could not allocate temporary path",
+                        )
+                    })?
+                    .path()
+                    .map_err(Into::into)
+            });
+        register(&mut runtime, Some(allocator))?;
         let headers = metadata.headers;
         let request = scr_stdlib::web::Request {
             method: metadata.method,
@@ -410,9 +496,23 @@ pub fn run_worker(
         };
         drop(output);
         drop(session);
-        drop(runtime);
+        let cleaned = finish_runtime(runtime, &cleanup);
         drop(uploads);
         drop(state);
+        if let Err(error) = cleaned {
+            write_frame(
+                &mut *protocol.borrow_mut(),
+                &serde_json::to_vec(&ChildMessage::Diagnostic {
+                    code: "CLEANUP".into(),
+                    start: 0,
+                    end: 0,
+                    category: "cleanup".into(),
+                })?,
+            )?;
+            // Do not send a completed exchange or accept another request after
+            // incomplete cleanup, even if a later teardown retry succeeded.
+            return Err(error.into());
+        }
         final_output?;
         if transmitted {
             write_frame(
@@ -498,6 +598,40 @@ impl<W: Write> Drop for ApplicationWriter<W> {
 #[cfg(test)]
 mod log_tests {
     use super::*;
+    #[test]
+    fn runtime_teardown_failure_retires_worker_even_after_successful_execution() {
+        let mut runtime = Runtime::new();
+        let cleanup = runtime.execution_cleanup_status();
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let count = calls.clone();
+        runtime.add_execution_cleanup(move || {
+            count.set(count.get() + 1);
+            if count.get() == 2 {
+                Err(scr_runtime::NativeError::new(
+                    "CleanupError",
+                    "teardown failed",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        runtime.execute_source("echo 'ok';", &mut vec![]).unwrap();
+        assert!(!cleanup.failed());
+        assert!(finish_runtime(runtime, &cleanup).is_err());
+        assert!(cleanup.failed());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn ordinary_script_failure_keeps_a_clean_worker_reusable() {
+        let mut runtime = Runtime::new();
+        let cleanup = runtime.execution_cleanup_status();
+        runtime
+            .execute_source("missing();", &mut vec![])
+            .unwrap_err();
+        assert!(finish_runtime(runtime, &cleanup).is_ok());
+    }
+
     #[test]
     fn application_records_are_bounded_utf8_safe_and_framed() {
         let protocol = Rc::new(RefCell::new(vec![]));

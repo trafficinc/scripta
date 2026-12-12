@@ -43,6 +43,70 @@ fn closed(value: &Value) -> bool {
     h.get_property("closed").unwrap() == Value::Bool(true)
 }
 #[test]
+fn supervised_allocator_obeys_script_policy_and_execution_cleanup() {
+    use scr_stdlib::filesystem::{OwnedTemporary, TemporaryAllocator};
+    let root = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(root.path()).unwrap();
+    let owned = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let allocated = owned.clone();
+    let allocator = TemporaryAllocator::new(move |parent, directory| {
+        let path = OwnedTemporary::create(parent, directory)?;
+        let result = path.path().to_path_buf();
+        allocated.borrow_mut().push(path);
+        Ok(result)
+    });
+    let mut options = RuntimeOptions::default();
+    options.context.working_directory = parent.clone();
+    let mut rt = Runtime::with_options(options);
+    scr_stdlib::register_with_temporary_allocator(
+        &mut rt,
+        scr_stdlib::StdlibOptions {
+            filesystem: FilesystemPolicy {
+                roots: Some(vec![parent]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Some(allocator),
+    )
+    .unwrap();
+    failure(&mut rt, "Temp::file('..');", "PermissionError");
+    assert!(
+        owned.borrow().is_empty(),
+        "policy denial must precede allocation"
+    );
+    run(
+        &mut rt,
+        "$d=Temp::directory('.');$f=Temp::file($d->path);File::write($f->path,'payload');",
+    )
+    .unwrap();
+    assert_eq!(owned.borrow().len(), 2);
+    assert!(closed(rt.get_global("d").unwrap()));
+    assert!(closed(rt.get_global("f").unwrap()));
+    assert!(owned.borrow().iter().all(|path| !path.path().exists()));
+}
+
+#[test]
+fn supervisor_ownership_refuses_replaced_paths_and_can_retry_after_restoration() {
+    use scr_stdlib::filesystem::OwnedTemporary;
+    let root = tempfile::tempdir().unwrap();
+    for directory in [false, true] {
+        let mut owned = OwnedTemporary::create(root.path(), directory).unwrap();
+        let path = owned.path().to_path_buf();
+        let moved = path.with_extension("moved");
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, "replacement").unwrap();
+        assert!(owned.close().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        fs::remove_file(&path).unwrap();
+        fs::rename(&moved, &path).unwrap();
+        owned.close().unwrap();
+        owned.close().unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn temporary_resources_are_private_exclusive_aliased_and_execution_scoped() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("existing"), "unchanged").unwrap();

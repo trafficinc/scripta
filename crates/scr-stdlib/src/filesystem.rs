@@ -21,6 +21,7 @@ use std::{
     rc::Rc,
     time::UNIX_EPOCH,
 };
+pub use temporary::{OwnedTemporary, TemporaryAllocator};
 
 /// Optional host restrictions. None means unrestricted roots; Some([]) denies
 /// every path. Configured roots must be existing absolute directories.
@@ -493,10 +494,18 @@ enum Operation {
 
 /// Register File, Dir, and filesystem-related Path helpers with an optional policy.
 pub fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult<()> {
+    register_with_temporary_allocator(runtime, policy, None)
+}
+
+pub(crate) fn register_with_temporary_allocator(
+    runtime: &mut Runtime,
+    policy: FilesystemPolicy,
+    allocator: Option<TemporaryAllocator>,
+) -> NativeResult<()> {
     let policy = Rc::new(policy.prepare()?);
     archives::register(runtime, policy.clone())?;
     discovery::register(runtime, policy.clone())?;
-    temporary::register(runtime, policy.clone())?;
+    temporary::register(runtime, policy.clone(), allocator)?;
     use NativeType::{Bool, Int, List, Null, String as Text};
     use Operation::*;
     for (name, operation, count, returns) in [

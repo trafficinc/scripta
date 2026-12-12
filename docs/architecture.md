@@ -28,6 +28,29 @@ not repeatedly snapshot the process environment or query its working directory.
 Runtime construction with supplied options initializes fields directly; ordinary
 default construction still captures the host context once.
 
+Native execution cleanup runs every callback in reverse registration order,
+including after cancellation and fatal limits, and retries at runtime teardown.
+`Runtime::execution_cleanup_status()` returns a shared, sticky
+`ExecutionCleanupStatus` observer that remains readable after runtime drop without
+retaining resources. It records callback errors, including teardown-only errors;
+successful retries do not erase them. Observation is allocated lazily, so runtimes
+without an observer or cleanup failure need no additional shared allocation.
+Web workers observe both startup and request teardown and exit after cleanup
+failure before completing the response exchange or accepting another request.
+The supervisor reaps and replaces the worker through its existing recovery path.
+
+The CLI web worker's temporary allocator uses framed parent requests, separate
+from upload staging. The supervisor creates and records each path's filesystem
+identity before replying. Job ownership survives worker death and closes paths
+after the child is stopped; failed cleanup retains a bounded host reservation and
+guard for retry. Script capability/root checks remain in scr-stdlib, whose shared
+identity-removal helper is also used by ordinary temporary resources. The legacy
+`scr_web::run_worker` registration callback remains supported; embedders opt into
+supervised Temp allocation with `run_worker_with_temporary_allocator` and install
+the supplied optional hook through `scr_stdlib::register_with_temporary_allocator`.
+No filesystem backend is added to scr-runtime and no arbitrary startup recovery
+scan is performed.
+
 The [experimental embedding API](experimental-fibers.md) makes the execution driver
 and teardown inseparable. It registers execution-scoped bindings, validates parent
 ownership/generations, unwinds children before native resource cleanup, then

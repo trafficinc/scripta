@@ -16,16 +16,18 @@ fn register(
     mail: scr_stdlib::mail::MailConfig,
     configured: std::sync::Arc<Vec<scr_extension_host::ResolvedExtension>>,
     loaded: &scr_extension_host::LoadedExtensions,
+    temporary_allocator: Option<scr_stdlib::filesystem::TemporaryAllocator>,
 ) -> scr_runtime::NativeResult<()> {
     runtime.set_module_resolver(move |base, name| {
         crate::packages::resolve_configured(base, name, &None, &configured)
     });
-    scr_stdlib::register_with_options(
+    scr_stdlib::register_with_temporary_allocator(
         runtime,
         scr_stdlib::StdlibOptions {
             mail,
             ..Default::default()
         },
+        temporary_allocator,
     )?;
     crate::extensions::register(runtime)?;
     loaded.register(runtime)?;
@@ -63,20 +65,26 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
         crate::extensions::validate_configured(&native.extensions)?;
         let configured = std::sync::Arc::new(native.extensions);
         let loaded = scr_extension_host::LoadedExtensions::load(&configured, &None)?;
-        scr_web::run_worker(
+        scr_web::run_worker_with_temporary_allocator(
             arguments[0].clone().into(),
             output,
             crate::entry::limits()?,
             sessions,
             arguments[7].clone().into(),
-            |runtime| {
+            |runtime, temporary_allocator| {
                 let original = PathBuf::from(&arguments[8]);
                 crate::packages::preflight_configured(
                     original.parent().unwrap_or(&original),
                     &None,
                     &configured,
                 )?;
-                register(runtime, native.mail.clone(), configured.clone(), &loaded)?;
+                register(
+                    runtime,
+                    native.mail.clone(),
+                    configured.clone(),
+                    &loaded,
+                    temporary_allocator,
+                )?;
                 if let Some(root) = arguments.get(10) {
                     let root = std::fs::canonicalize(root)?;
                     runtime.add_module_policy(move |path| {

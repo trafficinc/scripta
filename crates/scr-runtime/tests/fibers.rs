@@ -34,6 +34,40 @@ fn event(name: &str, n: i64) -> Value {
     Value::list(vec![Value::String(name.into()), Value::Int(n)])
 }
 #[test]
+fn cleanup_failure_status_follows_the_fiber_world_and_survives_teardown_retry() {
+    let mut runtime = Runtime::new();
+    let cleanup = runtime.execution_cleanup_status();
+    let drops = Rc::new(Cell::new(0));
+    hold(&mut runtime, drops.clone());
+    let unwound = drops.clone();
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    runtime.add_execution_cleanup(move || {
+        assert_eq!(unwound.get(), 1, "children must unwind before cleanup");
+        count.set(count.get() + 1);
+        if count.get() == 1 {
+            Err(scr_runtime::NativeError::new(
+                "CleanupError",
+                "injected failure",
+            ))
+        } else {
+            Ok(())
+        }
+    });
+    let error = execute(
+        &mut runtime,
+        "function work(){Host::hold(pause);}$f=Fiber::create(work);Fiber::start($f,[]);",
+        1,
+    )
+    .unwrap_err();
+    assert!(error.message.contains("CleanupError"));
+    assert!(cleanup.failed());
+    drop(runtime);
+    assert!(cleanup.failed());
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
 fn non_lifo_resume_preserves_captures_shared_world_parent_and_utf8() {
     let mut r = Runtime::new();
     let identity = r.native_identity();
