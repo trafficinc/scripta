@@ -1,5 +1,5 @@
 //! Local JSON-lines logging. No network transports or global logger state.
-use crate::{date, filesystem::FilesystemPolicy, paths};
+use crate::{date, paths};
 use scr_runtime::{NativeFunction, NativeResult, NativeSignature, NativeType, Runtime, Value};
 use std::{cell::RefCell, fs::OpenOptions, io::Write, path::PathBuf, rc::Rc};
 
@@ -51,9 +51,9 @@ fn redact(message: &str, secrets: impl Iterator<Item = String>) -> String {
 pub(crate) fn register(
     runtime: &mut Runtime,
     config: LogConfig,
-    policy: FilesystemPolicy,
+    policy: crate::filesystem::PreparedFilesystemPolicy,
 ) -> NativeResult<()> {
-    let policy = Rc::new(policy.prepare()?);
+    let policy = Rc::new(policy.into_policy());
     let destination = Rc::new(RefCell::new(config.file));
     let file_destination = destination.clone();
     let file_policy = policy.clone();

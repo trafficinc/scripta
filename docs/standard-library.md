@@ -1340,6 +1340,13 @@ descendants, including missing paths and symlink aliases. Sibling paths remain
 available. Directory listings of an accessible parent can still show an excluded
 directory's name; recursive discovery refuses to enter it. Rust policy literals
 should use `..Default::default()` for fields they do not configure.
+Hosts creating many runtimes can construct `StdlibRegistration::new(options)`
+once and call its `register_with_temporary_allocator` method for each fresh
+runtime. It resolves filesystem roots at construction and creates new native
+resource ownership/quotas at each registration. Rebuild it when host settings
+change. I/O still resolves current paths and checks current runtime permissions
+and cancellation; operation results and permissions are not cached. CLI web
+workers reuse these settings after startup validation and before reporting Ready.
 These standard-library checks are not a race-proof OS sandbox: directory trees
 must be trusted against concurrent path/symlink replacement. Trusted Rust modules
 can access host APIs directly.
@@ -2711,6 +2718,13 @@ descriptors, a `FilesystemPolicy`, and a supervisor-owned staging callback. Keep
 the returned `RequestResources` guard until execution ends, then drop it before
 removing storage. Ordinary `web::register` has no multipart parser backend; the
 `scr-web` host supplies the descriptors. Cookie and session behavior follows below.
+Managed Unix CLI hosts exclude recovery controls from ordinary script I/O while
+these request-owned streams keep internal read access. Embedding hosts enabling
+`scr_web::Config::recover_uploads` must join `WorkerStorage` before Ready and use
+`run_worker_with_storage`, applying its supplied filesystem policy to all backends.
+Their worker entry receives `--upload-recovery REGISTRY GENERATION` immediately
+before the optional watch root; join against the supplied upload root.
+See [upload recovery and limits](web-servers.md#multipart-forms-and-uploads).
 
 Invalid statuses, redirect destinations, headers, or response-header ceilings
 raise `WebError` without changing the previous response metadata. Header names

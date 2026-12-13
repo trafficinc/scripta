@@ -52,13 +52,13 @@ pub(crate) fn resolve(context: &RuntimeContext<'_>, value: &str) -> NativeResult
     if path.is_absolute() {
         return Ok(path.to_owned());
     }
-    let base = if context.working_directory.is_absolute() {
-        context.working_directory.clone()
-    } else {
-        std::env::current_dir()?.join(&*context.working_directory)
-    };
     // Preserve .. for actual I/O: collapsing it would change symlink semantics.
-    Ok(base.join(path))
+    if context.working_directory.is_absolute() {
+        return Ok(context.working_directory.join(path));
+    }
+    Ok(std::env::current_dir()?
+        .join(&*context.working_directory)
+        .join(path))
 }
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();

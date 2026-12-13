@@ -160,7 +160,7 @@ plus a private witness hard-linked to an internal marker; inode identity alone
 cannot authorize deletion. Explicit managed cleanup preserves replacements and keeps
 the marker until ordinary contents are gone. A final marker-unlink/rmdir interruption
 retains the ambiguous empty directory. Detached controls support retirement replay.
-Web/script Temp allocation remains separate; embedders supply trusted storage and
+Script Temp allocation remains separate; embedders supply trusted storage and
 supervision for untracked children. This is not an arbitrary temporary-directory scan.
 Immediate handoff can combine identity and writer exposure in one publication;
 unchanged cleanup retries and empty retirement passes avoid persistence writes.

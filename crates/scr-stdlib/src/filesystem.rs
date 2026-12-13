@@ -15,6 +15,7 @@ use scr_runtime::{
     Runtime, RuntimeContext, Value,
 };
 use std::{
+    borrow::Cow,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -34,6 +35,18 @@ pub struct FilesystemPolicy {
     pub roots: Option<Vec<PathBuf>>,
     /// Host-private directories, denied even within an allowed root.
     pub denied_roots: Vec<PathBuf>,
+}
+// Only validated policies cross the internal registration boundary. Share this
+// preparation across backends; each operation still resolves its actual path.
+#[derive(Clone)]
+pub(crate) struct PreparedFilesystemPolicy(FilesystemPolicy);
+impl PreparedFilesystemPolicy {
+    pub(crate) fn new(policy: FilesystemPolicy) -> NativeResult<Self> {
+        Ok(Self(policy.prepare()?))
+    }
+    pub(crate) fn into_policy(self) -> FilesystemPolicy {
+        self.0
+    }
 }
 impl Default for FilesystemPolicy {
     fn default() -> Self {
@@ -151,11 +164,14 @@ impl FilesystemPolicy {
 // Canonicalize existing ancestors before checking a path that may be created.
 // Resolve symlinks before lexical normalization of a missing suffix.
 fn canonical_candidate(path: &Path) -> NativeResult<PathBuf> {
-    let mut ancestor = path.to_owned();
+    let mut ancestor = Cow::Borrowed(path);
     let mut suffix = Vec::new();
     loop {
         match fs::canonicalize(&ancestor) {
             Ok(mut canonical) => {
+                if suffix.is_empty() {
+                    return Ok(canonical);
+                }
                 for part in suffix.iter().rev() {
                     canonical.push(part);
                 }
@@ -169,7 +185,7 @@ fn canonical_candidate(path: &Path) -> NativeResult<PathBuf> {
                     .as_os_str()
                     .to_owned();
                 suffix.push(part);
-                if !ancestor.pop() {
+                if !ancestor.to_mut().pop() {
                     return Err(NativeError::new(
                         "PathError",
                         "cannot resolve path ancestor",
@@ -533,15 +549,15 @@ enum Operation {
 
 /// Register File, Dir, and filesystem-related Path helpers with an optional policy.
 pub fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult<()> {
-    register_with_temporary_allocator(runtime, policy, None)
+    register_with_temporary_allocator(runtime, PreparedFilesystemPolicy::new(policy)?, None)
 }
 
 pub(crate) fn register_with_temporary_allocator(
     runtime: &mut Runtime,
-    policy: FilesystemPolicy,
+    policy: PreparedFilesystemPolicy,
     allocator: Option<TemporaryAllocator>,
 ) -> NativeResult<()> {
-    let policy = Rc::new(policy.prepare()?);
+    let policy = Rc::new(policy.into_policy());
     archives::register(runtime, policy.clone())?;
     discovery::register(runtime, policy.clone())?;
     temporary::register(runtime, policy.clone(), allocator)?;

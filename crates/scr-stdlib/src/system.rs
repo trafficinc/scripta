@@ -1,5 +1,5 @@
 //! Host metrics: no subprocesses, no process-memory/system-memory ambiguity.
-use crate::{filesystem::FilesystemPolicy, paths};
+use crate::paths;
 use scr_runtime::{
     NativeError, NativeFunction, NativeObject, NativeResult, NativeSignature, NativeType, Runtime,
     Value,
@@ -66,8 +66,11 @@ fn usage(kind: &'static str, total: u64, free: u64, available: u64) -> NativeRes
         percent: (total - free) as f64 / total as f64 * 100.0,
     })))
 }
-pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult<()> {
-    let policy = Rc::new(policy.prepare()?);
+pub(crate) fn register(
+    runtime: &mut Runtime,
+    policy: crate::filesystem::PreparedFilesystemPolicy,
+) -> NativeResult<()> {
+    let policy = Rc::new(policy.into_policy());
     for (name, value) in [
         ("platform", std::env::consts::OS),
         ("architecture", std::env::consts::ARCH),

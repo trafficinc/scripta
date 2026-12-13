@@ -1,7 +1,7 @@
 //! Bounded CSV records: physical lines are never treated as complete records.
 use crate::{
     bytes::{budget, grow, payload, resource},
-    filesystem::{FilesystemPolicy, open_read},
+    filesystem::open_read,
     paths,
 };
 use scr_runtime::{
@@ -256,7 +256,10 @@ impl Write for Output {
         Ok(())
     }
 }
-pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> NativeResult<()> {
+pub(crate) fn register(
+    runtime: &mut Runtime,
+    policy: crate::filesystem::PreparedFilesystemPolicy,
+) -> NativeResult<()> {
     use NativeType::{Any, List, Map, Null, Object, String as Text};
     let optional = vec![NativeType::OneOf(vec![Map, List])];
     runtime.register(
@@ -358,7 +361,7 @@ pub(crate) fn register(runtime: &mut Runtime, policy: FilesystemPolicy) -> Nativ
             },
         ),
     )?;
-    let policy = Rc::new(policy.prepare()?);
+    let policy = Rc::new(policy.into_policy());
     let owner = Rc::new(());
     let runtime_owner = Rc::downgrade(&runtime.native_identity());
     let open_runtime = runtime_owner.clone();
@@ -585,7 +588,12 @@ mod tests {
         let path = directory.path().join("rows.csv");
         std::fs::write(&path, b"first\n\xff\n").unwrap();
         let mut runtime = Runtime::new();
-        register(&mut runtime, FilesystemPolicy::default()).unwrap();
+        register(
+            &mut runtime,
+            crate::filesystem::PreparedFilesystemPolicy::new(crate::FilesystemPolicy::default())
+                .unwrap(),
+        )
+        .unwrap();
         runtime
             .set_global("path", Value::String(path.to_str().unwrap().into()))
             .unwrap();

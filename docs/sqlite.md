@@ -194,6 +194,17 @@ by these checks. SQLite may create journal/WAL sidecar files beside the database
 The default CLI registers unrestricted roots and uses runtime filesystem
 capabilities. Embedders with restricted stdlib roots must also configure SQLite
 roots; stdlib policy does not automatically restrict this separate crate.
+`SqliteOptions.denied_roots` excludes existing absolute directories even within
+allowed roots; memory databases remain available. Use `..Default::default()` in
+Rust option literals for unspecified fields. Managed Unix web workers pass their
+host-private exclusions to SQLite as well as the standard library.
+
+Rust hosts may construct `SqliteRegistration::new(options)` once and call
+`register(&mut runtime)` for each fresh runtime. Construction validates limits
+and resolves roots; replacing host settings requires a new registration.
+Connections, quotas and ownership remain separate per runtime. Each file open
+still checks its current path and runtime permissions. CLI web workers reuse
+these settings across requests.
 
 ## Limits and cancellation
 

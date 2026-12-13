@@ -525,7 +525,22 @@ pub fn register(
     process: ProcessConfig,
 ) -> NativeResult<()> {
     config.validate()?;
-    let filesystem = filesystem.prepare()?;
+    register_prepared(
+        runtime,
+        config,
+        crate::filesystem::PreparedFilesystemPolicy::new(filesystem)?,
+        process,
+    )
+}
+
+pub(crate) fn register_prepared(
+    runtime: &mut Runtime,
+    config: MailConfig,
+    filesystem: crate::filesystem::PreparedFilesystemPolicy,
+    process: ProcessConfig,
+) -> NativeResult<()> {
+    config.validate()?;
+    let filesystem = filesystem.into_policy();
     runtime.register(
         "Mail::send",
         NativeFunction::new(

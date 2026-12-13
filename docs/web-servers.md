@@ -180,8 +180,9 @@ later temporary allocations. Missing paths close ownership; renamed roots can
 leave moved data requiring operator cleanup. The identity check and removal use
 separate OS operations and retain the existing non-adversarial filesystem race
 limitations. A supervisor/OS kill, standalone CLI kill, or paths created through
-ordinary File/Dir APIs still require external recovery. There is no startup scan
-of arbitrary temporary directories or another server's resources.
+ordinary File/Dir APIs still require external recovery. Explicitly parented Temp
+paths have no startup recovery; managed private spools use the separate protocol
+described below. There is no scan of arbitrary temporary directories.
 
 Worker recovery runs independently of application traffic and health probes.
 Idle child exit, closed output, or unsolicited IPC invalidates its ready lease and
@@ -806,12 +807,38 @@ staging paths, created only after worker filesystem policy checks. Completion,
 malformed input, incomplete connections, and worker deadline/failure release the
 spools; workers are stopped before their active storage is removed. Disconnects
 after a complete request can still allow that request to finish. A saved file
-belongs to the application and is retained. Abrupt supervisor/OS termination can
-leave private temporary files; normal request cleanup is not crash recovery.
+belongs to the application and is retained.
+
+On Unix, CLI hosts without configured native libraries use a private per-user
+`.scripta-web-uploads-*` recovery domain inside the configured upload directory,
+or the system temporary directory when omitted. One managed container lasts for
+the host lifetime, including watch/recycling generations; request directories
+remain private children. Each worker independently leases that container before
+Ready. Ordinary filesystem/module access, SQLite, cURL downloads and database CA
+reads exclude its domain; descriptor/process filesystem aliases are also excluded.
+Request body/upload stream APIs retain their internal read access.
+
+Startup recovers at most 16 eligible abandoned containers, excluding live hosts
+and workers. It verifies persisted identity and linked ownership evidence before
+deletion, and resumes interrupted cleanup. Replacements, malformed records,
+incomplete preparation and unconfirmed external writers are retained and reported
+for diagnosis. The persistent registry lock is intentional; do not delete it to
+force recovery. Normal shutdown retains ownership through worker reaping and
+Tokio blocking-I/O teardown before cleanup. Ownership synchronization occurs at
+host/worker startup and cleanup, rather than per request; filesystem exclusions
+also add path-resolution/registration cost.
+
+Windows and hosts with configured native libraries retain ordinary cleanup and
+may leave private spools after a forced host kill. Script-selected `Temp` parents
+and upload staging beside application-selected destinations remain separate:
+their leftovers are not recovered by this container protocol. Recovery assumes
+trusted directory trees and reliable local locks/hard links; it is not an OS
+sandbox or a universal power-loss guarantee. See the
+[ownership design](architecture.md#native-resource-ownership) for its boundaries.
 
 | Serve option | Default | Accepted range / behavior |
 | --- | --- | --- |
-| `--upload-temp-dir` | Private temporary directory | Dedicated existing private directory or a new directory with an existing parent; final symlinks are rejected. Unix requires no group/other permissions. On Windows, restrict access with directory ACLs. |
+| `--upload-temp-dir` | System temporary storage | Dedicated private storage parent, existing or new with an existing parent; final symlinks are rejected. Unix requires no group/other permissions. Managed hosts retain the recovery domain and lock here across restarts. On Windows, restrict access with directory ACLs. |
 | `--upload-max-file-bytes` | `8388608` | 0–67108864 per file. |
 | `--upload-max-files` | `16` | 0–128, including empty browser selections. |
 | `--upload-max-fields` | `128` | 0–1024 text fields; duplicates count individually. |
@@ -890,7 +917,8 @@ whole-body reads under value limits. JSON and URL-encoded forms retain their
 existing parsing semantics. All nonempty bodies now share the configured
 `--upload-max-disk-bytes` ceiling, not only multipart forms; empty requests do not
 create a spool. Normal completion/worker termination closes input readers before
-removing storage. Abrupt supervisor/OS termination still needs private-temp cleanup.
+removing storage. Eligible Unix CLI spools use the container recovery described above;
+other host/platform storage still needs private-temp cleanup after a forced kill.
 
 Multipart `UploadedFile::stream()` permits content inspection before `moveTo()`.
 It reveals no path and needs no ambient filesystem-read grant. Application code

@@ -539,11 +539,11 @@ fn new_handle(
 pub(crate) fn register(
     runtime: &mut Runtime,
     config: StreamConfig,
-    policy: FilesystemPolicy,
+    policy: crate::filesystem::PreparedFilesystemPolicy,
     http_config: HttpConfig,
 ) -> NativeResult<()> {
     config.validate()?;
-    let policy = policy.prepare()?;
+    let policy = policy.into_policy();
     let owner = runtime.native_identity();
     let count = Rc::new(Cell::new(0));
     REGISTRATIONS.with(|items| {

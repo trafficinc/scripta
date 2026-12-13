@@ -57,6 +57,219 @@ impl UploadConfig {
         Ok(())
     }
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct StorageDescriptor {
+    pub registry: PathBuf,
+    pub generation: String,
+}
+
+fn storage_operation<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    storage_retry(&mut operation, false)
+}
+fn storage_retry<T>(
+    mut operation: impl FnMut() -> io::Result<T>,
+    initializing: bool,
+) -> io::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match operation() {
+            Err(error)
+                if (error.kind() == io::ErrorKind::WouldBlock
+                    || (initializing
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                        )))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Independent worker authority for a managed upload container. Joining never
+/// grants ordinary script filesystem access to the recovery domain.
+#[derive(Debug)]
+pub struct WorkerStorage {
+    _lease: scr_stdlib::filesystem::temporary_recovery::WorkerLease,
+    filesystem: scr_stdlib::FilesystemPolicy,
+}
+impl WorkerStorage {
+    pub fn join(registry: &Path, generation: &str, upload_root: &Path) -> io::Result<Self> {
+        use scr_stdlib::filesystem::temporary_recovery::Registry;
+        let registry_handle = storage_operation(|| Registry::open_for_current_user(registry))?;
+        let lease = storage_operation(|| registry_handle.join_worker(generation))?
+            .ok_or_else(|| io::Error::other("upload storage is unavailable"))?;
+        if std::fs::canonicalize(upload_root)? != lease.path() {
+            return Err(io::Error::other(
+                "upload storage does not match worker lease",
+            ));
+        }
+        let mut denied_roots = vec![std::fs::canonicalize(registry)?];
+        // Descriptor aliases can otherwise reopen a retained lease or IPC pipe.
+        // Process filesystems also expose descriptor and process-memory access.
+        for root in [Path::new("/dev/fd"), Path::new("/proc")] {
+            if root.is_dir() {
+                denied_roots.push(root.to_owned());
+            }
+        }
+        Ok(Self {
+            _lease: lease,
+            filesystem: scr_stdlib::FilesystemPolicy {
+                denied_roots,
+                ..Default::default()
+            }
+            .prepare()
+            .map_err(io::Error::other)?,
+        })
+    }
+    pub(crate) fn filesystem(&self) -> scr_stdlib::FilesystemPolicy {
+        self.filesystem.clone()
+    }
+    pub(crate) fn check_root(&self, root: &Path) -> io::Result<()> {
+        if std::fs::canonicalize(root)? != self._lease.path() {
+            return Err(io::Error::other(
+                "worker upload root does not match its lease",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One generation per host lifetime, shared by all request directories and watch
+/// generations. There are no per-request ownership-record or sync writes.
+pub(crate) struct ManagedUploads {
+    registry: scr_stdlib::filesystem::temporary_recovery::Registry,
+    owner: Option<scr_stdlib::filesystem::temporary_recovery::Owner>,
+    pub descriptor: StorageDescriptor,
+    pub path: PathBuf,
+}
+impl ManagedUploads {
+    pub fn create(parent: &Path, observer: &crate::observe::Observer) -> io::Result<Self> {
+        Self::create_with(parent, observer, |_| Ok(()))
+    }
+    fn create_with(
+        parent: &Path,
+        observer: &crate::observe::Observer,
+        mut checkpoint: impl FnMut(&str) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        use scr_stdlib::filesystem::temporary_recovery::{Registry, State};
+        // Another creator can publish the private directory before its lock/header.
+        // Wait for completion, never initialize or repair an existing domain.
+        let registry = storage_retry(
+            || Registry::open_or_create_for_current_user(parent, "web-uploads"),
+            true,
+        )
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("open upload recovery registry: {error}"),
+            )
+        })?;
+        let mut recovered = 0;
+        let mut retained = 0;
+        for generation in storage_operation(|| registry.generations()).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("list upload recovery records: {error}"),
+            )
+        })? {
+            if observer.stopping() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "server stopping",
+                ));
+            }
+            if recovered == 16 {
+                break;
+            }
+            let outcome = match registry.try_claim(&generation) {
+                Ok(None) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(_) => false,
+                Ok(Some(mut claim)) => {
+                    let eligible = matches!(
+                        claim.state(),
+                        State::Ready | State::CleanupEligible | State::Cleaning
+                    );
+                    eligible
+                        && (|| {
+                            claim.begin_managed_recovery()?;
+                            checkpoint("cleaning")?;
+                            claim.cleanup_managed_directory()?;
+                            checkpoint("cleaned")?;
+                            claim.retire()
+                        })()
+                        .is_ok()
+                }
+            };
+            if outcome {
+                recovered += 1;
+            } else {
+                retained += 1;
+                if retained <= 8 {
+                    observer.event(
+                        "upload_storage_retained",
+                        None,
+                        serde_json::json!({"generation":generation}),
+                        "upload storage retained for diagnosis",
+                    );
+                }
+            }
+        }
+        observer.event(
+            "upload_storage_recovery",
+            None,
+            serde_json::json!({"recovered":recovered,"retained":retained}),
+            "upload storage recovery checked",
+        );
+        let mut owner = storage_operation(|| registry.reserve()).map_err(|error| {
+            io::Error::new(error.kind(), format!("reserve upload storage: {error}"))
+        })?;
+        let path = owner.create_managed_directory()?;
+        let descriptor = StorageDescriptor {
+            registry: path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| io::Error::other("invalid upload storage location"))?
+                .to_owned(),
+            generation: owner.generation().to_owned(),
+        };
+        Ok(Self {
+            registry,
+            owner: Some(owner),
+            descriptor,
+            path,
+        })
+    }
+    pub fn close(mut self) -> io::Result<()> {
+        if let Some(owner) = &mut self.owner {
+            storage_operation(|| owner.confirm_shutdown())?;
+        }
+        self.owner.take();
+        storage_operation(|| {
+            if let Some(mut claim) = self.registry.try_claim(&self.descriptor.generation)? {
+                claim.begin_managed_recovery()?;
+                claim.cleanup_managed_directory()?;
+                claim.retire()
+            } else if !self
+                .registry
+                .generations()?
+                .contains(&self.descriptor.generation)
+            {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "upload storage is still leased",
+                ))
+            }
+        })
+    }
+}
 pub(crate) struct Budget {
     observer: Option<Arc<crate::observe::Observer>>,
     used: AtomicUsize,
@@ -636,6 +849,239 @@ impl WirePath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    fn recovery_observer() -> Arc<crate::observe::Observer> {
+        crate::observe::Observer::new(crate::LogFormat::Json, 1, Arc::new(AtomicBool::new(false)))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_storage_excludes_each_worker_and_refuses_wrong_roots() {
+        let parent = tempfile::tempdir().unwrap();
+        let storage = ManagedUploads::create(parent.path(), &recovery_observer()).unwrap();
+        let descriptor = storage.descriptor.clone();
+        assert!(
+            storage
+                .registry
+                .try_claim(&descriptor.generation)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            WorkerStorage::join(&descriptor.registry, &descriptor.generation, parent.path())
+                .is_err()
+        );
+        let first =
+            WorkerStorage::join(&descriptor.registry, &descriptor.generation, &storage.path)
+                .unwrap();
+        let second =
+            WorkerStorage::join(&descriptor.registry, &descriptor.generation, &storage.path)
+                .unwrap();
+        let registry = storage.registry.clone();
+        drop(storage);
+        assert!(
+            registry
+                .try_claim(&descriptor.generation)
+                .unwrap()
+                .is_none()
+        );
+        drop(first);
+        assert!(
+            registry
+                .try_claim(&descriptor.generation)
+                .unwrap()
+                .is_none()
+        );
+        drop(second);
+        assert!(
+            registry
+                .try_claim(&descriptor.generation)
+                .unwrap()
+                .is_some()
+        );
+        let next = ManagedUploads::create(parent.path(), &recovery_observer()).unwrap();
+        assert!(!descriptor.registry.join(&descriptor.generation).exists());
+        next.close().unwrap();
+        assert!(registry.generations().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_domain_initialization_waits_without_repairing_unknown_domains() {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let probe = tempfile::tempdir().unwrap();
+        let reference = ManagedUploads::create(probe.path(), &recovery_observer()).unwrap();
+        let name = reference
+            .descriptor
+            .registry
+            .file_name()
+            .unwrap()
+            .to_owned();
+        reference.close().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let domain = parent.path().join(&name);
+        std::fs::create_dir(&domain).unwrap();
+        std::fs::set_permissions(&domain, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = domain.join("registry.lock");
+        let published = lock.clone();
+        let publisher = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(published)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            file.lock().unwrap();
+            file.write_all(b"SCRIPTA-TEMPORARY-REGISTRY-1\n").unwrap();
+            file.sync_all().unwrap();
+        });
+        let result = ManagedUploads::create(parent.path(), &recovery_observer());
+        publisher.join().unwrap();
+        result.unwrap().close().unwrap();
+        assert_eq!(
+            std::fs::read(&lock).unwrap(),
+            b"SCRIPTA-TEMPORARY-REGISTRY-1\n"
+        );
+        std::fs::write(&lock, b"unknown version").unwrap();
+        assert!(ManagedUploads::create(parent.path(), &recovery_observer()).is_err());
+        assert_eq!(std::fs::read(&lock).unwrap(), b"unknown version");
+        assert_eq!(std::fs::read_dir(domain).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_recovery_retains_replacements_and_unconfirmed_writers() {
+        let parent = tempfile::tempdir().unwrap();
+        let observer = recovery_observer();
+        let mut exposed = ManagedUploads::create(parent.path(), &observer).unwrap();
+        exposed.owner.as_mut().unwrap().expose_writers().unwrap();
+        let exposed_path = exposed.path.clone();
+        std::fs::write(exposed_path.join("keep"), b"writer").unwrap();
+        drop(exposed);
+        let changed = ManagedUploads::create(parent.path(), &observer).unwrap();
+        let changed_path = changed.path.clone();
+        std::fs::rename(&changed_path, parent.path().join("original")).unwrap();
+        std::fs::create_dir(&changed_path).unwrap();
+        std::fs::write(changed_path.join("keep"), b"replacement").unwrap();
+        drop(changed);
+        let malformed = ManagedUploads::create(parent.path(), &observer).unwrap();
+        let record = malformed
+            .descriptor
+            .registry
+            .join(&malformed.descriptor.generation)
+            .join("record");
+        drop(malformed);
+        std::fs::write(&record, b"{").unwrap();
+        let next = ManagedUploads::create(parent.path(), &observer).unwrap();
+        assert_eq!(std::fs::read(exposed_path.join("keep")).unwrap(), b"writer");
+        assert_eq!(
+            std::fs::read(changed_path.join("keep")).unwrap(),
+            b"replacement"
+        );
+        assert!(parent.path().join("original/.scripta-owner").exists());
+        assert_eq!(std::fs::read(record).unwrap(), b"{");
+        next.close().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_startup_recovers_at_most_sixteen_generations() {
+        use scr_stdlib::filesystem::temporary_recovery::Registry;
+        let parent = tempfile::tempdir().unwrap();
+        let registry =
+            Registry::open_or_create_for_current_user(parent.path(), "web-uploads").unwrap();
+        for _ in 0..17 {
+            let mut owner = registry.reserve().unwrap();
+            owner.create_managed_directory().unwrap();
+        }
+        let current = ManagedUploads::create(parent.path(), &recovery_observer()).unwrap();
+        assert_eq!(registry.generations().unwrap().len(), 2);
+        current.close().unwrap();
+        assert_eq!(registry.generations().unwrap().len(), 1);
+        ManagedUploads::create(parent.path(), &recovery_observer())
+            .unwrap()
+            .close()
+            .unwrap();
+        assert!(registry.generations().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_recovery_child() {
+        let Some(parent) = std::env::var_os("SCRIPTA_WEB_RECOVERY_TEST_PARENT") else {
+            return;
+        };
+        let step = std::env::var("SCRIPTA_WEB_RECOVERY_TEST_STEP").unwrap();
+        let parent = PathBuf::from(parent);
+        let _ = ManagedUploads::create_with(&parent, &recovery_observer(), |at| {
+            if at == step {
+                std::fs::write(parent.join("checkpoint"), at).unwrap();
+                let mut input = std::io::stdin();
+                std::io::Read::read_exact(&mut input, &mut [0]).unwrap();
+                panic!("forced-kill fixture resumed");
+            }
+            Ok(())
+        })
+        .unwrap();
+        panic!("recovery checkpoint missed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn killed_recovery_replays_cleaning_and_completed_payload_deletion() {
+        use std::os::unix::process::ExitStatusExt;
+        for step in ["cleaning", "cleaned"] {
+            let parent = tempfile::tempdir().unwrap();
+            let storage = ManagedUploads::create(parent.path(), &recovery_observer()).unwrap();
+            let generation_path = storage
+                .descriptor
+                .registry
+                .join(&storage.descriptor.generation);
+            std::fs::create_dir(storage.path.join("request-fixture")).unwrap();
+            std::fs::write(storage.path.join("request-fixture/body"), b"owned").unwrap();
+            std::fs::write(parent.path().join("unrelated"), b"keep").unwrap();
+            drop(storage);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "uploads::tests::managed_recovery_child",
+                    "--nocapture",
+                ])
+                .env("SCRIPTA_WEB_RECOVERY_TEST_PARENT", parent.path())
+                .env("SCRIPTA_WEB_RECOVERY_TEST_STEP", step)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !parent.path().join("checkpoint").exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "recovery fixture exited early"
+                );
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("recovery checkpoint timed out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            child.kill().unwrap();
+            assert_eq!(child.wait().unwrap().signal(), Some(9));
+            assert_eq!(generation_path.join("payload").exists(), step == "cleaning");
+            let next = ManagedUploads::create(parent.path(), &recovery_observer()).unwrap();
+            assert!(!generation_path.exists());
+            assert_eq!(
+                std::fs::read(parent.path().join("unrelated")).unwrap(),
+                b"keep"
+            );
+            next.close().unwrap();
+        }
+    }
     fn temporaries(budget: Arc<Budget>) -> Temporaries {
         let observer = crate::observe::Observer::new(
             crate::observe::LogFormat::Text,

@@ -316,9 +316,9 @@ fn options(value: Option<&Value>, config: &HttpConfig) -> NativeResult<Options> 
 pub(crate) fn register(
     runtime: &mut Runtime,
     config: HttpConfig,
-    policy: FilesystemPolicy,
+    policy: crate::filesystem::PreparedFilesystemPolicy,
 ) -> NativeResult<()> {
-    let policy = policy.prepare()?;
+    let policy = policy.into_policy();
     if config.timeout.is_zero()
         || Instant::now().checked_add(config.timeout).is_none()
         || config.max_response_bytes > i64::MAX as u64

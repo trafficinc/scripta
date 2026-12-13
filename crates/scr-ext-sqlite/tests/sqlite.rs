@@ -1,4 +1,4 @@
-use scr_ext_sqlite::{SqliteOptions, register, register_with_options};
+use scr_ext_sqlite::{SqliteOptions, SqliteRegistration, register, register_with_options};
 use scr_runtime::{ContextOptions, Runtime, RuntimeError, RuntimeOptions, Value};
 use std::{
     path::Path,
@@ -28,6 +28,134 @@ fn run(rt: &mut Runtime, source: &str) -> Result<String, RuntimeError> {
 fn fails(rt: &mut Runtime, source: &str, kind: &str) {
     let e = run(rt, source).unwrap_err();
     assert!(e.message.starts_with(&format!("{kind}:")), "{source}: {e}");
+}
+
+#[test]
+fn denied_roots_override_allowed_roots_without_touching_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::write(private.join("control"), b"original").unwrap();
+    for roots in [None, Some(vec![dir.path().to_owned()])] {
+        let mut rt = Runtime::with_options(RuntimeOptions {
+            context: ContextOptions {
+                working_directory: dir.path().to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        register_with_options(
+            &mut rt,
+            SqliteOptions {
+                roots,
+                denied_roots: vec![private.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for source in [
+            "Sqlite::open('private/control');",
+            "Sqlite::open('private/control',true);",
+            "Sqlite::open('private/new.db');",
+        ] {
+            fails(&mut rt, source, "PermissionError");
+        }
+        #[cfg(unix)]
+        {
+            if !dir.path().join("alias").exists() {
+                std::os::unix::fs::symlink("private", dir.path().join("alias")).unwrap();
+            }
+            fails(&mut rt, "Sqlite::open('alias/new.db');", "PermissionError");
+        }
+        run(&mut rt, "$db=Sqlite::open('private-sibling.db');Sqlite::close($db);$memory=Sqlite::open(':memory:');Sqlite::close($memory);").unwrap();
+        assert_eq!(std::fs::read(private.join("control")).unwrap(), b"original");
+        assert!(!private.join("new.db").exists());
+    }
+}
+
+#[test]
+fn reusable_settings_keep_connections_quotas_and_permissions_runtime_owned() {
+    let dir = tempfile::tempdir().unwrap();
+    let registration = SqliteRegistration::new(SqliteOptions {
+        max_connections: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut first = Runtime::new();
+    registration.register(&mut first).unwrap();
+    run(&mut first, "$db=Sqlite::open(':memory:');").unwrap();
+    fails(&mut first, "Sqlite::open(':memory:');", "SqliteLimitError");
+    let mut context = ContextOptions {
+        working_directory: dir.path().into(),
+        ..Default::default()
+    };
+    context.permissions.allowed.remove("filesystem.write");
+    let mut second = Runtime::with_options(RuntimeOptions {
+        context,
+        ..Default::default()
+    });
+    registration.register(&mut second).unwrap();
+    fails(&mut second, "Sqlite::open('denied.db');", "PermissionError");
+    assert!(!dir.path().join("denied.db").exists());
+    run(&mut second, "$db=Sqlite::open(':memory:');").unwrap();
+    second
+        .set_global("foreign", first.get_global("db").unwrap().clone())
+        .unwrap();
+    fails(&mut second, "Sqlite::close($foreign);", "TypeError");
+    drop(first);
+    run(
+        &mut second,
+        "$value=Sqlite::query($db,'SELECT 7 AS n')[0]['n'];",
+    )
+    .unwrap();
+    assert_eq!(second.get_global("value"), Some(&Value::Int(7)));
+}
+
+#[test]
+#[cfg(unix)]
+fn reusable_settings_resolve_each_open_after_alias_changes() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let public = dir.path().join("public");
+    let private = dir.path().join("private");
+    std::fs::create_dir(&public).unwrap();
+    std::fs::create_dir(&private).unwrap();
+    let registration = SqliteRegistration::new(SqliteOptions {
+        roots: Some(vec![dir.path().into()]),
+        denied_roots: vec![private.clone()],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        SqliteRegistration::new(SqliteOptions {
+            denied_roots: vec![dir.path().join("missing")],
+            ..Default::default()
+        })
+        .is_err()
+    );
+    let alias = dir.path().join("alias");
+    symlink("public", &alias).unwrap();
+    for _ in 0..2 {
+        let mut rt = Runtime::with_options(RuntimeOptions {
+            context: ContextOptions {
+                working_directory: dir.path().into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        registration.register(&mut rt).unwrap();
+        run(&mut rt, "Sqlite::close(Sqlite::open('alias/ok.db'));").unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        symlink("private", &alias).unwrap();
+        fails(
+            &mut rt,
+            "Sqlite::open('alias/secret.db');",
+            "PermissionError",
+        );
+        assert!(!private.join("secret.db").exists());
+        std::fs::remove_file(&alias).unwrap();
+        symlink("public", &alias).unwrap();
+    }
 }
 fn memory() -> Runtime {
     let mut rt = runtime(Path::new("."));

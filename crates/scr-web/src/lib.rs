@@ -10,5 +10,5 @@ mod uploads;
 mod worker;
 pub use observe::LogFormat;
 pub use server::{Config, serve};
-pub use uploads::UploadConfig;
-pub use worker::{run_worker, run_worker_with_temporary_allocator};
+pub use uploads::{UploadConfig, WorkerStorage};
+pub use worker::{run_worker, run_worker_with_storage, run_worker_with_temporary_allocator};

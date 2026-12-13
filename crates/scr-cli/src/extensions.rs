@@ -52,11 +52,60 @@ pub fn compiled() -> Vec<ExtensionInfo<'static>> {
 /// Hosts needing custom destination/filesystem policies should compose descriptors
 /// directly through scr_db rather than registering this default composition twice.
 pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
-    #[cfg(feature = "curl")]
-    scr_ext_curl::register(runtime)?;
+    register_with_filesystem_policy(runtime, scr_stdlib::FilesystemPolicy::default())
+}
+
+pub(crate) fn register_with_filesystem_policy(
+    runtime: &mut Runtime,
+    filesystem: scr_stdlib::FilesystemPolicy,
+) -> NativeResult<()> {
+    Registration::new(filesystem)?.register(runtime)
+}
+
+pub(crate) struct Registration {
+    filesystem: scr_stdlib::FilesystemPolicy,
     #[cfg(feature = "sqlite")]
-    scr_ext_sqlite::register(runtime)?;
-    scr_db::register(runtime, database_drivers())
+    sqlite: scr_ext_sqlite::SqliteRegistration,
+}
+impl Registration {
+    pub(crate) fn new(filesystem: scr_stdlib::FilesystemPolicy) -> NativeResult<Self> {
+        Ok(Self {
+            #[cfg(feature = "sqlite")]
+            sqlite: scr_ext_sqlite::SqliteRegistration::new(scr_ext_sqlite::SqliteOptions {
+                roots: filesystem.roots.clone(),
+                denied_roots: filesystem.denied_roots.clone(),
+                ..Default::default()
+            })?,
+            filesystem,
+        })
+    }
+    pub(crate) fn register(&self, runtime: &mut Runtime) -> NativeResult<()> {
+        #[cfg(feature = "curl")]
+        scr_ext_curl::register_with_batch_config(
+            runtime,
+            Default::default(),
+            scr_ext_curl::BatchConfig {
+                filesystem: self.filesystem.clone(),
+                ..Default::default()
+            },
+        )?;
+        #[cfg(feature = "sqlite")]
+        self.sqlite.register(runtime)?;
+        let drivers = vec![
+            #[cfg(feature = "mysql")]
+            scr_ext_mysql::driver_with_options(scr_ext_mysql::MysqlOptions {
+                filesystem: self.filesystem.clone(),
+                ..Default::default()
+            })?,
+            #[cfg(feature = "postgres")]
+            scr_ext_postgres::driver_with_options(scr_ext_postgres::PostgresOptions {
+                filesystem: self.filesystem.clone(),
+                ..Default::default()
+            })?,
+        ];
+        let _ = &self.filesystem;
+        scr_db::register(runtime, drivers)
+    }
 }
 
 /// Borrow configured discovery metadata without leaking strings or loading code.

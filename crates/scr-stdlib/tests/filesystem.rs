@@ -167,6 +167,140 @@ fn denied_roots_must_be_existing_absolute_directories() {
 }
 
 #[test]
+fn direct_file_and_mail_registrars_still_validate_unprepared_policies() {
+    let temp = Temp::new();
+    let invalid = FilesystemPolicy {
+        denied_roots: vec![PathBuf::from("relative")],
+        ..Default::default()
+    };
+    assert!(scr_stdlib::filesystem::register(&mut Runtime::new(), invalid.clone()).is_err());
+    assert!(
+        scr_stdlib::mail::register(
+            &mut Runtime::new(),
+            Default::default(),
+            invalid,
+            Default::default()
+        )
+        .is_err()
+    );
+    std::fs::create_dir(temp.0.join("private")).unwrap();
+    std::fs::write(temp.0.join("private/control"), b"keep").unwrap();
+    let mut runtime = Runtime::with_options(RuntimeOptions {
+        context: ContextOptions {
+            working_directory: temp.0.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    scr_stdlib::filesystem::register(
+        &mut runtime,
+        FilesystemPolicy {
+            denied_roots: vec![temp.0.join("private")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    error(
+        &mut runtime,
+        "File::write('private/control','bad');",
+        "PermissionError",
+    );
+    run(&mut runtime, "File::write('sibling','ok');").unwrap();
+    assert_eq!(
+        std::fs::read(temp.0.join("private/control")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(std::fs::read(temp.0.join("sibling")).unwrap(), b"ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn reusable_registration_rechecks_aliases_and_keeps_runtime_authority_separate() {
+    use std::os::unix::fs::symlink;
+    let temp = Temp::new();
+    fs::create_dir(temp.0.join("private")).unwrap();
+    fs::write(temp.0.join("private/control"), b"private").unwrap();
+    fs::create_dir(temp.0.join("public")).unwrap();
+    fs::write(temp.0.join("public/control"), b"public").unwrap();
+    symlink("public", temp.0.join("alias")).unwrap();
+    let registration = scr_stdlib::StdlibRegistration::new(scr_stdlib::StdlibOptions {
+        filesystem: FilesystemPolicy {
+            denied_roots: vec![temp.0.join("private")],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let options = RuntimeOptions {
+        context: ContextOptions {
+            working_directory: temp.0.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut first = Runtime::with_options(options.clone());
+    registration
+        .register_with_temporary_allocator(&mut first, None)
+        .unwrap();
+    run(
+        &mut first,
+        "$text=File::read('alias/control');$stream=Stream::open('public/control');",
+    )
+    .unwrap();
+    assert_eq!(string(&first, "text"), "public");
+    fs::remove_file(temp.0.join("alias")).unwrap();
+    symlink("private", temp.0.join("alias")).unwrap();
+    error(
+        &mut first,
+        "File::read('alias/control');",
+        "PermissionError",
+    );
+    let mut second = Runtime::with_options(options.clone());
+    registration
+        .register_with_temporary_allocator(&mut second, None)
+        .unwrap();
+    error(
+        &mut second,
+        "File::read('alias/control');",
+        "PermissionError",
+    );
+    second
+        .set_global("foreign", first.get_global("stream").unwrap().clone())
+        .unwrap();
+    assert!(run(&mut second, "Stream::read($foreign,1);").is_err());
+    run(&mut first, "Stream::close($stream);").unwrap();
+    let mut denied_options = options;
+    denied_options
+        .context
+        .permissions
+        .allowed
+        .remove("filesystem.read");
+    let mut denied = Runtime::with_options(denied_options);
+    registration
+        .register_with_temporary_allocator(&mut denied, None)
+        .unwrap();
+    error(
+        &mut denied,
+        "File::read('public/control');",
+        "PermissionError",
+    );
+    fs::remove_file(temp.0.join("alias")).unwrap();
+    symlink("public", temp.0.join("alias")).unwrap();
+    run(&mut second, "$text=File::read('alias/control');").unwrap();
+    assert_eq!(string(&second, "text"), "public");
+    assert!(
+        scr_stdlib::StdlibRegistration::new(scr_stdlib::StdlibOptions {
+            filesystem: FilesystemPolicy {
+                denied_roots: vec![PathBuf::from("relative")],
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn file_roundtrip_overwrite_append_metadata_copy_move_and_delete() {
     let temp = Temp::new();
     let mut runtime = temp.runtime();

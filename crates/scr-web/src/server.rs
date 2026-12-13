@@ -60,6 +60,10 @@ pub struct Config {
     pub header_timeout: Duration,
     pub drain_timeout: Duration,
     pub uploads: crate::UploadConfig,
+    /// Opt into managed Unix upload storage. The executable must join the supplied
+    /// worker storage and register its filesystem policy before Ready.
+    pub recover_uploads: bool,
+    upload_storage: Option<uploads::StorageDescriptor>,
     pub sessions: scr_stdlib::web::session::Config,
     pub mail: scr_stdlib::mail::MailConfig,
     pub native_extensions: Vec<scr_extension_host::ResolvedExtension>,
@@ -92,6 +96,8 @@ impl Config {
             header_timeout: Duration::from_secs(10),
             drain_timeout: Duration::from_secs(11),
             uploads: crate::UploadConfig::default(),
+            recover_uploads: false,
+            upload_storage: None,
             sessions: scr_stdlib::web::session::Config::new(PathBuf::new()),
             mail: Default::default(),
             native_extensions: Vec::new(),
@@ -125,6 +131,11 @@ impl Config {
         }
         crate::dev::validate(self)?;
         self.uploads.validate()?;
+        if self.recover_uploads && (!cfg!(unix) || !self.native_extensions.is_empty()) {
+            return Err(io::Error::other(
+                "managed uploads require Unix workers without configured native libraries",
+            ));
+        }
         self.sessions
             .validate()
             .map_err(|_| io::Error::other("invalid session host limits"))?;
@@ -277,6 +288,12 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(storage) = &config.upload_storage {
+            command
+                .arg("--upload-recovery")
+                .arg(&storage.registry)
+                .arg(&storage.generation);
+        }
         if let Some(generation) = &config.generation {
             command.arg(generation.root());
         }
@@ -919,15 +936,44 @@ async fn handle(
 /// interval, after which remaining child processes are killed by their owners.
 pub fn serve(config: Config, shutdown: Arc<AtomicBool>) -> Result<(), Box<dyn std::error::Error>> {
     config.validate()?;
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(run(config, shutdown))
+    let mut host = HostRuntime {
+        runtime: Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?,
+        ),
+        storage: None,
+    };
+    let result = host
+        .runtime
+        .as_ref()
+        .unwrap()
+        .block_on(run(config, shutdown, &mut host.storage));
+    // Cancelled tokio::fs operations may still be running on blocking threads.
+    // Retain ownership until runtime teardown joins those threads. Worker leases
+    // additionally exclude children still exiting after an early host error.
+    drop(host.runtime.take());
+    if let Some(storage) = host.storage.take() {
+        let cleanup = storage.close();
+        if result.is_ok() {
+            cleanup?;
+        } else if cleanup.is_err() {
+            eprintln!("web upload storage retained after server failure");
+        }
+    }
+    result
+}
+struct HostRuntime {
+    // Field order also preserves authority on unwind: stop blocking/async work
+    // before releasing the storage owner, without attempting cleanup in Drop.
+    runtime: Option<tokio::runtime::Runtime>,
+    storage: Option<uploads::ManagedUploads>,
 }
 async fn run(
     mut config: Config,
     shutdown: Arc<AtomicBool>,
+    storage: &mut Option<uploads::ManagedUploads>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let observer = Observer::new(config.log_format, config.queue, shutdown.clone());
     observer
@@ -952,6 +998,31 @@ async fn run(
         config.sessions.directory = directory.path().into();
     }
     config.sessions.prepare()?;
+    *storage = if config.recover_uploads {
+        let parent = if config.uploads.directory.as_os_str().is_empty() {
+            std::fs::canonicalize(std::env::temp_dir())?
+        } else {
+            if !config.uploads.directory.exists() {
+                let builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                let builder = {
+                    use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = builder;
+                    builder.mode(0o700);
+                    builder
+                };
+                builder.create(&config.uploads.directory)?;
+            }
+            validate_directory(&config.uploads.directory, "upload", false)?;
+            std::fs::canonicalize(&config.uploads.directory)?
+        };
+        let storage = uploads::ManagedUploads::create(&parent, &observer)?;
+        config.uploads.directory = storage.path.clone();
+        config.upload_storage = Some(storage.descriptor.clone());
+        Some(storage)
+    } else {
+        None
+    };
     let temporary_uploads = if config.uploads.directory.as_os_str().is_empty() {
         let directory = tempfile::Builder::new()
             .prefix("scripta-uploads-")
@@ -1293,6 +1364,68 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unwinding_keeps_storage_owned_until_blocking_work_has_stopped() {
+        struct Notify(std::sync::mpsc::Sender<()>);
+        impl Drop for Notify {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let observer = Observer::new(crate::LogFormat::Json, 1, Arc::new(AtomicBool::new(false)));
+        let storage = uploads::ManagedUploads::create(parent.path(), &observer).unwrap();
+        let descriptor = storage.descriptor.clone();
+        let registry = scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(
+            &descriptor.registry,
+        )
+        .unwrap();
+        let probe = Arc::new(AtomicBool::new(false));
+        let observed = probe.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let host = HostRuntime {
+                runtime: Some(
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(1)
+                        .enable_all()
+                        .build()
+                        .unwrap(),
+                ),
+                storage: Some(storage),
+            };
+            let runtime = host.runtime.as_ref().unwrap();
+            let (started, wait_started) = std::sync::mpsc::sync_channel(0);
+            let (cancelled, wait_cancelled) = std::sync::mpsc::channel();
+            runtime.spawn(async move {
+                let _notify = Notify(cancelled);
+                started.send(()).unwrap();
+                std::future::pending::<()>().await;
+            });
+            wait_started.recv().unwrap();
+            runtime.spawn_blocking(move || {
+                wait_cancelled.recv().unwrap();
+                observed.store(
+                    registry
+                        .try_claim(&descriptor.generation)
+                        .unwrap()
+                        .is_none(),
+                    Ordering::Release,
+                );
+            });
+            panic!("fixture host failure");
+        }));
+        assert!(outcome.is_err());
+        assert!(
+            probe.load(Ordering::Acquire),
+            "blocking work lost owner authority during unwind"
+        );
+        uploads::ManagedUploads::create(parent.path(), &observer)
+            .unwrap()
+            .close()
+            .unwrap();
+    }
 
     #[test]
     fn replacement_backoff_caps_and_resets_without_overflow() {

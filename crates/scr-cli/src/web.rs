@@ -11,33 +11,65 @@ use std::{
     time::Duration,
 };
 
+struct Registration {
+    stdlib: scr_stdlib::StdlibRegistration,
+    extensions: crate::extensions::Registration,
+}
+
 fn register(
     runtime: &mut scr_runtime::Runtime,
     mail: scr_stdlib::mail::MailConfig,
     configured: std::sync::Arc<Vec<scr_extension_host::ResolvedExtension>>,
     loaded: &scr_extension_host::LoadedExtensions,
     temporary_allocator: Option<scr_stdlib::filesystem::TemporaryAllocator>,
+    filesystem: scr_stdlib::FilesystemPolicy,
+    registration: &std::cell::OnceCell<Registration>,
 ) -> scr_runtime::NativeResult<()> {
     runtime.set_module_resolver(move |base, name| {
         crate::packages::resolve_configured(base, name, &None, &configured)
     });
-    scr_stdlib::register_with_temporary_allocator(
-        runtime,
-        scr_stdlib::StdlibOptions {
+    if registration.get().is_none() {
+        let prepared = scr_stdlib::StdlibRegistration::new(scr_stdlib::StdlibOptions {
             mail,
+            filesystem: filesystem.clone(),
             ..Default::default()
-        },
-        temporary_allocator,
-    )?;
-    crate::extensions::register(runtime)?;
+        })?;
+        let extensions = crate::extensions::Registration::new(filesystem)?;
+        let _ = registration.set(Registration {
+            stdlib: prepared,
+            extensions,
+        });
+    }
+    let prepared = registration.get().expect("worker registration initialized");
+    prepared
+        .stdlib
+        .register_with_temporary_allocator(runtime, temporary_allocator)?;
+    prepared.extensions.register(runtime)?;
     loaded.register(runtime)?;
     Ok(())
 }
 pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        if !matches!(arguments.len(), 10 | 11) {
+        let managed = arguments
+            .get(10)
+            .is_some_and(|argument| argument == "--upload-recovery");
+        if if managed {
+            !matches!(arguments.len(), 13 | 14)
+        } else {
+            !matches!(arguments.len(), 10 | 11)
+        } {
             return Err("invalid internal worker arguments".into());
         }
+        let storage = if managed {
+            Some(scr_web::WorkerStorage::join(
+                std::path::Path::new(&arguments[11]),
+                arguments[12].to_str().ok_or("invalid upload generation")?,
+                std::path::Path::new(&arguments[7]),
+            )?)
+        } else {
+            None
+        };
+        let watch_index = if managed { 13 } else { 10 };
         let output = arguments[1]
             .to_str()
             .ok_or("invalid output limit")?
@@ -62,16 +94,21 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
             .ok_or("invalid session secure flag")?
             .parse()?;
         let native = crate::global_config::snapshot(std::path::Path::new(&arguments[9]))?;
+        if managed && !native.extensions.is_empty() {
+            return Err("managed uploads cannot admit native libraries".into());
+        }
         crate::extensions::validate_configured(&native.extensions)?;
         let configured = std::sync::Arc::new(native.extensions);
         let loaded = scr_extension_host::LoadedExtensions::load(&configured, &None)?;
-        scr_web::run_worker_with_temporary_allocator(
+        let registration = std::cell::OnceCell::new();
+        scr_web::run_worker_with_storage(
             arguments[0].clone().into(),
             output,
             crate::entry::limits()?,
             sessions,
             arguments[7].clone().into(),
-            |runtime, temporary_allocator| {
+            storage,
+            |runtime, temporary_allocator, filesystem| {
                 let original = PathBuf::from(&arguments[8]);
                 crate::packages::preflight_configured(
                     original.parent().unwrap_or(&original),
@@ -84,8 +121,10 @@ pub(crate) fn worker(arguments: Vec<OsString>) -> ExitCode {
                     configured.clone(),
                     &loaded,
                     temporary_allocator,
+                    filesystem,
+                    &registration,
                 )?;
-                if let Some(root) = arguments.get(10) {
+                if let Some(root) = arguments.get(watch_index) {
                     let root = std::fs::canonicalize(root)?;
                     runtime.add_module_policy(move |path| {
                         let path = std::fs::canonicalize(path)?;
@@ -172,6 +211,7 @@ pub(crate) fn launch(
         let (mut config, mode) = config(arguments, &native.extensions)?;
         config.mail = native.mail;
         config.native_extensions = native.extensions;
+        config.recover_uploads = cfg!(unix) && config.native_extensions.is_empty();
         match mode {
             settings::Mode::Check => {
                 println!("Server configuration is valid");

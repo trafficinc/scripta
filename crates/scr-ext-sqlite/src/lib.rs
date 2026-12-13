@@ -41,6 +41,8 @@ const PROGRESS_INTERVAL: usize = 1000;
 #[derive(Debug, Clone)]
 pub struct SqliteOptions {
     pub roots: Option<Vec<PathBuf>>,
+    /// Host-private directories excluded even within allowed roots.
+    pub denied_roots: Vec<PathBuf>,
     pub max_connections: usize,
     pub max_rows: usize,
     pub max_result_bytes: usize,
@@ -51,6 +53,7 @@ impl Default for SqliteOptions {
     fn default() -> Self {
         Self {
             roots: None,
+            denied_roots: Vec::new(),
             max_connections: 64,
             max_rows: 10_000,
             max_result_bytes: 8 * 1024 * 1024,
@@ -160,34 +163,64 @@ pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
 }
 
 /// Register once per runtime. Hosts restricting paths should supply SQLite roots.
-pub fn register_with_options(
-    runtime: &mut Runtime,
-    mut options: SqliteOptions,
-) -> NativeResult<()> {
-    if options.max_connections == 0
-        || options.max_rows == 0
-        || options.max_result_bytes == 0
-        || options.max_steps < PROGRESS_INTERVAL
-        || options.statement_timeout.is_zero()
-    {
-        return Err(NativeError::type_error(
-            "SQLite limits must be positive; max_steps must be at least 1000",
-        ));
-    }
-    if let Some(roots) = &mut options.roots {
-        for root in roots {
+pub fn register_with_options(runtime: &mut Runtime, options: SqliteOptions) -> NativeResult<()> {
+    SqliteRegistration::new(options)?.register(runtime)
+}
+
+/// Reusable host settings. Roots resolve at construction; registrations create
+/// independent runtime-owned connections and quotas, with per-open path checks.
+#[derive(Clone)]
+pub struct SqliteRegistration {
+    options: Rc<SqliteOptions>,
+}
+impl SqliteRegistration {
+    pub fn new(mut options: SqliteOptions) -> NativeResult<Self> {
+        if options.max_connections == 0
+            || options.max_rows == 0
+            || options.max_result_bytes == 0
+            || options.max_steps < PROGRESS_INTERVAL
+            || options.statement_timeout.is_zero()
+        {
+            return Err(NativeError::type_error(
+                "SQLite limits must be positive; max_steps must be at least 1000",
+            ));
+        }
+        if let Some(roots) = &mut options.roots {
+            for root in roots {
+                if !root.is_absolute() {
+                    return Err(NativeError::type_error(
+                        "SQLite roots must be absolute directories",
+                    ));
+                }
+                *root = std::fs::canonicalize(&*root)?;
+                if !root.is_dir() {
+                    return Err(NativeError::type_error("SQLite root must be a directory"));
+                }
+            }
+        }
+        for root in &mut options.denied_roots {
             if !root.is_absolute() {
                 return Err(NativeError::type_error(
-                    "SQLite roots must be absolute directories",
+                    "SQLite denied roots must be absolute directories",
                 ));
             }
             *root = std::fs::canonicalize(&*root)?;
             if !root.is_dir() {
-                return Err(NativeError::type_error("SQLite root must be a directory"));
+                return Err(NativeError::type_error(
+                    "SQLite denied root must be a directory",
+                ));
             }
         }
+        Ok(Self {
+            options: Rc::new(options),
+        })
     }
-    let options = Rc::new(options);
+    pub fn register(&self, runtime: &mut Runtime) -> NativeResult<()> {
+        register_prepared(runtime, self.options.clone())
+    }
+}
+
+fn register_prepared(runtime: &mut Runtime, options: Rc<SqliteOptions>) -> NativeResult<()> {
     let owner = Rc::new(());
     let runtime_owner = Rc::downgrade(&runtime.native_identity());
     let open_runtime = runtime_owner.clone();
@@ -239,6 +272,16 @@ pub fn register_with_options(
                         context.permissions.require("filesystem.write")?;
                     }
                     let path = resolve_path(context, path, open_options.roots.as_deref())?;
+                    if open_options
+                        .denied_roots
+                        .iter()
+                        .any(|root| path.starts_with(root))
+                    {
+                        return Err(error(
+                            "PermissionError",
+                            "SQLite path is inside a denied filesystem root",
+                        ));
+                    }
                     let flags = if read_only {
                         OpenFlags::SQLITE_OPEN_READ_ONLY
                     } else {

@@ -50,6 +50,38 @@ pub struct StdlibOptions {
     pub mail: mail::MailConfig,
 }
 
+/// Reusable host settings with filesystem roots resolved at construction.
+/// Each registration creates fresh runtime-owned resources. Actual I/O still
+/// checks paths, permissions and cancellation; changing host settings requires
+/// constructing a new registration.
+#[derive(Clone)]
+pub struct StdlibRegistration {
+    options: StdlibOptions,
+    filesystem: filesystem::PreparedFilesystemPolicy,
+}
+impl StdlibRegistration {
+    pub fn new(mut options: StdlibOptions) -> NativeResult<Self> {
+        let filesystem =
+            filesystem::PreparedFilesystemPolicy::new(std::mem::take(&mut options.filesystem))?;
+        Ok(Self {
+            options,
+            filesystem,
+        })
+    }
+    pub fn register_with_temporary_allocator(
+        &self,
+        runtime: &mut Runtime,
+        allocator: Option<filesystem::TemporaryAllocator>,
+    ) -> NativeResult<()> {
+        register_options(
+            runtime,
+            self.options.clone(),
+            allocator,
+            Some(self.filesystem.clone()),
+        )
+    }
+}
+
 pub fn register(runtime: &mut Runtime) -> NativeResult<()> {
     register_with_options(runtime, StdlibOptions::default())
 }
@@ -77,6 +109,15 @@ pub fn register_with_temporary_allocator(
     runtime: &mut Runtime,
     options: StdlibOptions,
     temporary_allocator: Option<filesystem::TemporaryAllocator>,
+) -> NativeResult<()> {
+    register_options(runtime, options, temporary_allocator, None)
+}
+
+fn register_options(
+    runtime: &mut Runtime,
+    options: StdlibOptions,
+    temporary_allocator: Option<filesystem::TemporaryAllocator>,
+    filesystem: Option<filesystem::PreparedFilesystemPolicy>,
 ) -> NativeResult<()> {
     runtime.register_native("float", NativeFunction::float_conversion())?;
     runtime.register_native("str", NativeFunction::string_conversion())?;
@@ -132,7 +173,11 @@ pub fn register_with_temporary_allocator(
             sleep_value,
         ),
     )?;
-    let module_policy = options.filesystem.clone().prepare()?;
+    let filesystem = match filesystem {
+        Some(filesystem) => filesystem,
+        None => filesystem::PreparedFilesystemPolicy::new(options.filesystem)?,
+    };
+    let module_policy = filesystem.clone().into_policy();
     runtime.set_module_policy(move |path| module_policy.check_path(path, false));
     output::register(runtime)?;
     bytes::register(runtime)?;
@@ -140,7 +185,7 @@ pub fn register_with_temporary_allocator(
     encoding::register(runtime)?;
     hash::register(runtime)?;
     data_text::register(runtime)?;
-    csv::register(runtime, options.filesystem.clone())?;
+    csv::register(runtime, filesystem.clone())?;
     json::register(runtime)?;
     config::register(runtime)?;
     strings::register(runtime)?;
@@ -152,27 +197,22 @@ pub fn register_with_temporary_allocator(
     streams::register(
         runtime,
         options.streams,
-        options.filesystem.clone(),
+        filesystem.clone(),
         options.http.clone(),
     )?;
-    http::register(runtime, options.http, options.filesystem.clone())?;
+    http::register(runtime, options.http, filesystem.clone())?;
     filesystem::register_with_temporary_allocator(
         runtime,
-        options.filesystem.clone(),
+        filesystem.clone(),
         temporary_allocator,
     )?;
-    system::register(runtime, options.filesystem.clone())?;
+    system::register(runtime, filesystem.clone())?;
     date::register(runtime)?;
     date_operations::register(runtime)?;
     clock::register(runtime)?;
-    log::register(runtime, options.log, options.filesystem.clone())?;
+    log::register(runtime, options.log, filesystem.clone())?;
     paths::register(runtime)?;
-    mail::register(
-        runtime,
-        options.mail,
-        options.filesystem.clone(),
-        options.process.clone(),
-    )?;
+    mail::register_prepared(runtime, options.mail, filesystem, options.process.clone())?;
     process::register(runtime, options.process)?;
     environment::register(runtime)?;
     cli::register(runtime)?;
