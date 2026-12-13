@@ -483,17 +483,20 @@ impl Runtime {
             ));
         }
         let functions = &mut self.environments.scope_mut(0).functions;
-        if functions.contains_key(&name) {
-            return Err(NativeError::new(
-                "RegistryError",
-                format!("function {name} is already registered"),
-            ));
-        }
+        let entry = match functions.entry(name) {
+            std::collections::hash_map::Entry::Vacant(entry) => entry,
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                return Err(NativeError::new(
+                    "RegistryError",
+                    format!("function {} is already registered", entry.key()),
+                ));
+            }
+        };
         let callable = Value::Callable(Callable(Rc::new(Function::Native {
-            name: Rc::from(name.as_str()),
+            name: Rc::from(entry.key().as_str()),
             function,
         })));
-        functions.insert(name, callable);
+        entry.insert(callable);
         Ok(())
     }
 
