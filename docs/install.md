@@ -160,8 +160,7 @@ rust-toolchain.toml and installs the pinned release compiler/components.
 
 For optional MySQL builds on Linux, also install OpenSSL development libraries
 and pkg-config. macOS and Windows MySQL builds use system TLS facilities. See
-[MySQL build prerequisites](database-connectors.md#building-and-identifying-mysql-support)
-and the [unreleased security and compatibility changes](releases/unreleased.md).
+[MySQL build prerequisites](database-connectors.md#building-and-identifying-mysql-support).
 
 ```sh
 # Native Unix build; use the actual host target from rustc -vV.
