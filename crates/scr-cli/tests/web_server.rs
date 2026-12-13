@@ -753,258 +753,11 @@ fn upload_spools(server: &Server) -> Vec<std::path::PathBuf> {
         let name = entry.file_name();
         if name.to_string_lossy().starts_with("request-") {
             paths.push(entry.path());
-        } else if name.to_string_lossy().starts_with(".scripta-web-uploads-") {
-            for generation in fs::read_dir(entry.path()).unwrap() {
-                let generation = generation.unwrap();
-                let payload = generation.path().join("payload");
-                if !payload.is_dir() {
-                    continue;
-                }
-                for entry in fs::read_dir(payload).unwrap() {
-                    let entry = entry.unwrap();
-                    if entry.file_name().to_string_lossy().starts_with("request-") {
-                        paths.push(entry.path());
-                    }
-                }
-            }
         }
     }
     paths
 }
 
-#[cfg(unix)]
-fn upload_domain(parent: &std::path::Path) -> std::path::PathBuf {
-    fs::read_dir(parent)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".scripta-web-uploads-")
-        })
-        .unwrap()
-}
-
-#[cfg(unix)]
-#[test]
-fn managed_uploads_exclude_controls_aliases_and_database_backends() {
-    let source = r#"$r=Web::request();
-if($r->path==='/upload'){
-$files=$r->uploads();try{$files[0]->moveTo(File::read('destination'));echo 'allowed';}
-catch(PermissionError $e){$s=$files[0]->stream();$bytes=Stream::read($s,16);Stream::close($s);echo 'denied:';if($files[0]->moved){echo 'moved';}else{echo str(len($bytes));}}
-exit 0;}
-$data=$r->json();$p=$data['path'];
-try {
-if($r->path==='/read'){File::read($p);}
-elseif($r->path==='/write'){File::write($p,'changed');}
-elseif($r->path==='/stream'){Stream::open($p);}
-elseif($r->path==='/lock'){File::lock($p,'exclusive');}
-elseif($r->path==='/temp'){Temp::directory($p);}
-elseif($r->path==='/include'){require $p;}
-elseif($r->path==='/exists'){File::exists($p);}
-SQLITE_ROUTE
-CURL_ROUTE
-DATABASE_ROUTES
-echo 'allowed';
-}catch(PermissionError $e){echo 'denied';}"#
-        .replace("SQLITE_ROUTE", if cfg!(feature="sqlite") { "elseif($r->path==='/sqlite'){Sqlite::open($p);}" } else { "" })
-        .replace("CURL_ROUTE", if cfg!(feature="curl") { "elseif($r->path==='/curl'){Http::downloadBatch([['url'=>$data['url'],'destination'=>$p]]);}" } else { "" });
-    let source = source.replace("DATABASE_ROUTES", &[
-        if cfg!(feature="mysql") { "elseif($r->path==='/mysql'){Db::connect('mysql:host=localhost;dbname=fixture','fixture','unused',['tlsCaFile'=>$p]);}" } else { "" },
-        if cfg!(feature="postgres") { "elseif($r->path==='/postgres'){Db::connect('pgsql:host=localhost;dbname=fixture','fixture','unused',['tlsCaFile'=>$p]);}" } else { "" },
-    ].join("\n"));
-    let mut server = Server::start(
-        &source,
-        &["--upload-temp-dir", "spools", "--log-format", "json"],
-    );
-    let domain = upload_domain(&server.directory.path().join("spools"));
-    let registry =
-        scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(&domain)
-            .unwrap();
-    let generation = registry.generations().unwrap().pop().unwrap();
-    let record = domain.join(&generation).join("record");
-    let original = fs::read(&record).unwrap();
-    std::os::unix::fs::symlink(&domain, server.directory.path().join("alias")).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    for action in [
-        "read", "write", "stream", "lock", "include", "sqlite", "curl", "mysql", "postgres",
-    ] {
-        if (action == "sqlite" && !cfg!(feature = "sqlite"))
-            || (action == "curl" && !cfg!(feature = "curl"))
-            || (action == "mysql" && !cfg!(feature = "mysql"))
-            || (action == "postgres" && !cfg!(feature = "postgres"))
-        {
-            continue;
-        }
-        for path in [
-            record.clone(),
-            server
-                .directory
-                .path()
-                .join("alias")
-                .join(&generation)
-                .join("record"),
-        ] {
-            let request = serde_json::to_vec(&serde_json::json!({"path":path,"url":format!("http://{}/unused",listener.local_addr().unwrap())})).unwrap();
-            let response =
-                server.request("POST", &format!("/{action}"), &request, "application/json");
-            assert_eq!(
-                (response.0, response.2),
-                (200, b"denied".to_vec()),
-                "{action}"
-            );
-        }
-    }
-    for (action, path) in [
-        ("temp", domain.clone()),
-        ("exists", std::path::PathBuf::from("/dev/fd/0")),
-    ] {
-        let request = serde_json::to_vec(&serde_json::json!({"path":path})).unwrap();
-        let response = server.request("POST", &format!("/{action}"), &request, "application/json");
-        assert_eq!((response.0, response.2), (200, b"denied".to_vec()));
-    }
-    assert_eq!(fs::read(&record).unwrap(), original);
-    let destination = domain.join(&generation).join("blocked-upload");
-    fs::write(
-        server.directory.path().join("destination"),
-        destination.to_str().unwrap(),
-    )
-    .unwrap();
-    let upload = multipart(&[("f", Some("proof.bin"), None, b"proof")]);
-    let response = server.request("POST", "/upload", &upload, MULTIPART);
-    assert_eq!((response.0, response.2), (200, b"denied:5".to_vec()));
-    assert!(!destination.exists());
-    assert_eq!(fs::read(&record).unwrap(), original);
-    uploads_clean(&server);
-    terminate(&server);
-    wait_stopped(&mut server);
-    assert!(registry.generations().unwrap().is_empty());
-    assert!(domain.join("registry.lock").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn killed_supervisor_retains_stopped_workers_spools_then_restart_recovers_them() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
-    use std::os::unix::process::ExitStatusExt;
-    struct GroupMember(Child);
-    impl Drop for GroupMember {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    struct StoppedWorker(Option<u64>);
-    impl Drop for StoppedWorker {
-        fn drop(&mut self) {
-            if let Some(pid) = self.0 {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
-    }
-    for multipart_body in [false, true] {
-        let parent = tempfile::tempdir().unwrap();
-        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let option = parent.path().to_str().unwrap();
-        fs::write(parent.path().join("unrelated"), b"keep").unwrap();
-        let mut first = Server::start(
-            "$r=Web::request();$files=$r->uploads();$s=null;if(len($files)>0){$s=$files[0]->stream();}else{$s=$r->bodyStream();}$byte=Stream::read($s,1);echo 'held';flush();Date::sleep(10000);",
-            &[
-                "--upload-temp-dir",
-                option,
-                "--log-format",
-                "json",
-                "--timeout-ms",
-                "20000",
-            ],
-        );
-        let pid = wait_event(&first, |event| event["event"] == "worker_started")["workerPid"]
-            .as_u64()
-            .unwrap();
-        let body = if multipart_body {
-            multipart(&[("file", Some("a.bin"), None, b"owned payload")])
-        } else {
-            b"owned payload".to_vec()
-        };
-        let content_type = if multipart_body {
-            MULTIPART
-        } else {
-            "application/octet-stream"
-        };
-        let mut response = StreamingResponse::request(&first, "POST", "/", &body, content_type);
-        assert_eq!(response.chunk(), b"held");
-        let domain = upload_domain(parent.path());
-        let registry =
-            scr_stdlib::filesystem::temporary_recovery::Registry::open_for_current_user(&domain)
-                .unwrap();
-        let generation = registry.generations().unwrap().pop().unwrap();
-        let payload = domain.join(&generation).join("payload");
-        let request = fs::read_dir(&payload)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("request-")
-            })
-            .unwrap();
-        assert_eq!(fs::read(request.join("body")).unwrap(), body);
-        // Keep this group non-orphaned. Otherwise Unix sends SIGHUP/SIGCONT to
-        // its stopped members on supervisor death, defeating the live-user test.
-        let _member = GroupMember(
-            Command::new("sleep")
-                .arg("30")
-                .process_group(i32::try_from(pid).unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        assert!(
-            Command::new("kill")
-                .args(["-STOP", &pid.to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
-        let mut stopped = StoppedWorker(Some(pid));
-        first.child.kill().unwrap();
-        assert_eq!(first.child.wait().unwrap().signal(), Some(9));
-        drop(response);
-        assert_eq!(fs::read(request.join("body")).unwrap(), body);
-        let mut second = Server::start(
-            "echo 'ok';",
-            &["--upload-temp-dir", option, "--log-format", "json"],
-        );
-        assert!(registry.try_claim(&generation).unwrap().is_none());
-        assert_eq!(fs::read(request.join("body")).unwrap(), body);
-        assert_eq!(second.request("GET", "/", b"", "text/plain").2, b"ok");
-        terminate(&second);
-        wait_stopped(&mut second);
-        assert!(payload.exists());
-        kill_worker(pid);
-        stopped.0 = None;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while registry.try_claim(&generation).unwrap().is_none() {
-            assert!(Instant::now() < deadline, "worker lease did not close");
-            thread::sleep(Duration::from_millis(5));
-        }
-        let mut third = Server::start(
-            "echo 'recovered';",
-            &["--upload-temp-dir", option, "--log-format", "json"],
-        );
-        assert!(!domain.join(&generation).exists());
-        assert_eq!(fs::read(parent.path().join("unrelated")).unwrap(), b"keep");
-        assert_eq!(third.request("GET", "/", b"", "text/plain").2, b"recovered");
-        terminate(&third);
-        wait_stopped(&mut third);
-        assert!(registry.generations().unwrap().is_empty());
-    }
-}
 fn uploads_clean(server: &Server) {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -1019,6 +772,47 @@ fn uploads_clean(server: &Server) {
         thread::sleep(Duration::from_millis(10));
     }
 }
+#[test]
+fn upload_request_cleanup_preserves_unowned_leftovers_without_startup_recovery() {
+    let parent = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let abandoned = parent.path().join("request-abandoned");
+    fs::create_dir(&abandoned).unwrap();
+    fs::write(abandoned.join("keep"), b"earlier host").unwrap();
+    let retired_controls = parent.path().join(".scripta-web-uploads-retired");
+    fs::create_dir(&retired_controls).unwrap();
+    fs::write(retired_controls.join("keep"), b"unowned controls").unwrap();
+    for _ in 0..2 {
+        let server = Server::start(
+            "$r=Web::request();$files=$r->uploads();$s=$files[0]->stream();$data=Stream::read($s,16);Stream::close($s);Web::write($data);",
+            &["--upload-temp-dir", parent.path().to_str().unwrap()],
+        );
+        let body = multipart(&[("f", Some("file.bin"), None, b"payload")]);
+        let response = server.request("POST", "/", &body, MULTIPART);
+        assert_eq!((response.0, response.2), (200, b"payload".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if fs::read_dir(parent.path()).unwrap().count() == 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "current request storage remained"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(abandoned.join("keep")).unwrap(), b"earlier host");
+        assert_eq!(
+            fs::read(retired_controls.join("keep")).unwrap(),
+            b"unowned controls"
+        );
+    }
+}
+
 #[test]
 fn multipart_uploads_preserve_binary_duplicates_metadata_and_explicit_destinations() {
     let server = Server::start(
@@ -1066,6 +860,27 @@ echo Json::encode(["fields"=>$r->form(),"files"=>$items]);"#,
             .starts_with(".scripta-upload-")
     }));
 }
+#[test]
+fn multipart_buffer_boundaries_preserve_raw_and_uploaded_binary_bytes() {
+    let server = Server::start(
+        "$r=Web::request();if($r->path==='/raw'){Web::write($r->bytes());}else{$files=$r->uploads();$s=$files[0]->stream();while(true){$part=Stream::read($s,65536);if($part===null){break;}Web::write($part);}Stream::close($s);}",
+        &["--upload-temp-dir", "spools"],
+    );
+    for size in [4095, 4096, 4097, 65535, 65536, 65537] {
+        let payload: Vec<_> = (0..size).map(|i| (i % 256) as u8).collect();
+        let body = multipart(&[
+            ("before", None, None, b"field"),
+            ("f", Some("binary.bin"), None, &payload),
+            ("after", None, None, b"tail"),
+        ]);
+        let raw = server.request("POST", "/raw", &body, MULTIPART);
+        assert_eq!((raw.0, raw.2), (200, body.clone()));
+        let upload = server.request("POST", "/file", &body, MULTIPART);
+        assert_eq!((upload.0, upload.2), (200, payload));
+        uploads_clean(&server);
+    }
+}
+
 #[test]
 fn multipart_rejects_malformed_encodings_headers_boundaries_and_nested_forms() {
     let server = Server::start("<?scripta echo \"ok\";", &["--upload-temp-dir", "spools"]);

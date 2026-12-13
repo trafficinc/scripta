@@ -180,47 +180,14 @@ pub fn run_worker(
 pub fn run_worker_with_temporary_allocator(
     path: PathBuf,
     max_output: usize,
-    options: RuntimeOptions,
-    session_config: scr_stdlib::web::session::Config,
-    upload_root: PathBuf,
-    register: impl Fn(
-        &mut Runtime,
-        Option<scr_stdlib::filesystem::TemporaryAllocator>,
-    ) -> NativeResult<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_worker_with_storage(
-        path,
-        max_output,
-        options,
-        session_config,
-        upload_root,
-        None,
-        |runtime, allocator, _| register(runtime, allocator),
-    )
-}
-
-/// Managed-storage entry. Retain an independently joined lease for this entire
-/// process lifetime and apply the supplied policy to every registered I/O backend.
-pub fn run_worker_with_storage(
-    path: PathBuf,
-    max_output: usize,
     mut options: RuntimeOptions,
     mut session_config: scr_stdlib::web::session::Config,
     upload_root: PathBuf,
-    storage: Option<crate::WorkerStorage>,
     register: impl Fn(
         &mut Runtime,
         Option<scr_stdlib::filesystem::TemporaryAllocator>,
-        scr_stdlib::FilesystemPolicy,
     ) -> NativeResult<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(storage) = &storage {
-        storage.check_root(&upload_root)?;
-    }
-    let filesystem = storage
-        .as_ref()
-        .map_or_else(Default::default, crate::WorkerStorage::filesystem);
-    let _storage = storage;
     if max_output == 0 || max_output > BODY_CEILING {
         return Err("invalid worker output limit".into());
     }
@@ -262,7 +229,7 @@ pub fn run_worker_with_storage(
     // Validate host registration and initialization before reporting readiness.
     let mut startup = Runtime::with_options(options.clone());
     let startup_cleanup = startup.execution_cleanup_status();
-    register(&mut startup, None, filesystem.clone())?;
+    register(&mut startup, None)?;
     finish_runtime(startup, &startup_cleanup)?;
     write_frame(&mut *protocol.borrow_mut(), b"ready")?;
     drop(input);
@@ -356,7 +323,7 @@ pub fn run_worker_with_storage(
                     .path()
                     .map_err(Into::into)
             });
-        register(&mut runtime, Some(allocator), filesystem.clone())?;
+        register(&mut runtime, Some(allocator))?;
         let headers = metadata.headers;
         let request = scr_stdlib::web::Request {
             method: metadata.method,
@@ -438,7 +405,7 @@ pub fn run_worker_with_storage(
                 &mut runtime,
                 request,
                 data,
-                filesystem.clone(),
+                scr_stdlib::FilesystemPolicy::default(),
                 stage,
                 HEADER_LIMIT,
             )?;

@@ -171,7 +171,9 @@ unchanged cleanup retries and empty retirement passes avoid persistence writes.
 Workers cache parsed entry scripts and create fresh request runtimes; the supervisor
 owns admission, deadlines, workers and request files. Cleanup failure at startup or
 request teardown retires the worker before response completion/reuse; the supervisor
-reaps and replaces it. See [hosting](web-servers.md).
+reaps and replaces it. Unmoved uploads are removed at request completion; saved
+uploads remain application-owned. Forced host death may leave temporary files;
+there is no durable upload-recovery mode or startup sweep. See [hosting](web-servers.md).
 
 Supervised Temp allocation records filesystem identity before replying and retains
 job ownership until a dead worker is stopped. Failed cleanup keeps bounded

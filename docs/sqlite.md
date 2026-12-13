@@ -196,8 +196,7 @@ capabilities. Embedders with restricted stdlib roots must also configure SQLite
 roots; stdlib policy does not automatically restrict this separate crate.
 `SqliteOptions.denied_roots` excludes existing absolute directories even within
 allowed roots; memory databases remain available. Use `..Default::default()` in
-Rust option literals for unspecified fields. Managed Unix web workers pass their
-host-private exclusions to SQLite as well as the standard library.
+
 
 Rust hosts may construct `SqliteRegistration::new(options)` once and call
 `register(&mut runtime)` for each fresh runtime. Construction validates limits
