@@ -1,6 +1,7 @@
 """Cleanup boundaries using disposable repositories; never clean the real workspace."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -32,6 +33,22 @@ class CleanupTests(unittest.TestCase):
         with patch.object(clean_local, 'ROOT', self.root), redirect_stdout(output), redirect_stderr(output):
             status = clean_local.main(list(args))
         return status, output.getvalue()
+
+    def link_directory(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            subprocess.run(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                 '$ErrorActionPreference = "Stop"; '
+                 'New-Item -ItemType Junction -Path $env:SCRIPTA_TEST_LINK '
+                 '-Target $env:SCRIPTA_TEST_TARGET | Out-Null'],
+                env={**os.environ, 'SCRIPTA_TEST_LINK': str(link),
+                     'SCRIPTA_TEST_TARGET': str(target)},
+                check=True, capture_output=True,
+            )
 
     def test_preview_and_apply_preserve_project_and_optional_records(self):
         for newline in (b'\n', b'\r\n'):
@@ -121,16 +138,19 @@ class CleanupTests(unittest.TestCase):
                 with self.subTest(name=name):
                     link = self.root / name
                     link.parent.mkdir(parents=True, exist_ok=True)
-                    link.symlink_to(outside, target_is_directory=True)
+                    self.link_directory(link, outside)
                     status, output = self.run_cleanup('--apply', '--temp')
                     self.assertEqual(status, 1, output)
                     self.assertEqual(sentinel.read_bytes(), b'keep')
-                    self.assertTrue(link.is_symlink())
-                    link.unlink()
+                    self.assertTrue(link.samefile(outside))
+                    if link.is_symlink():
+                        link.unlink()
+                    else:
+                        link.rmdir()
 
     def test_symlink_cache_parent_is_not_traversed(self):
         cache = self.write('external/__pycache__/keep.pyc')
-        (self.root / 'scripts').symlink_to(self.root / 'external', target_is_directory=True)
+        self.link_directory(self.root / 'scripts', self.root / 'external')
         status, output = self.run_cleanup('--apply')
         self.assertEqual(status, 0, output)
         self.assertTrue(cache.exists())

@@ -656,12 +656,14 @@ pub mod recovery {
         Ok(info)
     }
     fn private_directory(path: &Path) -> io::Result<()> {
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(path)
     }
     fn new_file(path: &Path) -> io::Result<File> {
@@ -1378,10 +1380,13 @@ pub mod recovery {
             if detached.try_exists()? {
                 return Err(invalid("temporary retirement destination exists"));
             }
-            fs::rename(&self.path, &detached)?;
-            sync_directory(&self.registry.0.path)?;
             let registry = self.registry.clone();
+            let path = self.path.clone();
+            // Windows requires the child handles to close before renaming the
+            // directory. The domain lease still excludes claims and workers.
             drop(self);
+            fs::rename(&path, &detached)?;
+            sync_directory(&registry.0.path)?;
             registry.reap_retired_with(|| Ok(())).map(|_| ())
         }
     }
@@ -1851,6 +1856,7 @@ pub mod recovery {
             let path = registry.0.path.join(&name);
             let mut unrelated = new_file(&path.join("users")).unwrap();
             unrelated.write_all(b"foreign control bytes").unwrap();
+            drop(unrelated);
             assert!(registry.try_claim(&name).is_err());
             fs::rename(&path, registry.0.path.join(format!(".retired-{name}"))).unwrap();
             assert!(registry.reap_retired().is_err());
@@ -1887,13 +1893,11 @@ pub mod recovery {
             assert!(registry.try_claim(&name).unwrap().is_none());
             let duplicate_claim = claim.0._lease.0.try_clone().unwrap();
             drop(claim);
-            registry
-                .try_claim(&name)
-                .unwrap()
-                .unwrap()
-                .retire()
-                .unwrap();
+            let claim = registry.try_claim(&name).unwrap().unwrap();
+            // Reacquisition must work with duplicate handles still open.
+            // Close them before retirement renames the directory on Windows.
             drop((duplicate, duplicate_claim));
+            claim.retire().unwrap();
             assert!(other.generations().unwrap().is_empty());
             assert!(other.try_claim(&name).unwrap().is_none());
         }
@@ -1913,6 +1917,7 @@ pub mod recovery {
             claim.begin_cleanup().unwrap();
             assert_eq!(identity, same_file::Handle::from_path(&path).unwrap());
             assert_eq!(bytes, fs::read(&path).unwrap());
+            drop(identity);
             // Idempotence must not bypass a poisoned guard or replacement checks.
             claim.0.failed = true;
             assert!(claim.begin_cleanup().is_err());
@@ -1920,6 +1925,15 @@ pub mod recovery {
             let mut claim = registry.try_claim(&name).unwrap().unwrap();
             let root = registry.0.path.join(&name);
             let moved = directory.path().join("moved");
+            #[cfg(windows)]
+            {
+                // Keep the original directory identity while closing the child
+                // handles so Windows permits the simulated replacement.
+                let outside = new_file(&directory.path().join("outside-lease")).unwrap();
+                claim.0._lease = Lease::acquire(outside).unwrap().unwrap();
+                drop(claim.0.users.take());
+                drop(claim.0.users_identity.take());
+            }
             fs::rename(&root, &moved).unwrap();
             private_directory(&root).unwrap();
             assert!(claim.begin_cleanup().is_err());

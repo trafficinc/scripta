@@ -1183,11 +1183,11 @@ mod lifetime_tests {
                     } else {
                         socket.write_all(b"xy").unwrap();
                     }
-                    assert_eq!(
-                        socket.read(&mut [0; 1]).unwrap(),
-                        0,
-                        "cancelled peer retained a descriptor"
-                    );
+                    match socket.read(&mut [0; 1]) {
+                        Ok(0) => (),
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => (),
+                        result => panic!("expected cancelled peer to close: {result:?}"),
+                    }
                 }
             });
             let flag = Arc::new(AtomicBool::new(false));

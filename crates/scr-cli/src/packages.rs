@@ -241,8 +241,19 @@ fn local_git_path(path: &Path) -> Result<String> {
     }
 }
 
-// Git for Windows does not accept std::fs::canonicalize's extended-length
-// prefixes as clone sources: it can interpret the drive colon as SCP syntax.
+fn git_clone_destination(path: &Path) -> Result<String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| fail("temporary path is not UTF-8"))?;
+    #[cfg(windows)]
+    let destination = windows_git_path(text);
+    #[cfg(not(windows))]
+    let destination = text.to_owned();
+    Ok(destination)
+}
+
+// Git for Windows can interpret extended-length source paths as SCP syntax
+// and reject extended-length clone destinations when creating the worktree.
 // Preserve drive/UNC identity using Git's ordinary forward-slash path spelling.
 #[cfg(any(windows, test))]
 fn windows_git_path(path: &str) -> String {
@@ -576,6 +587,9 @@ fn regular_file(path: &Path) -> Result<fs::Metadata> {
     Ok(metadata)
 }
 fn control_file(path: &Path) -> Result<()> {
+    #[cfg(not(unix))]
+    regular_file(path)?;
+    #[cfg(unix)]
     let metadata = regular_file(path)?;
     #[cfg(unix)]
     {
@@ -676,12 +690,14 @@ fn writable_metadata(path: &Path) -> Result<()> {
     Ok(())
 }
 fn private_directory(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(path)?;
     Ok(())
 }
@@ -1143,8 +1159,7 @@ impl Installer<'_> {
                         "--no-hardlinks",
                         "--",
                         &url,
-                        repo.to_str()
-                            .ok_or_else(|| fail("temporary path is not UTF-8"))?,
+                        &git_clone_destination(&repo)?,
                     ],
                 )?;
                 let reference = if let Some(pin) = pin {
@@ -3075,6 +3090,8 @@ mod tests {
                 fs::read(root.join(MANIFEST).join("sentinel")).unwrap(),
                 b"preserve"
             );
+            // Windows blocks reads through a second handle while the lease is held.
+            drop(guard);
             assert_eq!(fs::read(root.join(INSTALL_LOCK)).unwrap(), INSTALL_MAGIC);
             assert_eq!(fs::read_dir(root.join(".scripta")).unwrap().count(), 1);
             assert_eq!(

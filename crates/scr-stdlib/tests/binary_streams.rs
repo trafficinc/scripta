@@ -689,6 +689,8 @@ fn interruption_schedule_sweep_releases_owned_resources_and_preserves_runtime_au
     let root = directory.path().join("allowed");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("input"), b"unchanged input\n").unwrap();
+    // Windows enforces exclusive locks against reads through other handles.
+    fs::write(root.join("lease"), b"unchanged lease\n").unwrap();
     let outside = directory.path().join("outside");
     fs::write(&outside, b"outside unchanged").unwrap();
     #[cfg(unix)]
@@ -766,7 +768,7 @@ fn interruption_schedule_sweep_releases_owned_resources_and_preserves_runtime_au
         function campaign() {
             $d=Temp::directory('.');Test::observe($d);Test::tick();
             $f=Temp::file($d->path);Test::observe($f);Test::tick();
-            $lock=File::lock('input','exclusive',100);Test::observe($lock);Test::tick();
+            $lock=File::lock('lease','exclusive',100);Test::observe($lock);Test::tick();
             $s=Stream::open('input');Test::observe($s);Test::tick();
             $bytes=Stream::read($s,4);Test::tick();
             $items=[];for($i=0;$i<16;$i+=1){Test::tick();$items[]=$i;Test::tick();}
@@ -817,10 +819,11 @@ fn interruption_schedule_sweep_releases_owned_resources_and_preserves_runtime_au
             observed.borrow_mut().clear();
             assert_eq!(
                 fs::read_dir(&root).unwrap().count(),
-                1,
+                2,
                 "temporary paths retained at checkpoint {checkpoint}"
             );
             assert_eq!(fs::read(root.join("input")).unwrap(), b"unchanged input\n");
+            assert_eq!(fs::read(root.join("lease")).unwrap(), b"unchanged lease\n");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -834,7 +837,7 @@ fn interruption_schedule_sweep_releases_owned_resources_and_preserves_runtime_au
                 );
             }
             flag.store(false, Ordering::Release);
-            run(&mut rt, "$probe=Stream::open('input');Stream::close($probe);$probe=null;$lease=File::lock('input','exclusive',100);File::unlock($lease);$lease=null;$recovered=6*7;").unwrap();
+            run(&mut rt, "$probe=Stream::open('input');Stream::close($probe);$probe=null;$lease=File::lock('lease','exclusive',100);File::unlock($lease);$lease=null;$recovered=6*7;").unwrap();
             assert_global(&rt, "recovered", Value::Int(42));
             for denied in [
                 "File::write($outside,'corrupt');",

@@ -82,8 +82,7 @@ pub(super) fn load(
                 "--no-checkout",
                 "--",
                 &url,
-                repo.to_str()
-                    .ok_or_else(|| fail("temporary path is not UTF-8"))?,
+                &git_clone_destination(&repo)?,
             ],
         )?;
         git(
