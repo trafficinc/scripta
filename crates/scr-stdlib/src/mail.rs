@@ -697,6 +697,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn mime_unicode_bcc_envelope_attachments_and_literal_sendmail_arguments() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         use mailparse::MailHeaderMap;
         let (dir, config) = fixture();
         let mut rt = runtime(dir.path(), config, None);
@@ -754,6 +757,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn regular_file_attachment_and_failures_preserve_assignment_and_do_not_submit() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (dir, config) = fixture();
         std::fs::write(dir.path().join("input.bin"), [0, 1, 255]).unwrap();
         let mut rt = runtime(dir.path(), config, None);
@@ -794,6 +800,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn owned_process_rejection_output_timeout_cancellation_and_cleanup() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (dir, mut config) = fixture();
         for (mode, code) in [
             ("reject", "MAIL_REJECTED"),
@@ -861,6 +870,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn exact_and_plus_one_attachment_recipient_and_message_limits() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (dir, mut config) = fixture();
         config.max_attachment_bytes = 4;
         config.max_attachments = 1;

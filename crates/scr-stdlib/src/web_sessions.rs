@@ -1511,6 +1511,9 @@ mod tests {
 
     #[test]
     fn killed_writers_leave_complete_records_releasable_locks_and_reclaimable_staging() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for stop in 1..=7 {
             let directory = tempfile::tempdir().unwrap();
             let config = config(directory.path());
@@ -1930,6 +1933,9 @@ mod tests {
 
     #[test]
     fn killed_rotation_and_recovery_writers_never_admit_a_partial_rotation() {
+        let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for recovering in [false, true] {
             for (index, &step) in ROTATION_STEPS.iter().enumerate() {
                 if recovering && index < 5 {

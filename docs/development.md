@@ -89,7 +89,10 @@ exhaustion, and compile out of production.
 
 Library child fixtures share the test-only `DESCRIPTOR_LIFECYCLE_TEST` guard with
 descriptor-close/lock probes: fork can briefly retain a description until exec.
-Keep assertions strict and fixtures isolated. Compare cwd by canonical identity,
+Hold the guard for the entire fixture lifetime, including child teardown and
+post-exit lock assertions. This includes session/Temp interruption fixtures and
+sendmail fixtures that spawn through the process backend. Keep assertions strict
+and fixtures isolated. Compare cwd by canonical identity,
 not Windows short/extended path spelling. Benchmark affected production paths;
 test-only hooks need no production timing.
 

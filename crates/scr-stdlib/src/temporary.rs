@@ -2382,6 +2382,9 @@ pub mod recovery {
         #[cfg(unix)]
         #[test]
         fn worker_death_unblocks_shutdown_but_owner_loss_does_not_confirm_it() {
+            let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for keep_owner in [false, true] {
                 let (_directory, registry) = setup();
                 let mut owner = registry.reserve().unwrap();
@@ -2417,6 +2420,9 @@ pub mod recovery {
         #[cfg(unix)]
         #[test]
         fn supervisor_sigkill_cannot_release_a_surviving_workers_lease() {
+            let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let (_directory, registry) = setup();
             let mut owner = ownership_child(&registry, "owner", 1);
             let name =
@@ -2437,6 +2443,9 @@ pub mod recovery {
         #[test]
         fn interrupted_managed_preparation_is_retained_and_cleanup_replays_without_losing_identity()
         {
+            let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for step in 1..=5 {
                 let (_directory, registry) = setup();
                 let mut child = ownership_child(&registry, "prepare", step);
@@ -2488,6 +2497,9 @@ pub mod recovery {
         }
         #[test]
         fn forced_kill_releases_ownership_and_interrupted_retirement_replays() {
+            let _guard = crate::DESCRIPTOR_LIFECYCLE_TEST
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for (step, fused) in (0..14)
                 .map(|step| (step, false))
                 .chain((9..14).map(|step| (step, true)))
